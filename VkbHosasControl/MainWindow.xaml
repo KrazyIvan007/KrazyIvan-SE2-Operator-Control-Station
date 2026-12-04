@@ -1,0 +1,163 @@
+<Window x:Class="VkbHosasControl.MainWindow" Icon="Assets/ControlStation.ico" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="KrazyIvan's SE2 Controls" Width="1380" Height="920" MinWidth="940" MinHeight="650"
+ Background="{DynamicResource Shell}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
+ <Grid Margin="22">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid Grid.Row="0" Margin="-22,-22,-22,0" IsHitTestVisible="False">
+   <Grid.Background>
+    <ImageBrush ImageSource="Assets/LaunchStarfield.png" Stretch="UniformToFill" AlignmentY="Center"/>
+   </Grid.Background>
+   <Border>
+    <Border.Background>
+     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#3407101A" Offset="0"/>
+      <GradientStop Color="#5C0D1520" Offset=".55"/>
+      <GradientStop Color="#FF101722" Offset="1"/>
+     </LinearGradientBrush>
+    </Border.Background>
+   </Border>
+  </Grid>
+  <DockPanel Margin="0,0,0,16">
+   <StackPanel x:Name="LaunchActions" DockPanel.Dock="Right" Width="344">
+   <Button x:Name="LaunchButton" Click="LaunchClick" MinHeight="92"
+     BorderBrush="#A8EEFF" BorderThickness="1" Padding="13,9" ToolTip="Save the active profile and launch Steam Space Engineers 2">
+    <Button.Background>
+     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#BAF3FF" Offset="0"/><GradientStop Color="#6FD6EF" Offset=".48"/><GradientStop Color="#3C8BC9" Offset="1"/>
+     </LinearGradientBrush>
+    </Button.Background>
+    <Button.Effect>
+     <DropShadowEffect Color="#4BD3F4" Direction="270" ShadowDepth="0" BlurRadius="25" Opacity=".42"/>
+    </Button.Effect>
+    <Grid Width="228">
+     <Grid.ColumnDefinitions><ColumnDefinition Width="49"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+     <Border BorderBrush="#233D58" BorderThickness="1" CornerRadius="4" Width="39" Height="50" HorizontalAlignment="Left" VerticalAlignment="Center">
+      <TextBlock Text="↗" Foreground="#0F2A40" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <StackPanel Grid.Column="1" VerticalAlignment="Center">
+      <TextBlock Text="Launch" FontFamily="Bahnschrift SemiCondensed, Bahnschrift, Segoe UI" FontSize="28" FontWeight="Bold" Foreground="#0B2338" LineHeight="31"/>
+      <TextBlock Text="Space Engineers 2" FontFamily="Bahnschrift SemiCondensed, Bahnschrift, Segoe UI" FontSize="19" FontWeight="SemiBold" Foreground="#173953"/>
+     </StackPanel>
+    </Grid>
+   </Button>
+    <UniformGrid Columns="3" Rows="1" Margin="0,8,0,0">
+     <Button Click="PatchNotesClick" Padding="4,5" Margin="0,0,4,0">
+      <TextBlock x:Name="PatchLabel" Text="Patch Notes" TextWrapping="Wrap" TextAlignment="Center"/>
+     </Button>
+     <Button Click="ManualClick" Padding="4,5" Margin="2,0,2,0">
+      <TextBlock x:Name="ManualLabel" Text="Operator's Manual" TextWrapping="Wrap" TextAlignment="Center"/>
+     </Button>
+     <Button Click="AppSettingsClick" Padding="4,5" Margin="4,0,0,0">
+      <TextBlock x:Name="SettingsLabel" Text="App Settings" TextWrapping="Wrap" TextAlignment="Center"/>
+     </Button>
+    </UniformGrid>
+    <Button Click="MfdClick" HorizontalAlignment="Center" MinWidth="138" MinHeight="42" Margin="0,7,0,0"
+      Padding="9,5" Background="#205C54" BorderBrush="#63D3AA" Foreground="#FFFFFF" FontWeight="SemiBold">
+     <TextBlock x:Name="MfdLabel" Text="Flight MFDs"/>
+    </Button>
+   </StackPanel>
+   <Image x:Name="LaunchEngineer" DockPanel.Dock="Right" Width="188" Height="131" Margin="0,0,-3,0"
+    Source="Assets/LaunchEngineer.png" Stretch="Uniform" VerticalAlignment="Top" IsHitTestVisible="False"
+    AutomationProperties.Name="White and red space engineer pointing toward Launch"/>
+   <DockPanel VerticalAlignment="Center" Margin="0,0,18,0">
+    <Ellipse DockPanel.Dock="Left" Width="222" Height="99" Margin="0,0,18,0"
+     AutomationProperties.Name="Krazy Ivan" RenderOptions.BitmapScalingMode="HighQuality">
+     <Ellipse.Fill>
+      <ImageBrush ImageSource="Assets/KrazyIvanLogo.jpg" Viewbox="0.07265,0.3,0.8679,0.38553" Stretch="Fill"/>
+     </Ellipse.Fill>
+    </Ellipse>
+    <TextBlock Text="Space Engineers 2&#10;Operator Control Station" VerticalAlignment="Center"
+     TextWrapping="Wrap" FontSize="30" FontWeight="SemiBold"/>
+   </DockPanel>
+  </DockPanel>
+  <WrapPanel x:Name="ProfileStrip" Grid.Row="1" Margin="0,0,0,12">
+   <TextBlock Text="Saved profiles" VerticalAlignment="Center" Margin="0,0,8,0"/>
+   <ComboBox x:Name="Profiles" Width="170" SelectionChanged="ProfileSelected" Margin="0,0,8,0"
+    ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}" ToolTipOpening="ProfileToolTipOpening"/>
+   <Button Click="SaveChangesClick" Margin="0,0,6,0" Background="#283F52">Save Changes</Button>
+   <Button Click="CreateProfileClick" Margin="0,0,6,0">Create New Profile</Button>
+   <Button Click="Backup" Margin="0,0,6,0">Save Profile As</Button>
+   <Button Click="LoadBackup" Margin="0,0,6,0">Load Saved Profile</Button>
+   <Button Click="ProfileManagerClick" Margin="0,0,6,0">Profile Manager</Button>
+  </WrapPanel>
+  <WrapPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,12">
+   <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,0"/>
+   <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,0"/>
+   <Button Click="HardwareClick" Margin="0,0,8,0">Hardware setup</Button>
+   <Button Click="TobiiClick" Margin="0,0,8,0">Eye Tracker Setup</Button>
+   <TextBlock Text="Cockpit mode" VerticalAlignment="Center" Margin="12,0,8,0"/>
+   <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
+   <Button Click="Se2BindingsClick" Margin="10,0,0,0">SE2 bindings</Button>
+  </WrapPanel>
+  <Grid Grid.Row="3">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="250"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8">
+    <ScrollViewer x:Name="DiagramScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <Viewbox x:Name="DiagramView" Stretch="Uniform" StretchDirection="Both" Margin="8" VerticalAlignment="Top">
+      <Canvas x:Name="Diagram" Width="960" Height="550" ClipToBounds="True"/>
+     </Viewbox>
+    </ScrollViewer>
+   </Border>
+   <Border Grid.Column="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Margin="12,0,0,0" Padding="14">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel x:Name="Inspector">
+      <TextBlock Text="Selected control" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+      <TextBlock x:Name="ControlTitle" Text="Choose a callout" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
+      <TextBlock x:Name="ControlInput" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+      <Button x:Name="ForgetInput" Click="ForgetInputClick" IsEnabled="False" Margin="0,8,0,0">Forget detected input</Button>
+      <Button x:Name="CaptureButton" Click="CaptureClick" IsEnabled="False" Margin="0,12,0,5">Detect input</Button>
+      <Button x:Name="EditAsHat" Click="EditAsHatClick" IsEnabled="False" Margin="0,2,0,5">Edit hat directions</Button>
+            <StackPanel x:Name="PressOptions" Visibility="Collapsed" Margin="0,8,0,4">
+       <TextBlock Text="Single press" Margin="0,0,0,3"/>
+       <DockPanel>
+        <Button x:Name="ClearSingle" DockPanel.Dock="Right" Click="ClearPressClick" Padding="6,3" Margin="5,0,0,0">Clear</Button>
+        <ComboBox x:Name="SinglePress" SelectionChanged="PressBindingChanged"/>
+       </DockPanel>
+       <TextBlock Text="Double press" Margin="0,8,0,3"/>
+       <DockPanel>
+        <Button x:Name="ClearDouble" DockPanel.Dock="Right" Click="ClearPressClick" Padding="6,3" Margin="5,0,0,0">Clear</Button>
+        <ComboBox x:Name="DoublePress" SelectionChanged="PressBindingChanged"/>
+       </DockPanel>
+       <TextBlock Text="With both assigned, the single press waits 350 ms for a second press."
+        TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,7,0,0"/>
+      </StackPanel>
+      <ComboBox x:Name="CurrentBinding" SelectionChanged="CurrentBindingChanged" Margin="0,8,0,0"/>
+      <Button x:Name="ClearBinding" Click="ClearClick" IsEnabled="False" Margin="0,5,0,0">Remove selected binding</Button>
+      <StackPanel x:Name="AxisOptions" Visibility="Collapsed" Margin="0,12,0,0">
+       <CheckBox x:Name="Invert" Content="Invert axis" Foreground="{DynamicResource Text}"/>
+       <TextBlock Text="Deadzone (0–0.95)" Margin="0,7,0,3"/><TextBox x:Name="Deadzone"/>
+       <TextBlock Text="Response curve (0.2–5)" Margin="0,7,0,3"/><TextBox x:Name="Curve"/>
+       <Button Click="TuneClick" Margin="0,6,0,0">Apply axis tuning</Button>
+      </StackPanel>
+      <Separator Margin="0,14,0,9"/>
+      <Button x:Name="AddCallout" Click="AddPointClick">Add photo callout</Button>
+      <TextBlock x:Name="CaptureHint" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,10,0,0"/>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
+  </Grid>
+  <DockPanel x:Name="StatusStrip" Grid.Row="4" Margin="0,12,0,0">
+   <TextBlock x:Name="VersionLabel" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}"
+    FontFamily="Bahnschrift SemiCondensed, Segoe UI" Margin="16,0,0,0" AutomationProperties.Name="App version"/>
+   <Button DockPanel.Dock="Right" Click="AboutClick" Padding="8,3" Margin="12,0,0,0">About</Button>
+   <Button DockPanel.Dock="Right" IsEnabled="False" Padding="8,3" Margin="12,0,0,0"
+    Background="#26313C" Foreground="#A0AAB4"
+    ToolTip="Coming Soon" ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="Coming Soon"
+    Content="Donate to Development"/>
+   <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+  </DockPanel>
+ </Grid>
+</Window>
+
+
+
+
+
+
+
+
+
+
+
+

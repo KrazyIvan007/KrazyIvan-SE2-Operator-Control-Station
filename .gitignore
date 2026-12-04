@@ -1,0 +1,20 @@
+[Bb]in/
+[Oo]bj/
+.vs/
+.idea/
+*.user
+*.suo
+Game2Dir.local.props
+*.se2controls
+bindings.json
+*.log
+*.pdb
+*.dll
+*.exe
+*.zip
+dist/
+artifacts/
+Final/
+OLD/
+Operator's Manual.pdf
+Operator's Manual.version

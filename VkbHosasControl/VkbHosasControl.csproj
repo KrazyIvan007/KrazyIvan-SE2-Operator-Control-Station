@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\ControlStation.ico</ApplicationIcon>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>KrazyIvan.SE2Controls</AssemblyName>
+    <Version>1.0.9</Version>
+    <ReleaseDate>December 4, 2026</ReleaseDate>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/_/VkbHosasControl</PathMap>
+    <Product>KrazyIvan's SE2 Controls</Product>
+    <Description>KrazyIvan's SE2 Controls</Description>
+  </PropertyGroup>
+  <PropertyGroup>
+    <Game2Dir Condition="'$(Game2Dir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2\Game2</Game2Dir>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
+    <Resource Include="Assets\*.jpg;Assets\LaunchEngineer.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
+    <None Update="PATCH NOTES.md;Operator's Manual.pdf;Operator's Manual.version" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="..\SE2VkbHosas\VkbDevices.cs" Link="VkbDevices.cs" />
+    <Compile Include="..\SE2VkbHosas\TobiiDirectSession.cs" Link="TobiiDirectSession.cs" />
+    <Compile Include="..\SE2VkbHosas\HeadDeadZone.cs" Link="HeadDeadZone.cs" />
+    <Reference Include="SharpDX"><HintPath>$(Game2Dir)\SharpDX.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="SharpDX.DirectInput"><HintPath>$(Game2Dir)\SharpDX.DirectInput.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>
+
+
+
+
+
+
+
+
+
+
+
