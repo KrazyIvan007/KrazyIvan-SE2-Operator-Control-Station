@@ -46,16 +46,29 @@ internal static class HatOrbit
         { active=false; freeLookRequested=false; return null; }
         var delta=Vector2.Zero;
         foreach (var hat in inCockpit ? settings.HatOrbits.Values.AsEnumerable() : [])
-            foreach (var item in hat.Directions)
+        {
+            var motion = Vector2.Zero;
+            foreach (var item in hat.ResolvedDirections)
                 if (settings.FindDevice(item.Input.Device,devices) is { } device && item.Input.Read(device))
                 {
                     var radians=(float)(item.Angle*Math.PI/180);
-                    delta+=new Vector2(MathF.Sin(radians),-MathF.Cos(radians));
+                    motion+=new Vector2(MathF.Sin(radians),-MathF.Cos(radians));
                 }
-        var wantsOrbit = delta.LengthSquared() >= .01f;
+            if (hat.Analog && hat.Horizontal is { } x && hat.Vertical is { } y)
+                motion = new Vector2(x.Read(settings.FindDevice(x.Device, devices)?.State),
+                    y.Read(settings.FindDevice(y.Device, devices)?.State));
+            float magnitude = MathF.Sqrt(motion.LengthSquared());
+            float deadzone = hat.Analog ? Math.Clamp(hat.Deadzone, 0, .8f) : 0;
+            if (magnitude <= deadzone) continue;
+            motion *= ((Math.Min(1, magnitude) - deadzone) / (1 - deadzone)) / magnitude;
+            if (hat.ReverseHorizontal) motion.X = -motion.X;
+            if (hat.ReverseVertical) motion.Y = -motion.Y;
+            delta += motion * Math.Clamp(hat.Speed, .25f, 3f);
+        }
+        var wantsOrbit = delta.LengthSquared() > .000001f;
         var zoom = (buttons.Contains("ThirdPersonZoomIn") ? 1 : 0) - (buttons.Contains("ThirdPersonZoomOut") ? 1 : 0);
         if (!wantsOrbit && zoom == 0) { active=false; freeLookRequested=false; return null; }
-        if (delta.LengthSquared()>1f) delta/=MathF.Sqrt(delta.LengthSquared());
+        if (delta.LengthSquared()>9f) delta*=3f/MathF.Sqrt(delta.LengthSquared());
         var pointer = wantsOrbit && active ? config.FreeLookDelta.Guid : (Guid?)null;
         var zoomAction = zoom != 0 && freeLookRequested ? config.ThirdPersonZoomChange?.Guid : null;
         active=wantsOrbit;

@@ -32,7 +32,8 @@ internal static class Hooks
     private static HashSet<string> previousPresses = new(StringComparer.OrdinalIgnoreCase);
     private static HosasSettings? settings;
     private static bool armed;
-    private static bool boostStarted;
+    private static bool boostReady;
+
     private static DateTime settingsWriteTime;
     private static long nextSettingsCheck;
     private static Axes current;
@@ -55,7 +56,7 @@ internal static class Hooks
             {
                 ("Dampeners", "ToggleDampeners"), ("Lights", "ToggleLights"),
                 ("ParkingBrake", "ToggleParkingBrakes"), ("Power", "TogglePower"),
-                ("ExitSeat", "InteractionActivated"), ("Boost", "HandleBoost"), ("Target", "TargetGrid")
+                ("ExitSeat", "InteractionActivated"), ("Target", "TargetGrid")
             })
                 actions[key] = (MethodInfo)f.NeedMethod(type, method, [typeof(bool), typeof(ControlActivation)])!;
             f.Postfix(type, "Activate", typeof(Hooks), nameof(Seat));
@@ -75,8 +76,8 @@ internal static class Hooks
         cockpit = __instance;
         nextGridCheck = 0;
         armed = false;
+        boostReady = false;
         current = default;
-        boostStarted = false;
         held.Clear();
     }
 
@@ -86,9 +87,10 @@ internal static class Hooks
         {
             cockpit = null;
             armed = false;
+            boostReady = false;
             current = default;
-            boostStarted = false;
             held.Clear();
+            BoostThrusters.Queue(null, settings?.EnableBoostThrusters == true, false, false, false, default);
         }
     }
 
@@ -96,7 +98,10 @@ internal static class Hooks
     {
         var windows = Singleton<VRageCore>.Instance.Engine.FirstOrDefault<IPlatformWindows>();
         if (windows == null || windows.WindowHandle == 0)
+        {
+            BoostThrusters.Queue(null, false, false, false, false, default);
             return;
+        }
         RefreshSettings();
         if (settings == null)
             return;
@@ -112,7 +117,7 @@ internal static class Hooks
         if (focused && cockpit != null) RefreshVehicleMode(cockpit);
         TrackerCamera.Tick(settings.TobiiSetup,windows.WindowHandle,focused,cockpit != null,rover,edges);
         var orbit=HatOrbit.Read(settings,devices,focused,cockpit!=null,triggered);
-        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,windows.Window.IsActive,triggered,orbit));
+        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,windows.Window.IsActive,triggered,orbit,focused && cockpit == null));
         if (settings.LogControls && windows.Window.IsActive)
         {
             foreach (var device in devices)
@@ -131,7 +136,10 @@ internal static class Hooks
 
         var seat = cockpit;
         if (seat == null)
+        {
+            BoostThrusters.Queue(null, settings.EnableBoostThrusters, false, false, false, default);
             return;
+        }
         var enabled = focused
             && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
         var pressed = enabled ? new HashSet<string>(triggered,StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
@@ -147,11 +155,14 @@ internal static class Hooks
                 ? new Axes(Axis("Steering", "SteerRight", "SteerLeft"), forward, 0, 0, 0, 0)
                 : new Axes(Axis("Strafe", "StrafeRight", "StrafeLeft"), forward, Axis("Lift", "LiftUp", "LiftDown"),
                     Axis("Pitch", "PitchUp", "PitchDown"), Axis("Yaw", "YawRight", "YawLeft"), Axis("Roll", "RollRight", "RollLeft"));
-            pressed.RemoveWhere(action => !actions.ContainsKey(action));
+            pressed.RemoveWhere(action => !actions.ContainsKey(action) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
         }
         // Require centered sticks after seating, focus loss, or a menu. Treat already held switches as the baseline.
         if (!enabled)
+        {
             armed = false;
+            boostReady = false;
+        }
         else if (!armed && next == default)
         {
             armed = true;
@@ -169,18 +180,25 @@ internal static class Hooks
         if (previous != current || current != default)
             update.Invoke(seat, null);
 
-        if (boostStarted && !pressed.Contains("Boost"))
-        {
-            boostStarted = false;
-            actions["Boost"].Invoke(seat, [false, enabled ? ControlActivation.End : ControlActivation.Cancel]);
-        }
+        var native = (MovementInputs)movement.GetValue(seat)!;
+        AddLinear(ref native, current);
+        var boostMappings = settings.Buttons.Where(binding => binding.Action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
+        bool boostInputAvailable = !boostMappings.Any() ||
+            settings.KeyboardBindings.Any(binding => binding.Action.Equals("Boost", StringComparison.OrdinalIgnoreCase)) ||
+            boostMappings.Any(binding => settings.FindDevice(binding.Device, devices)?.State != null);
+        bool flightSeat = !rover && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
+        if (!enabled || !boostInputAvailable) boostReady = false;
+        else if (!triggered.Contains("Boost")) boostReady = true;
+        BoostThrusters.Queue(observedBlock.GetValue(seat) as CubeBlockComponent,
+            settings.EnableBoostThrusters, flightSeat && boostInputAvailable,
+            armed && boostReady && pressed.Contains("Boost"), settings.BoostSpaceBrake, native);
+
         foreach (var action in pressed.Except(held, StringComparer.OrdinalIgnoreCase).ToArray())
         {
             if (!ReferenceEquals(cockpit, seat))
                 return;
-            actions[action].Invoke(seat, [true, ControlActivation.Start]);
-            if (action.Equals("Boost", StringComparison.OrdinalIgnoreCase))
-                boostStarted = true;
+            if (!actions.TryGetValue(action, out var nativeAction)) continue;
+            nativeAction.Invoke(seat, [true, ControlActivation.Start]);
             Log.Write($"Cockpit action: {action}");
         }
         if (!ReferenceEquals(cockpit, seat))
@@ -206,6 +224,7 @@ internal static class Hooks
         if (firstCheck || previous != rover)
         {
             armed = false;
+            boostReady = false;
             Log.Write($"VKB cockpit profile: {(rover ? "Rover" : "Ship")}");
         }
     }
@@ -226,6 +245,7 @@ internal static class Hooks
             previousPresses.Clear();
             settingsWriteTime = File.GetLastWriteTimeUtc(SettingsPath);
             armed = false;
+            boostReady = false;
             nextGridCheck = 0;
             Log.Write($"Loaded HOSAS bindings from {SettingsPath}");
         }
@@ -246,13 +266,18 @@ internal static class Hooks
             return;
         var input = (MovementInputs)movement.GetValue(__instance)!;
         __state = input;
+        AddLinear(ref input, axes);
+        movement.SetValue(__instance, input);
+    }
+
+    private static void AddLinear(ref MovementInputs input, Axes axes)
+    {
         input.Forward = Mix(input.Forward, Math.Max(axes.Y, 0));
         input.Backward = Mix(input.Backward, Math.Max(-axes.Y, 0));
         input.Right = Mix(input.Right, Math.Max(axes.X, 0));
         input.Left = Mix(input.Left, Math.Max(-axes.X, 0));
         input.Up = Mix(input.Up, Math.Max(axes.Z, 0));
         input.Down = Mix(input.Down, Math.Max(-axes.Z, 0));
-        movement.SetValue(__instance, input);
     }
 
     private static void RestoreTranslation(CockpitInputHandlerComponent __instance,
@@ -292,10 +317,11 @@ internal static class Hooks
             movement.SetValue(__instance, __state.Value);
     }
 
-    public static void Tick() { }
+    public static void Tick() => BoostThrusters.Watchdog();
 
     public static void Close()
     {
+        if (VRageCore.HasValue) BoostThrusters.Queue(null, false, false, false, false, default);
         TrackerCamera.Close();
         hardware?.Dispose();
         hardware = null;

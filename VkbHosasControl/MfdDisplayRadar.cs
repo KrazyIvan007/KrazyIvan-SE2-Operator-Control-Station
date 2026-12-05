@@ -21,6 +21,7 @@ internal sealed class MfdDisplayRadar : DockPanel
     private readonly TextBlock range = Label("",Accent,13);
     private readonly TextBlock counts = Label("",Muted,11);
     private readonly TextBlock coordinates = Label("",Ink,12);
+    private readonly TextBlock location = Label("",Ink,11);
     private readonly Button zoomIn;
     private readonly Button zoomOut;
     private readonly RadarSurface surface = new();
@@ -28,10 +29,18 @@ internal sealed class MfdDisplayRadar : DockPanel
     private JsonElement? lastFrame;
     private Contact[] contacts = [];
     private RadarContactKinds visibleKinds;
+    private readonly HashSet<string> lastSelected = new(StringComparer.Ordinal);
+    private bool showRadio;
+    private bool showGps;
 
-    public MfdDisplayRadar(Action<int> zoom,int initialRange, RadarContactKinds visible = RadarContactKinds.All, Action<RadarContactKinds>? saveFilters = null)
+    public MfdDisplayRadar(Action<int> zoom,int initialRange, RadarContactKinds visible = RadarContactKinds.All, Action<RadarContactKinds>? saveFilters = null, RadarContactKinds details = 0, Action<RadarContactKinds>? saveDetails = null, Func<IReadOnlyDictionary<string,string>?>? readPalette = null,
+        bool showRadio = true, bool showGps = true, Action<bool, bool>? saveNavigationFilters = null)
     {
         visibleKinds = visible;
+        this.showRadio = showRadio;
+        this.showGps = showGps;
+        surface.DetailKinds = details & ~RadarContactKinds.Ore;
+        surface.ReadPalette = readPalette;
         Background=Surface;
         var rail=new DockPanel { LastChildFill=true,Margin=new Thickness(7,3,7,3) };
         var controls=new StackPanel { Orientation=Orientation.Horizontal };
@@ -64,15 +73,60 @@ internal sealed class MfdDisplayRadar : DockPanel
                 SetVisibility(check.IsChecked == true ? visibleKinds | kind : visibleKinds & ~kind);
                 saveFilters?.Invoke(visibleKinds);
             };
-            filters.Children.Add(check);
+            var column = new StackPanel();
+            column.Children.Add(check);
+            if (kind != RadarContactKinds.Ore)
+            {
+                var detail = new CheckBox
+                {
+                    Content = "Details", Foreground = Muted, IsChecked = details.HasFlag(kind),
+                    Margin = new Thickness(0, 0, 10, 3), ToolTip = $"Show name and estimated size for {kind.ToString().ToLowerInvariant()} contacts"
+                };
+                detail.Click += (_, _) =>
+                {
+                    surface.DetailKinds = detail.IsChecked == true ? surface.DetailKinds | kind : surface.DetailKinds & ~kind;
+                    surface.InvalidateVisual();
+                    saveDetails?.Invoke(surface.DetailKinds);
+                };
+                column.Children.Add(detail);
+            }
+            filters.Children.Add(column);
+        }
+        foreach (bool isRadio in new[] { true, false })
+        {
+            var layer = new CheckBox
+            {
+                Content = isRadio ? "Radio" : "GPS", IsChecked = isRadio ? showRadio : showGps,
+                Foreground = Ink, Margin = new Thickness(0, 0, 10, 3),
+                ToolTip = isRadio ? "Show checked frequencies" : "Show active GPS points"
+            };
+            layer.Click += (_, _) =>
+            {
+                if (isRadio) this.showRadio = layer.IsChecked == true;
+                else this.showGps = layer.IsChecked == true;
+                FilterContacts();
+                saveNavigationFilters?.Invoke(this.showRadio, this.showGps);
+            };
+            filters.Children.Add(layer);
         }
         DockPanel.SetDock(filters, Dock.Top);
         Children.Add(filters);
 
-        coordinates.Margin=new Thickness(8,4,8,5);
-        coordinates.TextWrapping=TextWrapping.Wrap;
-        DockPanel.SetDock(coordinates,Dock.Bottom);
-        Children.Add(coordinates);
+        coordinates.Margin = new Thickness(8,4,4,5);
+        var footer = new Grid();
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(3,GridUnitType.Star) });
+        footer.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(2,GridUnitType.Star) });
+        footer.Children.Add(coordinates);
+        var right = new StackPanel { Margin=new Thickness(4,4,8,5) };
+        location.TextAlignment = TextAlignment.Right;
+        right.Children.Add(location);
+        var legend = Label("St = Static   Sh = Ship", Muted, 10);
+        legend.TextAlignment = TextAlignment.Right;
+        right.Children.Add(legend);
+        System.Windows.Controls.Grid.SetColumn(right,1);
+        footer.Children.Add(right);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        Children.Add(footer);
         Children.Add(surface);
         sweepTimer.Tick+=(_,_)=>surface.InvalidateVisual();
         SetRange(initialRange);
@@ -84,29 +138,79 @@ internal sealed class MfdDisplayRadar : DockPanel
     public void SetRange(int meters)
     {
         surface.Range=meters;
-        range.Text=meters>=1000 ? $"{meters/1000d:0.#} km" : $"{meters} m";
+        range.Text=Distance(meters);
         zoomIn.IsEnabled=meters>RadarRanges[0];
         zoomOut.IsEnabled=meters<RadarRanges[^1];
         FilterContacts();
     }
 
-    public void Update(JsonElement? frame)
+    public void Update(JsonElement? frame, IReadOnlySet<string>? selected = null)
     {
-        if (Nullable.Equals(lastFrame,frame)) return;
+        if (Nullable.Equals(lastFrame,frame) && (selected == null ? lastSelected.Count == 0 : lastSelected.SetEquals(selected))) return;
         lastFrame=frame;
+        lastSelected.Clear();
+        if (selected != null) lastSelected.UnionWith(selected);
+        range.Text=Distance(surface.Range);
         var radar=Member(frame,"Radar");
         double sourceRange=OptionalNumber(radar,"Range") is >0 and var reportedRange ? reportedRange : RadarRanges[^1];
         var found=new List<Contact>();
         foreach (var item in Items(Member(radar,"Contacts")))
         {
             if (OptionalNumber(item,"X") is not { } x || OptionalNumber(item,"Y") is not { } y) continue;
-            found.Add(new Contact(x*sourceRange,y*sourceRange,OptionalNumber(item,"Z")*sourceRange,String(item,"Relation"), String(item,"Kind") == "Ore"));
+            found.Add(new Contact(x*sourceRange,y*sourceRange,OptionalNumber(item,"Z")*sourceRange,String(item,"Relation"), String(item,"Kind") == "Ore", String(item,"Name"), OptionalNumber(item,"LengthMeters"), Bool(item,"Static"), Bool(item,"LockedTarget")==true, Bool(item,"HasSeatedPlayer")==true,
+                Items(Member(item,"PlayerNames")).Where(player => player.ValueKind==JsonValueKind.String).Select(player => player.GetString() ?? "").ToArray()));
         }
+        var radio = Member(frame, "Radio");
+        if (Bool(radio, "AntennaEnabled") == true)
+            foreach (var frequency in Items(Member(radio, "Contacts")))
+                if (lastSelected.Contains(String(frequency, "Id"))) AddNavigationContact(frequency, radar, "Radio", found);
+
+        foreach (var point in Items(Member(Member(frame, "Gps"), "Points")))
+            if (Bool(point, "Visible") == true) AddNavigationContact(point, radar, "GPS", found);
+
         contacts=found.ToArray();
-        var position=Member(radar,"WorldPosition");
-        coordinates.Text=$"WORLD   X {Coordinate(position,"X")}    Y {Coordinate(position,"Y")}    Z {Coordinate(position,"Z")}";
+        var position = Member(radar,"WorldPosition");
+        coordinates.Text = $"WORLD   X {Coordinate(position,"X")}    Y {Coordinate(position,"Y")}    Z {Coordinate(position,"Z")}";
+        var altitude = OptionalNumber(radar,"AltitudeAgl");
+        var gravity = Bool(radar,"InGravity");
+        coordinates.Text += "\nAbove Ground Level: " + (altitude is double height ? Distance(height) :
+            gravity == false ? "(none)" : "Unavailable");
+        location.Text = $"System: {Location(radar,"System")}\nSector: {Location(radar,"Sector")}\nPlanet: {Location(radar,"Planet",Bool(radar,"PlanetKnown")==true)}";
         FilterContacts();
     }
+
+    private static void AddNavigationContact(JsonElement contact, JsonElement? radar, string layer, List<Contact> found)
+    {
+        double? radarX = OptionalNumber(contact, "RadarX");
+        double? radarY = OptionalNumber(contact, "RadarY");
+        double? radarZ = OptionalNumber(contact, "RadarZ");
+        if (radarX == null || radarY == null || radarZ == null)
+        {
+            var origin = Member(radar, "WorldPosition");
+            if (OptionalNumber(contact, "X") is not { } x || OptionalNumber(contact, "Y") is not { } y ||
+                OptionalNumber(contact, "Z") is not { } z || OptionalNumber(origin, "X") is not { } ox ||
+                OptionalNumber(origin, "Y") is not { } oy || OptionalNumber(origin, "Z") is not { } oz) return;
+            radarX = Project("Right");
+            radarY = Project("Backward");
+            radarZ = Project("Up");
+            double? Project(string axis)
+            {
+                var direction = Member(radar, axis);
+                return OptionalNumber(direction, "X") is { } dx && OptionalNumber(direction, "Y") is { } dy &&
+                    OptionalNumber(direction, "Z") is { } dz ? (x - ox) * dx + (y - oy) * dy + (z - oz) * dz : null;
+            }
+        }
+        if (radarX is not { } rx || radarY is not { } ry || radarZ is not { } rz ||
+            !double.IsFinite(rx * rx + ry * ry + rz * rz)) return;
+        string name = String(contact, "Name");
+        found.Add(new(rx, ry, rz, "", false, string.IsNullOrWhiteSpace(name) ? layer : name,
+            null, null, false, false, [], layer));
+    }
+
+    private static bool? Bool(JsonElement? value, string key) => Member(value, key)?.ValueKind switch
+    {
+        JsonValueKind.True => true, JsonValueKind.False => false, _ => null
+    };
 
     internal static void CheckContactTypes()
     {
@@ -128,8 +232,60 @@ internal sealed class MfdDisplayRadar : DockPanel
         radar.SetRange(500);
         if (radar.counts.Text != "1 grid · 1 ore")
             throw new System.IO.InvalidDataException("Radar range did not filter both contact types.");
+
+        using var targets = JsonDocument.Parse("""
+            {"Radar":{"Range":5000,"System":"Sol","Sector":"Orbit","PlanetKnown":true,"InGravity":false,"Contacts":[
+              {"X":0.01,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true,"Name":"Locked ship","LengthMeters":90,"Static":false,
+               "HasSeatedPlayer":true,"PlayerNames":["Crewmate"]},
+              {"X":0.03,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true},
+              {"X":0.02,"Y":0,"Z":0,"Relation":"Hostile","HasSeatedPlayer":true},
+              {"X":0.04,"Y":0,"Z":0.2,"Relation":"Hostile","LockedTarget":true}
+            ]}}
+            """);
+        radar.SetVisibility(0);
+        radar.Update(targets.RootElement);
+        if (radar.surface.Contacts.Length != 2 || radar.surface.Contacts[0].MarkerColor != "LockedPlayer" ||
+            radar.surface.Contacts[0].Caption != "Locked ship · Large-Sh · Crewmate" ||
+            radar.surface.Contacts[1].MarkerColor != "Locked" || radar.contacts[2].MarkerColor != "Player" ||
+            !radar.location.Text.Contains("Planet: None",StringComparison.Ordinal) ||
+            !radar.coordinates.Text.Contains("Above Ground Level: (none)",StringComparison.Ordinal))
+            throw new System.IO.InvalidDataException("Radar target overrides, player marker styles, or location captions were incorrect.");
     }
 
+    internal static void CheckNavigationLayers()
+    {
+        using var frame = JsonDocument.Parse("""
+            {"Radar":{"WorldPosition":{"X":100,"Y":0,"Z":0},
+                "Right":{"X":1,"Y":0,"Z":0},"Backward":{"X":0,"Y":0,"Z":1},"Up":{"X":0,"Y":1,"Z":0}},
+             "Radio":{"AntennaEnabled":true,"Contacts":[
+                {"Id":"alpha","Name":"Alpha","RadarX":200,"RadarY":0,"RadarZ":0},
+                {"Id":"beta","Name":"Beta","RadarX":0,"RadarY":10000,"RadarZ":10},
+                {"Id":"gamma","Name":"Gamma","RadarX":50,"RadarY":0,"RadarZ":0}]},
+             "Gps":{"Points":[
+                {"Name":"Camp","X":300,"Y":10,"Z":-40,"Visible":true},
+                {"Name":"Hidden","X":350,"Y":0,"Z":100,"Visible":false}]}}
+            """);
+        var selected = new HashSet<string>(["alpha", "beta"]);
+        var radar = new MfdDisplayRadar(_ => { }, 100);
+        radar.Update(frame.RootElement, selected);
+        if (radar.surface.Contacts.Length != 3 ||
+            !radar.surface.Contacts.Any(c => c is { Name: "Camp", X: 200, Y: -40, Z: 10, Layer: "GPS" }) ||
+            !radar.surface.Contacts.Any(c => c is { Name: "Beta", Layer: "Radio" }))
+            throw new System.IO.InvalidDataException("Radio selection or active GPS projection failed.");
+        selected.Remove("alpha");
+        radar.Update(frame.RootElement, selected);
+        if (radar.surface.Contacts.Length != 2)
+            throw new System.IO.InvalidDataException("Radar did not refresh after a frequency was unchecked.");
+        radar.showRadio = false;
+        radar.FilterContacts();
+        if (radar.surface.Contacts is not [{ Name: "Camp" }])
+            throw new System.IO.InvalidDataException("The Radio filter affected the GPS overlay.");
+        radar.showRadio = true;
+        radar.showGps = false;
+        radar.FilterContacts();
+        if (radar.surface.Contacts is not [{ Name: "Beta" }])
+            throw new System.IO.InvalidDataException("The GPS filter affected the Radio overlay.");
+    }
     private void SetVisibility(RadarContactKinds kinds)
     {
         visibleKinds = kinds;
@@ -139,19 +295,55 @@ internal sealed class MfdDisplayRadar : DockPanel
     private void FilterContacts()
     {
         var limit=(double)surface.Range*surface.Range;
-        surface.Contacts=contacts.Where(contact=>visibleKinds.HasFlag(contact.Kind) && contact.X*contact.X+contact.Y*contact.Y<=limit).ToArray();
+        surface.Contacts = contacts.Where(contact => contact.Layer switch
+        {
+            "Radio" => showRadio,
+            "GPS" => showGps,
+            _ => (contact.LockedTarget || visibleKinds.HasFlag(contact.Kind)) && contact.DistanceSquared <= limit
+        }).ToArray();
         int ore = surface.Contacts.Count(contact => contact.IsOre);
-        int grids = surface.Contacts.Length - ore;
+        int grids = surface.Contacts.Count(contact => contact.Layer == null && !contact.IsOre);
         counts.Text = $"{grids} {(grids == 1 ? "grid" : "grids")} · {ore} ore";
+        int radio = surface.Contacts.Count(contact => contact.Layer == "Radio");
+        int gps = surface.Contacts.Count(contact => contact.Layer == "GPS");
+        if (radio > 0) counts.Text += $" · {radio} radio";
+        if (gps > 0) counts.Text += $" · {gps} GPS";
+        surface.Units = MfdUnits.For(lastFrame);
         if (surface.Contacts.Any(contact=>contact.Z is null)) counts.Text+=" · Some elevations unavailable";
         surface.InvalidateVisual();
     }
 
-    private static string Coordinate(JsonElement? position,string axis) =>
-        OptionalNumber(position,axis) is { } component ? $"{component:N1} m" : "—";
+    private string Distance(double meters) => MfdUnits.For(lastFrame).Distance(meters);
 
-    private sealed record Contact(double X,double Y,double? Z,string Relation,bool IsOre)
+    private string Coordinate(JsonElement? position,string axis) =>
+        OptionalNumber(position,axis) is { } component ? Distance(component) : "—";
+
+    private static string Location(JsonElement? radar,string key,bool knownEmpty = false)
     {
+        var name = String(radar,key);
+        return string.IsNullOrWhiteSpace(name) ? (knownEmpty ? "None" : "Unavailable") : name;
+    }
+
+    private sealed record Contact(double X,double Y,double? Z,string Relation,bool IsOre,string Name,double? LengthMeters,
+        bool? Static,bool LockedTarget,bool HasSeatedPlayer,string[] PlayerNames,string? Layer = null)
+    {
+        internal double DistanceSquared => X*X + Y*Y + (Z ?? 0)*(Z ?? 0);
+        internal string MarkerColor => Layer ?? (IsOre ? "Ore" : LockedTarget ? (HasSeatedPlayer ? "LockedPlayer" : "Locked") :
+            HasSeatedPlayer ? "Player" : Kind.ToString());
+
+        internal string Caption
+        {
+            get
+            {
+                string size = LengthMeters is > 0 and var meters ?
+                    (meters < 26 ? "Small" : meters < 90 ? "Medium" : "Large") : "";
+                string suffix = Static switch { true => "St", false => "Sh", _ => "" };
+                if (suffix.Length != 0) size = size.Length == 0 ? suffix : size + "-" + suffix;
+                string players = string.Join(", ",PlayerNames.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct());
+                return string.Join(" · ", new[] { Name, size, players }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            }
+        }
+
         internal RadarContactKinds Kind => IsOre ? RadarContactKinds.Ore : Relation.ToUpperInvariant() switch
         {
             "FRIENDLY" or "FRIEND" or "ALLIED" or "ALLY" or "OWNER" or "FACTIONSHARE" => RadarContactKinds.Friendly,
@@ -163,22 +355,23 @@ internal sealed class MfdDisplayRadar : DockPanel
     private sealed class RadarSurface : FrameworkElement
     {
         private static readonly Brush Plane=ColorBrush("#102A3A");
-        private static readonly Brush Friendly=ColorBrush("#76F5A6");
-        private static readonly Brush Neutral=ColorBrush("#EDF7FC");
         private static readonly Pen Ring=Stroke(ColorBrush("#409CAE"),1);
         private static readonly Pen FarRing=Stroke(Accent,1.2);
         private static readonly Pen Grid=Stroke(Line,1);
         private static readonly Pen Sweep=Stroke(ColorBrush("#7857CBDE"),1.6);
         private static readonly Pen Ownship=Stroke(Accent,1.4);
-        private static readonly Pen FriendlyStalk=Stroke(Friendly,1.1);
-        private static readonly Pen NeutralStalk=Stroke(Neutral,1.1);
-        private static readonly Pen HostileStalk=Stroke(Red,1.1);
-        private static readonly Pen OreRing=Stroke(ColorBrush("#DE8249"),2.5);
-        private static readonly Pen OreStalk=Stroke(OreRing.Brush,1.1);
+        private static readonly StreamGeometry OreShape = CreateOreShape();
+        private static readonly StreamGeometry GpsShape = CreateGpsShape();
+        private static readonly Brush RadioBlue = ColorBrush("#35A8FF");
+        private static readonly Brush GpsGrey = ColorBrush("#D6DCE4");
         private readonly Stopwatch elapsed=Stopwatch.StartNew();
+        private readonly Dictionary<string,(Brush Brush,Pen Stalk,Pen Outline)> markerPens = new(StringComparer.Ordinal);
 
         internal int Range { get; set; }=5000;
         internal Contact[] Contacts { get; set; }=[];
+        internal RadarContactKinds DetailKinds { get; set; }
+        internal MfdUnits Units { get; set; } = new("MetersPerSecond", "Meters", "Kilograms");
+        internal Func<IReadOnlyDictionary<string,string>?>? ReadPalette { get; set; }
 
         protected override void OnRender(DrawingContext drawing)
         {
@@ -202,29 +395,115 @@ internal sealed class MfdDisplayRadar : DockPanel
             drawing.DrawLine(Sweep,center,new WpfPoint(center.X+Math.Cos(sweepAngle)*rx,center.Y+Math.Sin(sweepAngle)*ry));
             DrawTriangle(drawing,center,6,null,Ownship);
 
-            foreach (var contact in Contacts.OrderBy(contact=>contact.Y))
+            var colors = ReadPalette?.Invoke();
+            var markers = new List<(Contact Contact,WpfPoint Position,Brush Brush)>();
+            foreach (var contact in Contacts.OrderBy(contact => contact.Layer != null).ThenBy(contact => contact.LockedTarget).ThenBy(contact => contact.Y))
             {
-                var point=new WpfPoint(center.X+contact.X/Range*rx,center.Y+contact.Y/Range*ry);
-                var stalk = contact.Kind switch
-                {
-                    RadarContactKinds.Friendly => FriendlyStalk,
-                    RadarContactKinds.Hostile => HostileStalk,
-                    RadarContactKinds.Ore => OreStalk,
-                    _ => NeutralStalk
-                };
-                double lift=(contact.Z ?? 0)/Range*ry*1.7;
-                if (Math.Abs(lift)>0.000001) lift=Math.CopySign(Math.Max(12,Math.Abs(lift)),lift);
-                var marker=new WpfPoint(point.X,Math.Clamp(point.Y-lift,9,height-9));
+                var planarDistance = Math.Sqrt(contact.X * contact.X + contact.Y * contact.Y);
+                var scale = contact.Layer == null ? Range : Math.Max(Range, planarDistance);
+                var point = new WpfPoint(center.X+contact.X/scale*rx,center.Y+contact.Y/scale*ry);
+                var style = GetMarkerPens(colors,contact.MarkerColor);
+                double lift = Math.Clamp((contact.Z ?? 0)/scale, -1, 1)*ry*1.7;
+                if (Math.Abs(lift)>0.000001) lift = Math.CopySign(Math.Max(12,Math.Abs(lift)),lift);
+                var marker = new WpfPoint(point.X,Math.Clamp(point.Y-lift,9,height-9));
                 if (lift!=0)
                 {
-                    drawing.DrawEllipse(stalk.Brush,null,point,2,2);
-                    drawing.DrawLine(stalk,point,marker);
+                    drawing.DrawEllipse(style.Brush,null,point,2,2);
+                    drawing.DrawLine(style.Stalk,point,marker);
                 }
-                if (contact.IsOre) drawing.DrawEllipse(Surface,OreRing,marker,5.5,5.5);
-                else DrawTriangle(drawing,marker,6,stalk.Brush,null);
+                if (contact.Layer == "Radio")
+                {
+                    drawing.DrawRectangle(style.Brush, null, new Rect(marker.X - 7, marker.Y - 7, 14, 14));
+                    markers.Add((contact, marker, style.Brush));
+                }
+                else if (contact.Layer == "GPS")
+                {
+                    drawing.PushTransform(new TranslateTransform(marker.X, marker.Y));
+                    drawing.DrawGeometry(style.Brush, null, GpsShape);
+                    drawing.Pop();
+                    markers.Add((contact, marker, style.Brush));
+                }
+                else if (contact.IsOre)
+                {
+                    drawing.PushTransform(new TranslateTransform(marker.X,marker.Y));
+                    drawing.DrawGeometry(Surface,style.Outline,OreShape);
+                    drawing.Pop();
+                }
+                else
+                {
+                    if (contact.LockedTarget) DrawTriangle(drawing, marker, 11, null, Ownship);
+                    DrawTriangle(drawing,marker,contact.LockedTarget ? 7 : 6,style.Brush,null);
+                    if (contact.LockedTarget || DetailKinds.HasFlag(contact.Kind))
+                        markers.Add((contact,marker,style.Brush));
+                }
+            }
+
+            var labels = new List<Rect>();
+            foreach (var (contact,marker,brush) in markers.OrderByDescending(item => item.Contact.Layer != null).ThenByDescending(item => item.Contact.LockedTarget).ThenByDescending(item => item.Contact.HasSeatedPlayer))
+            {
+                var caption = contact.Layer == null ? contact.Caption : $"{contact.Name} · {Units.Distance(Math.Sqrt(contact.DistanceSquared))}";
+                if (caption.Length==0) continue;
+                var text = new FormattedText(caption, System.Globalization.CultureInfo.CurrentUICulture,
+                    FlowDirection.LeftToRight, new Typeface("Segoe UI"), 10, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+                {
+                    MaxTextWidth=Math.Max(20,width*.42), Trimming=TextTrimming.CharacterEllipsis, MaxLineCount=1
+                };
+                double left = marker.X + 9;
+                if (left + text.Width > width - 3) left = Math.Max(2, marker.X - text.Width - 9);
+                var boundsLabel = new Rect(left,Math.Clamp(marker.Y-7,0,Math.Max(0,height-text.Height)),text.Width+2,text.Height);
+                if (labels.Any(other => other.IntersectsWith(boundsLabel)))
+                {
+                    if (contact.Layer == null) continue;
+                    for (int step = 1; step <= 5 && labels.Any(other => other.IntersectsWith(boundsLabel)); step++)
+                        boundsLabel.Y = Math.Clamp(marker.Y - 7 + (step % 2 == 0 ? -1 : 1) *
+                            ((step + 1) / 2) * text.Height, 0, Math.Max(0, height - text.Height));
+                    if (labels.Any(other => other.IntersectsWith(boundsLabel))) continue;
+                }
+                labels.Add(boundsLabel);
+                drawing.DrawRoundedRectangle(Surface,null,boundsLabel,2,2);
+                drawing.DrawText(text,boundsLabel.TopLeft);
             }
 
             drawing.Pop();
+        }
+
+        private (Brush Brush,Pen Stalk,Pen Outline) GetMarkerPens(IReadOnlyDictionary<string,string>? colors,string key)
+        {
+            var brush = key switch { "Radio" => RadioBlue, "GPS" => GpsGrey, _ => RadarPalette.BrushFor(colors,key) };
+            if (markerPens.TryGetValue(key,out var style) && ReferenceEquals(style.Brush,brush)) return style;
+            style = (brush,Stroke(brush,1.1),Stroke(brush,1.8));
+            markerPens[key] = style;
+            return style;
+        }
+
+        private static StreamGeometry CreateGpsShape()
+        {
+            var shape = new StreamGeometry();
+            using (var path = shape.Open())
+            {
+                path.BeginFigure(new WpfPoint(3, -7), true, true);
+                path.PolyLineTo([new(7, -3), new(7, 3), new(3, 7), new(-3, 7),
+                    new(-7, 3), new(-7, -3), new(-3, -7)], true, false);
+            }
+            shape.Freeze();
+            return shape;
+        }
+
+        private static StreamGeometry CreateOreShape()
+        {
+            var shape = new StreamGeometry();
+            using (var path = shape.Open())
+            {
+                path.BeginFigure(new WpfPoint(0,-7),true,true);
+                double[] radii = [5.3,6.8,5.5,7.1,5.2,6.6,5.5,7.3,5.1,6.7,5.7];
+                for (int i=0;i<radii.Length;i++)
+                {
+                    double angle = (i+1)*Math.Tau/(radii.Length+1);
+                    path.LineTo(new WpfPoint(Math.Sin(angle)*radii[i],-Math.Cos(angle)*radii[i]),true,false);
+                }
+            }
+            shape.Freeze();
+            return shape;
         }
 
         private static Pen Stroke(Brush color,double thickness)

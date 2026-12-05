@@ -44,7 +44,35 @@ internal sealed record ButtonBinding(string Device, string Action, int Button = 
 }
 
 internal sealed record OrbitDirection(double Angle,ButtonBinding Input);
-internal sealed record HatOrbitBinding(OrbitDirection[] Directions);
+internal sealed record HatOrbitBinding(OrbitDirection[] Directions, bool AutoDiagonals = true,
+    bool Analog = false, AxisBinding? Horizontal = null, AxisBinding? Vertical = null,
+    bool ReverseHorizontal = false, bool ReverseVertical = false, float Speed = 1, float Deadzone = .15f)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public OrbitDirection[] ResolvedDirections { get; } =
+        Analog ? [] : AutoDiagonals ? AddPovDiagonals(Directions) : Directions;
+
+    private static OrbitDirection[] AddPovDiagonals(OrbitDirection[] directions)
+    {
+        var resolved = directions.ToList();
+        foreach (var from in directions.Where(direction => direction.Input.Hat > 0))
+        {
+            var input = from.Input;
+            int nextAngle = (input.Angle + 9000) % 36000;
+            var to = directions.FirstOrDefault(candidate => candidate.Input.Device == input.Device &&
+                candidate.Input.Hat == input.Hat && candidate.Input.Angle == nextAngle);
+            if (to == null) continue;
+            int diagonal = (input.Angle + 4500) % 36000;
+            if (resolved.Any(candidate => candidate.Input.Device == input.Device &&
+                candidate.Input.Hat == input.Hat && candidate.Input.Angle == diagonal)) continue;
+            // Average along the shortest arc so the north-west diagonal wraps correctly at zero.
+            double difference = (to.Angle - from.Angle + 540) % 360 - 180;
+            if (Math.Abs(difference) != 90) continue;
+            resolved.Add(new OrbitDirection((from.Angle + difference / 2 + 360) % 360, input with { Angle = diagonal }));
+        }
+        return resolved.ToArray();
+    }
+}
 
 internal sealed record KeyboardBinding(int VirtualKey, string Action, string Press = "Single");
 
@@ -56,6 +84,8 @@ internal sealed class HosasSettings
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     public string VehicleMode { get; init; } = "Auto";
     public bool LogControls { get; init; } = true;
+    public bool EnableBoostThrusters { get; init; }
+    public bool BoostSpaceBrake { get; init; }
     public TrackerSettings TobiiSetup { get; init; } = new();
     public Dictionary<string, string> Devices { get; init; } = new()
     {

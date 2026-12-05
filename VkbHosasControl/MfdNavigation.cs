@@ -1,0 +1,87 @@
+using System.IO;
+using System.Text.Json;
+
+namespace VkbHosasControl;
+
+internal sealed class MfdNavigation
+{
+    private readonly string commandPath;
+    private string? pendingId;
+    private string? pendingWorld;
+    private long pendingSince;
+    private string? feedback;
+
+    internal Dictionary<string, HashSet<string>> Frequencies { get; set; } = new(StringComparer.Ordinal);
+
+    internal MfdNavigation(string telemetryPath) => commandPath = telemetryPath + ".gps-command.json";
+
+    internal HashSet<string>? Selected(string world) => Frequencies.GetValueOrDefault(world);
+
+    internal void SetSelected(string world, IEnumerable<string> ids, bool enabled)
+    {
+        if (world.Length == 0) return;
+        if (!Frequencies.TryGetValue(world, out var saved) || saved == null)
+            Frequencies[world] = saved = new HashSet<string>(StringComparer.Ordinal);
+        if (enabled) saved.UnionWith(ids);
+        else saved.ExceptWith(ids);
+        if (!enabled && saved.Count == 0) Frequencies.Remove(world);
+    }
+
+    internal void ClearSelected(string world) => Frequencies.Remove(world);
+
+    internal (bool Busy, string? Text) Status(JsonElement? gps)
+    {
+        string world = MfdDisplayWindow.String(gps, "WorldId");
+        if (pendingId != null)
+        {
+            if (world.Length > 0 && world != pendingWorld)
+            {
+                pendingId = null;
+                feedback = null;
+            }
+            else if (MfdDisplayWindow.String(gps, "LastCommandId") == pendingId)
+            {
+                pendingId = null;
+                string error = MfdDisplayWindow.String(gps, "LastCommandError");
+                feedback = string.IsNullOrWhiteSpace(error) ? "GPS updated in SE2." : error;
+            }
+            else if (Environment.TickCount64 - pendingSince >= 15000)
+            {
+                pendingId = null;
+                feedback = "SE2 did not confirm the GPS change. Check the GPS list before retrying.";
+            }
+        }
+        return pendingId != null ? (true, "Waiting for SE2 to confirm…") : (false, world == pendingWorld ? feedback : null);
+    }
+
+    internal bool Send(JsonElement? gps, string action, string? id = null, string? name = null,
+        double? x = null, double? y = null, double? z = null, bool? visible = null)
+    {
+        string world = MfdDisplayWindow.String(gps, "WorldId");
+        if (world.Length == 0 || Status(gps).Busy) return false;
+        string commandId = Guid.NewGuid().ToString("N");
+        string temporary = commandPath + "." + commandId + ".tmp";
+        pendingWorld = world;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(commandPath)!);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new
+            {
+                WorldId = world, CommandId = commandId, Action = action, Id = id, Name = name,
+                X = x, Y = y, Z = z, Visible = visible
+            }));
+            File.Move(temporary, commandPath);
+            pendingId = commandId;
+            pendingSince = Environment.TickCount64;
+            feedback = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            feedback = "Could not send the GPS change to SE2. " + ex.Message;
+            try { File.Delete(temporary); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+}

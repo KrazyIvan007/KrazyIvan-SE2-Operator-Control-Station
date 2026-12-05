@@ -12,11 +12,18 @@ internal sealed class MfdCoordinator : IDisposable
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     private readonly string telemetryPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "telemetry.json");
     internal MfdDisplaySettings[] Settings { get; private set; } = CreateDefaults();
+    internal IReadOnlyDictionary<string,string>? Palette { get; private set; }
+    internal MfdNavigation Navigation { get; }
+    internal MfdBoostPreferences BoostPreferences { get; } = new();
+    internal event Action? BoostPreferencesChanged;
     internal event Action? Changed;
+    internal event Action<string, string>? SeatDetected;
 
     internal MfdCoordinator()
     {
+        Navigation = new MfdNavigation(telemetryPath);
         timer.Tick += (_, _) => Refresh();
+        timer.Start();
     }
 
     private static MfdDisplaySettings[] CreateDefaults() =>
@@ -40,6 +47,12 @@ internal sealed class MfdCoordinator : IDisposable
         if (show) Open(index);
         else Close(index);
         Changed?.Invoke();
+    }
+
+    internal void SetPalette(IReadOnlyDictionary<string,string>? palette, bool save = true)
+    {
+        Palette = palette;
+        if (save) Changed?.Invoke();
     }
 
     internal bool AnyVisible => Settings.Any(display => display.Enabled);
@@ -70,6 +83,24 @@ internal sealed class MfdCoordinator : IDisposable
         Changed?.Invoke();
     }
 
+    internal void SetBezel(int index, bool enabled, MfdBezelStyle style)
+    {
+        var display = Settings[index];
+        if (display.ShowBezel == enabled && display.BezelStyle == style) return;
+        display.ShowBezel = enabled;
+        display.BezelStyle = style;
+        windows[index]?.RefreshBezel();
+        Changed?.Invoke();
+    }
+
+    internal void SetPageButtonPosition(int index, MfdPageButtonPosition position)
+    {
+        if (Settings[index].PageButtonPosition == position) return;
+        Settings[index].PageButtonPosition = position;
+        windows[index]?.RefreshPageButtons();
+        Changed?.Invoke();
+    }
+
     internal void Command(int index, string action)
     {
         if ((uint)index >= windows.Length) return;
@@ -82,6 +113,9 @@ internal sealed class MfdCoordinator : IDisposable
             case "PreviousPage": window?.NextPage(-1); break;
             case "ZoomIn": window?.ChangeRadarZoom(-1); break;
             case "ZoomOut": window?.ChangeRadarZoom(1); break;
+            case "CycleTargetReadout": window?.CycleTargetReadout(); break;
+            case "NarrowTargetScan": window?.ChangeTargetAngle(-5); break;
+            case "WidenTargetScan": window?.ChangeTargetAngle(5); break;
         }
     }
 
@@ -91,19 +125,16 @@ internal sealed class MfdCoordinator : IDisposable
         var window = new MfdDisplayWindow(index + 1, Settings[index], () =>
         {
             if (windows[index] != null) Changed?.Invoke();
-        });
+        }, () => Palette, Navigation, BoostPreferences, () => BoostPreferencesChanged?.Invoke());
         windows[index] = window;
         window.Closed += (_, _) =>
         {
             if (windows[index] != window) return;
             windows[index] = null;
             Settings[index].Enabled = false;
-            if (!windows.Any(candidate => candidate != null)) timer.Stop();
             Changed?.Invoke();
         };
         window.Show();
-        timer.Start();
-        Refresh();
     }
 
     private void Close(int index)
@@ -111,7 +142,6 @@ internal sealed class MfdCoordinator : IDisposable
         var window = windows[index];
         windows[index] = null;
         window?.Close();
-        if (!windows.Any(candidate => candidate != null)) timer.Stop();
     }
 
     private void CloseWindows()
@@ -122,26 +152,53 @@ internal sealed class MfdCoordinator : IDisposable
     private void Refresh()
     {
         var (frame, status) = ReadTelemetry();
+        if (frame is { } snapshot && snapshot.TryGetProperty("SeatId", out var id) &&
+            id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } seatId)
+        {
+            string name = snapshot.TryGetProperty("Seat", out var seat) && seat.ValueKind == JsonValueKind.String
+                ? seat.GetString() ?? "" : "";
+            SeatDetected?.Invoke(seatId, name);
+        }
         foreach (var window in windows)
             window?.Refresh(frame, status);
     }
+
+    private (int ProcessId, DateTimeOffset Captured, JsonElement Frame, string Status)? lastLive;
+    private static readonly TimeSpan TelemetryHold = TimeSpan.FromSeconds(5);
 
     private (JsonElement?, string) ReadTelemetry()
     {
         Process[] processes = Process.GetProcessesByName("SpaceEngineers2");
         try
         {
-            if (processes.Length == 0) return (null, "Waiting for Space Engineers 2");
+            if (processes.Length == 0)
+            {
+                lastLive = null;
+                return (null, "Waiting for Space Engineers 2");
+            }
+            if (lastLive is { } previous && !processes.Any(p => p.Id == previous.ProcessId))
+                lastLive = null;
             using var stream = File.Open(telemetryPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var document = JsonDocument.Parse(stream);
             var root = document.RootElement;
             int pid = root.GetProperty("ProcessId").GetInt32();
-            var age = DateTimeOffset.UtcNow - root.GetProperty("CapturedUtc").GetDateTimeOffset();
+            var captured = root.GetProperty("CapturedUtc").GetDateTimeOffset();
+            var age = DateTimeOffset.UtcNow - captured;
             if (age >= TimeSpan.Zero && age < TimeSpan.FromSeconds(5) && processes.Any(p => p.Id == pid))
             {
                 var frame = root.GetProperty("Frame").Clone();
                 var status = frame.GetProperty("Status").GetString();
-                return (frame, string.IsNullOrWhiteSpace(status) ? "Connected" : "Connected · " + status);
+                if (string.IsNullOrWhiteSpace(status))
+                {
+                    if (lastLive is not { } old || old.ProcessId != pid || captured >= old.Captured)
+                        lastLive = (pid, captured, frame, "Connected");
+                    return (lastLive.Value.Frame, lastLive.Value.Status);
+                }
+                if (status is "Waiting for grid" or "Grid exceeds scan budget" &&
+                    lastLive is { } held && held.ProcessId == pid && DateTimeOffset.UtcNow - held.Captured < TelemetryHold)
+                    return (held.Frame, "Connected · Holding last data");
+                lastLive = null;
+                return (frame, "Connected · " + status);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
@@ -150,6 +207,9 @@ internal sealed class MfdCoordinator : IDisposable
         {
             foreach (var process in processes) process.Dispose();
         }
+        if (lastLive is { } cached && DateTimeOffset.UtcNow - cached.Captured < TelemetryHold)
+            return (cached.Frame, "Connected · Holding last data");
+        lastLive = null;
         return (null, "Space Engineers 2 running · Waiting for telemetry");
     }
 
@@ -158,8 +218,9 @@ internal sealed class MfdCoordinator : IDisposable
         foreach (var window in windows) window?.FlushLayout();
     }
 
-    internal static void CheckWindowIsolation()
+    internal static void CheckWindowIsolation(string screenshot)
     {
+        MfdDisplayWindow.CheckDetailPanels();
         using var original = new MfdCoordinator();
         var start = CreateDefaults();
         start[0].Enabled = true;
@@ -180,10 +241,18 @@ internal sealed class MfdCoordinator : IDisposable
 
         original.Command(2, "NextPage");
         original.Command(2, "NextPage");
-        original.Command(3, "PreviousPage");
+        original.Command(3, "NextPage");
+        original.Command(3, "NextPage");
+        original.Command(3, "NextPage");
         original.Command(3, "ZoomIn");
         original.Command(1, "AlwaysOnTop");
         original.Opacity(1, .75);
+        original.SetBezel(1, true, MfdBezelStyle.Industrial);
+        original.SetBezel(2, true, MfdBezelStyle.Avionics);
+        original.SetBezel(3, true, MfdBezelStyle.Explorer);
+        original.SetPageButtonPosition(1, MfdPageButtonPosition.Left);
+        original.SetPageButtonPosition(2, MfdPageButtonPosition.BothSides);
+        original.SetPageButtonPosition(3, MfdPageButtonPosition.Bottom);
         original.Settings[1].RadarContacts &= ~(RadarContactKinds.Ore | RadarContactKinds.Neutral);
         original.windows[1]!.Left = SystemParameters.WorkArea.Left + 72;
         original.windows[1]!.Width = 660;
@@ -195,6 +264,39 @@ internal sealed class MfdCoordinator : IDisposable
 
         using var reopened = new MfdCoordinator();
         reopened.Restore(JsonSerializer.Deserialize<MfdDisplaySettings[]>(saved));
+        if (reopened.Settings[0].ShowBezel || !reopened.Settings.Skip(1).All(display => display.ShowBezel) ||
+            !reopened.Settings.Select(display => display.BezelStyle).SequenceEqual(new[] {
+                MfdBezelStyle.FlightDeck, MfdBezelStyle.Industrial, MfdBezelStyle.Avionics, MfdBezelStyle.Explorer }))
+            throw new InvalidDataException("MFD bezels did not restore independently.");
+        reopened.windows[0]!.CapturePreview(screenshot + ".no-boundary.png");
+        reopened.SetBezel(0, true, MfdBezelStyle.FlightDeck);
+        for (int i = 0; i < 4; i++)
+            reopened.windows[i]!.CapturePreview(screenshot + $".bezel-{reopened.Settings[i].BezelStyle}.png");
+        reopened.windows[0]!.CheckCompactHeader(screenshot + ".long-grid-name.png");
+        reopened.windows[0]!.CheckBoostPreview(screenshot + ".boost-mfd.png");
+        var positions = new[] { MfdPageButtonPosition.Top, MfdPageButtonPosition.Left,
+            MfdPageButtonPosition.BothSides, MfdPageButtonPosition.Bottom };
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (reopened.Settings[i].PageButtonPosition != positions[i] || !reopened.windows[i]!.HasPageButtonsAt(positions[i]))
+                throw new InvalidDataException("Page button placement did not restore for its own MFD.");
+            reopened.windows[i]!.CapturePreview(screenshot + $".page-buttons-{positions[i]}.png");
+        }
+        reopened.SetPageButtonPosition(0, MfdPageButtonPosition.Right);
+        if (!reopened.windows[0]!.HasPageButtonsAt(MfdPageButtonPosition.Right) ||
+            !reopened.windows[1]!.HasPageButtonsAt(MfdPageButtonPosition.Left))
+            throw new InvalidDataException("Moving page buttons did not take effect independently.");
+        reopened.windows[0]!.Width = reopened.windows[0]!.MinWidth;
+        reopened.windows[0]!.Height = reopened.windows[0]!.MinHeight;
+        reopened.windows[0]!.CapturePreview(screenshot + ".page-buttons-Right-minimum.png");
+        reopened.windows[0]!.CheckCompactTabs(screenshot);
+        reopened.SetBezel(0, true, MfdBezelStyle.RetroTerminal);
+        reopened.Show(0, false);
+        reopened.Show(0, true);
+        if (reopened.Settings[0].BezelStyle != MfdBezelStyle.RetroTerminal ||
+            reopened.windows[0] is not { MinWidth: 400, MinHeight: 300 } retro)
+            throw new InvalidDataException("The deep Retro Terminal layout did not reopen correctly.");
+        retro.CapturePreview(screenshot + ".bezel-RetroTerminal.png");
         if (!reopened.Settings.Select(window => window.Page).SequenceEqual(new[] { "Damage", "Cargo", "Systems", "Radar" }) ||
             reopened.windows[1] is not { IsVisible: true, Topmost: true, Opacity: .75 } second ||
             Math.Abs(second.Width - savedWidth) > 1 || Math.Abs(second.Left - savedLeft!.Value) > 1 ||

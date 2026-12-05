@@ -9,6 +9,8 @@ using System.Windows.Threading;
 
 namespace VkbHosasControl;
 
+internal enum MfdPageButtonPosition { Top, Left, Right, BothSides, Bottom }
+
 internal sealed class MfdDisplaySettings
 {
     public bool Enabled { get; set; }
@@ -19,14 +21,25 @@ internal sealed class MfdDisplaySettings
     public double Height { get; set; } = 410;
     public double Opacity { get; set; } = 1;
     public bool AlwaysOnTop { get; set; }
+    public bool ShowBezel { get; set; }
+    public MfdBezelStyle BezelStyle { get; set; }
+    public MfdPageButtonPosition PageButtonPosition { get; set; }
     public int RadarZoom { get; set; } = 5000;
+    public bool RadarShowGps { get; set; } = true;
+    public bool RadarShowRadio { get; set; } = true;
+    public string TargetReadout { get; set; } = "Crosshair";
+    public int TargetAngle { get; set; } = 30;
     public RadarContactKinds RadarContacts { get; set; } = RadarContactKinds.All;
+    public RadarContactKinds RadarDetails { get; set; }
+    public HashSet<string> HiddenCargoKinds { get; set; } = [];
+    public HashSet<string> ExpandedRows { get; set; } = [];
+    public Dictionary<string,double> PageScrollOffsets { get; set; } = [];
 }
 
-internal sealed class MfdDisplayWindow : Window
+internal sealed partial class MfdDisplayWindow : Window
 {
-    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar"];
-    internal static readonly int[] RadarRanges = [500, 1000, 2000, 5000];
+    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar", "Combat", "Mining", "Connected Grids", "Radio", "GPS", "Boost"];
+    internal static readonly int[] RadarRanges = [100, 250, 500, 1000, 2000, 5000];
     internal static readonly Brush Ink = ColorBrush("#E0F1F9");
     internal static readonly Brush Muted = ColorBrush("#91ADBF");
     internal static readonly Brush Accent = ColorBrush("#6CD7EE");
@@ -40,20 +53,48 @@ internal sealed class MfdDisplayWindow : Window
     private readonly MfdDisplaySettings settings;
     private readonly Action changed;
     private readonly ContentControl pageContent = new();
+    private readonly DockPanel pageLayout = new() { LastChildFill = true };
+    private const double MinHorizontalTabWidth = 50;
+    private readonly UniformGrid horizontalButtons = new() { Columns = Pages.Length, MinWidth = Pages.Length * MinHorizontalTabWidth };
+    private readonly DockPanel horizontalNavigation = new() { LastChildFill = true };
+    private readonly ScrollViewer horizontalTabs = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Focusable = false
+    };
+    private Button? tabsLeft;
+    private Button? tabsRight;
+    private readonly UniformGrid leftButtons = new() { Columns = 1 };
+    private readonly UniformGrid rightButtons = new() { Columns = 1 };
+    private readonly ScrollViewer leftTabs = SideTabScroll(new Thickness(0, 0, 5, 0));
+    private readonly ScrollViewer rightTabs = SideTabScroll(new Thickness(5, 0, 0, 0));
     private readonly TextBlock nameText = Label("", Ink, 15);
     private readonly TextBlock connectionText = Label("", Muted, 12);
     private readonly Dictionary<string,Button> pageButtons = [];
     private readonly DispatcherTimer saveLayout = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly MfdDisplayRadar radar;
+    private readonly MfdBezel bezel = new();
+    private readonly Border screen = new() { BorderThickness = new Thickness(1), BorderBrush = Line, Background = Shell };
     private JsonElement? frame;
     private string connection = "";
     private string? lastPageKey;
 
-    public MfdDisplayWindow(int number,MfdDisplaySettings settings,Action changed)
+    public MfdDisplayWindow(int number,MfdDisplaySettings settings,Action changed,Func<IReadOnlyDictionary<string,string>?>? readPalette = null, MfdNavigation? navigation = null,
+        MfdBoostPreferences? boostPreferences = null, Action? saveBoostPreferences = null)
     {
         this.settings = settings;
         this.changed = changed;
+        this.navigation = navigation;
+        this.boostPreferences = boostPreferences;
+        this.saveBoostPreferences = saveBoostPreferences;
+        settings.HiddenCargoKinds ??= [];
+        settings.ExpandedRows ??= [];
+        settings.PageScrollOffsets ??= [];
         if (!Pages.Contains(settings.Page)) settings.Page = Pages[0];
+        if (settings.TargetReadout is not ("Crosshair" or "Ship Forward" or "Off"))
+            settings.TargetReadout = "Crosshair";
+        settings.TargetAngle = Math.Clamp(settings.TargetAngle, 5, 45);
         if (!RadarRanges.Contains(settings.RadarZoom)) settings.RadarZoom = RadarRanges[^1];
         Title = $"SE2 Flight MFD {number}";
         WindowStyle = WindowStyle.None;
@@ -78,11 +119,19 @@ internal sealed class MfdDisplayWindow : Window
         var close = Button("×","Close this MFD",(_,_)=>Close());
         DockPanel.SetDock(close,Dock.Right);
         header.Children.Add(close);
-        var title = new StackPanel { Margin=new Thickness(8,4,4,5) };
-        title.Children.Add(Label($"FLIGHT MFD {number}",Accent,11));
-        nameText.TextTrimming=TextTrimming.CharacterEllipsis;
-        title.Children.Add(nameText);
+        var title = new DockPanel { Margin = new Thickness(8, 3, 6, 3), Background = Brushes.Transparent };
+        var numberText = Label($"MFD {number}", Accent, 11);
+        numberText.Margin = new Thickness(10, 0, 10, 0);
+        numberText.VerticalAlignment = VerticalAlignment.Center;
+        connectionText.MaxWidth = 168;
+        connectionText.TextTrimming = TextTrimming.CharacterEllipsis;
+        connectionText.VerticalAlignment = VerticalAlignment.Center;
+        DockPanel.SetDock(connectionText, Dock.Right);
+        DockPanel.SetDock(numberText, Dock.Right);
         title.Children.Add(connectionText);
+        title.Children.Add(numberText);
+        var nameWidth = new GridNameFit { Child = nameText, VerticalAlignment = VerticalAlignment.Center };
+        title.Children.Add(nameWidth);
         title.MouseLeftButtonDown+=(_,e)=> {
             if (e.ButtonState==MouseButtonState.Pressed) DragMove();
         };
@@ -90,24 +139,232 @@ internal sealed class MfdDisplayWindow : Window
         DockPanel.SetDock(header,Dock.Top);
         layout.Children.Add(header);
 
-        var tabs = new UniformGrid { Rows=1, Margin=new Thickness(0,0,0,7) };
         foreach (var page in Pages)
         {
             var button=Button(page,$"Show {page} page",(_,_)=>SetPage(page));
+            System.Windows.Automation.AutomationProperties.SetName(button, page);
+            button.Padding=new Thickness(2,3,2,3);
+            button.FontSize=11;
+            button.Content = new TextBlock { Text = page, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
             pageButtons.Add(page,button);
-            tabs.Children.Add(button);
         }
 
-        DockPanel.SetDock(tabs,Dock.Top);
-        layout.Children.Add(tabs);
-        layout.Children.Add(pageContent);
-        Content=new Border { BorderThickness=new Thickness(1),BorderBrush=Line,Child=layout };
-        radar=new MfdDisplayRadar(ChangeRadarZoom,settings.RadarZoom,settings.RadarContacts, filters => { settings.RadarContacts=filters; changed(); });
+        DockPanel.SetDock(leftTabs, Dock.Left);
+        DockPanel.SetDock(rightTabs, Dock.Right);
+        leftTabs.Content = leftButtons;
+        rightTabs.Content = rightButtons;
+        SetupHorizontalNavigation();
+        pageLayout.Children.Add(horizontalNavigation);
+        pageLayout.Children.Add(leftTabs);
+        pageLayout.Children.Add(rightTabs);
+        pageLayout.Children.Add(pageContent);
+        layout.Children.Add(pageLayout);
+        RefreshPageButtons();
+        var face = new Grid();
+        screen.Child = layout;
+        face.Children.Add(screen);
+        face.Children.Add(bezel);
+        Content = face;
+        RefreshBezel();
+        radar=new MfdDisplayRadar(ChangeRadarZoom,settings.RadarZoom,settings.RadarContacts,
+            filters => { settings.RadarContacts=filters; changed(); },
+            details: settings.RadarDetails, saveDetails: flags => { settings.RadarDetails=flags; changed(); }, readPalette: readPalette,
+            showRadio: settings.RadarShowRadio, showGps: settings.RadarShowGps,
+            saveNavigationFilters: (radio, gps) =>
+            {
+                settings.RadarShowRadio = radio;
+                settings.RadarShowGps = gps;
+                changed();
+            });
         saveLayout.Tick+=(_,_)=>FlushLayout();
         LocationChanged+=(_,_)=>QueueLayout();
         SizeChanged+=(_,_)=>QueueLayout();
         Closed+=(_,_)=>{ radar.Stop(); FlushLayout(); };
         Refresh(null,"Waiting for Space Engineers 2");
+    }
+
+    internal void RefreshBezel()
+    {
+        bool retro = settings.ShowBezel && settings.BezelStyle == MfdBezelStyle.RetroTerminal;
+        MinWidth = retro ? 400 : 340;
+        MinHeight = retro ? 300 : 250;
+        var depth = retro ? MfdBezel.RetroDepth : MfdBezel.Depth;
+        screen.Margin = new Thickness(settings.ShowBezel ? depth : 0);
+        // The housing overlaps the square content corners and defines the curved visible aperture.
+        bezel.Apply(settings.ShowBezel, settings.BezelStyle);
+    }
+
+    private static ScrollViewer SideTabScroll(Thickness margin) => new()
+    {
+        Width = 64, VerticalAlignment = VerticalAlignment.Top, Margin = margin,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        Focusable = false
+    };
+
+    private void SetupHorizontalNavigation()
+    {
+        tabsLeft = Button("‹", "Scroll MFD tabs left", (_, _) => ScrollHorizontalTabs(-1));
+        tabsRight = Button("›", "Scroll MFD tabs right", (_, _) => ScrollHorizontalTabs(1));
+        foreach (var arrow in new[] { tabsLeft, tabsRight })
+        {
+            arrow.Padding = new Thickness(5, 0, 5, 0);
+            arrow.FontSize = 16;
+            arrow.Margin = new Thickness(0);
+            arrow.Visibility = Visibility.Collapsed;
+        }
+        DockPanel.SetDock(tabsLeft, Dock.Left);
+        DockPanel.SetDock(tabsRight, Dock.Right);
+        horizontalNavigation.Children.Add(tabsLeft);
+        horizontalNavigation.Children.Add(tabsRight);
+        horizontalTabs.Content = horizontalButtons;
+        horizontalNavigation.Children.Add(horizontalTabs);
+
+        horizontalNavigation.SizeChanged += (_, _) => RefreshHorizontalScroll();
+        horizontalTabs.ScrollChanged += (_, _) => RefreshHorizontalScroll();
+        horizontalTabs.PreviewMouseWheel += (_, e) =>
+        {
+            if (horizontalTabs.ScrollableWidth <= 0) return;
+            ScrollHorizontalTabs(e.Delta > 0 ? -1 : 1);
+            e.Handled = true;
+        };
+    }
+
+    private void ScrollHorizontalTabs(int direction) =>
+        horizontalTabs.ScrollToHorizontalOffset(horizontalTabs.HorizontalOffset + direction * 2 * MinHorizontalTabWidth);
+
+    private void RefreshHorizontalScroll()
+    {
+        bool overflow = horizontalNavigation.ActualWidth > 0 &&
+            horizontalNavigation.ActualWidth + 0.5 < horizontalButtons.MinWidth;
+        tabsLeft!.Visibility = tabsRight!.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
+        tabsLeft.IsEnabled = horizontalTabs.HorizontalOffset > 0.5;
+        tabsRight.IsEnabled = horizontalTabs.HorizontalOffset + 0.5 < horizontalTabs.ScrollableWidth;
+        var viewport = double.IsFinite(horizontalTabs.ViewportWidth) ? horizontalTabs.ViewportWidth : 0;
+        var width = Math.Max(horizontalButtons.MinWidth, viewport);
+        if (horizontalButtons.Width != width) horizontalButtons.Width = width;
+    }
+
+    private void RevealCurrentTab()
+    {
+        if (!pageButtons.TryGetValue(settings.Page, out var button)) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (button.IsVisible) button.BringIntoView();
+        }), DispatcherPriority.Loaded);
+    }
+
+    internal void RefreshPageButtons()
+    {
+        var position = settings.PageButtonPosition;
+        bool left = position is MfdPageButtonPosition.Left or MfdPageButtonPosition.BothSides;
+        bool right = position is MfdPageButtonPosition.Right or MfdPageButtonPosition.BothSides;
+        bool bottom = position == MfdPageButtonPosition.Bottom;
+        DockPanel.SetDock(horizontalNavigation, bottom ? Dock.Bottom : Dock.Top);
+        horizontalNavigation.Margin = bottom ? new Thickness(0, 6, 0, 0) : new Thickness(0, 0, 0, 7);
+        horizontalNavigation.Visibility = left || right ? Visibility.Collapsed : Visibility.Visible;
+        leftTabs.Visibility = left ? Visibility.Visible : Visibility.Collapsed;
+        rightTabs.Visibility = right ? Visibility.Visible : Visibility.Collapsed;
+        horizontalButtons.Children.Clear();
+        leftButtons.Children.Clear();
+        rightButtons.Children.Clear();
+        for (int i = 0; i < Pages.Length; i++)
+        {
+            var target = left && (!right || i < (Pages.Length + 1) / 2) ? leftButtons
+                : right ? rightButtons : horizontalButtons;
+            var button = pageButtons[Pages[i]];
+            bool side = target != horizontalButtons;
+            button.MinHeight = side ? 22 : 0;
+            button.Margin = side ? new Thickness(0, 0, 0, 1) : new Thickness(1);
+            ((TextBlock)button.Content).Text = Pages[i] == "Connected Grids" ? "Docked" : Pages[i];
+            button.ToolTip = Pages[i];
+            target.Children.Add(button);
+        }
+        RevealCurrentTab();
+    }
+
+    internal bool HasPageButtonsAt(MfdPageButtonPosition position) => position switch
+    {
+        MfdPageButtonPosition.Left => leftButtons.Children.Count == Pages.Length,
+        MfdPageButtonPosition.Right => rightButtons.Children.Count == Pages.Length,
+        MfdPageButtonPosition.BothSides => leftButtons.Children.Count == (Pages.Length + 1) / 2 &&
+                                           rightButtons.Children.Count == Pages.Length / 2,
+        _ => horizontalButtons.Children.Count == Pages.Length && DockPanel.GetDock(horizontalNavigation) ==
+             (position == MfdPageButtonPosition.Bottom ? Dock.Bottom : Dock.Top)
+    };
+
+    private sealed class GridNameFit : Decorator
+    {
+        private readonly ScaleTransform scale = new(1, 1);
+
+        internal GridNameFit() => ClipToBounds = true;
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            Child.Measure(new Size(double.PositiveInfinity, constraint.Height));
+            return new Size(Math.Min(constraint.Width, Child.DesiredSize.Width), Child.DesiredSize.Height);
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            double width = Child.DesiredSize.Width;
+            scale.ScaleX = width > size.Width ? Math.Max(.5, size.Width / width) : 1;
+            Child.RenderTransform = scale;
+            Child.Arrange(new Rect(0, 0, width, size.Height));
+            return size;
+        }
+    }
+
+    internal void CheckCompactTabs(string path)
+    {
+        var previous = settings.PageButtonPosition;
+        try
+        {
+            foreach (var position in new[] { MfdPageButtonPosition.Top, MfdPageButtonPosition.Bottom })
+            {
+                settings.PageButtonPosition = position;
+                RefreshPageButtons();
+                horizontalTabs.ScrollToHorizontalOffset(0);
+                UpdateLayout();
+                if (tabsRight is not { IsEnabled: true, Visibility: Visibility.Visible } || horizontalTabs.ScrollableWidth <= 0)
+                    throw new InvalidOperationException("Compact horizontal MFD tabs cannot scroll to hidden pages.");
+                CapturePreview(path + $".compact-tabs-{position}.png");
+                horizontalTabs.ScrollToRightEnd();
+                UpdateLayout();
+                if (tabsLeft is not { IsEnabled: true } || tabsRight.IsEnabled)
+                    throw new InvalidOperationException("Compact horizontal MFD tabs cannot reach the last page.");
+                CapturePreview(path + $".compact-tabs-{position}-end.png");
+            }
+        }
+        finally
+        {
+            settings.PageButtonPosition = previous;
+            RefreshPageButtons();
+        }
+    }
+
+    internal void CapturePreview(string path)
+    {
+        var view = (FrameworkElement)Content;
+        UpdateLayout();
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(view.ActualWidth),
+            (int)Math.Ceiling(view.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(view);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+        using var stream = System.IO.File.Create(path);
+        encoder.Save(stream);
+    }
+
+    internal void CheckCompactHeader(string path)
+    {
+        Refresh(null, "Connected");
+        if (nameText.RenderTransform is not ScaleTransform { ScaleX: 1 })
+            throw new System.IO.InvalidDataException("The header was not laid out before the width check.");
+        nameText.Text = string.Concat(Enumerable.Repeat("Ironstead Frontier Support Vessel ", 12));
+        UpdateLayout();
+        if (nameText.RenderTransform is not ScaleTransform { ScaleX: .5 })
+            throw new System.IO.InvalidDataException("The long grid name did not stop compressing at 50%.");
+        CapturePreview(path);
     }
 
     private void SetPosition(int number)
@@ -177,6 +434,36 @@ internal sealed class MfdDisplayWindow : Window
         settings.Page=page;
         lastPageKey=null;
         DrawPage();
+        RevealCurrentTab();
+        changed();
+    }
+
+    internal void CycleTargetReadout()
+    {
+        settings.TargetReadout = settings.TargetReadout switch
+        {
+            "Crosshair" => "Ship Forward",
+            "Ship Forward" => "Off",
+            _ => "Crosshair"
+        };
+        RedrawTarget();
+    }
+
+    internal void ChangeTargetAngle(int change)
+    {
+        var angle = Math.Clamp(settings.TargetAngle + change, 5, 45);
+        if (settings.TargetAngle == angle) return;
+        settings.TargetAngle = angle;
+        RedrawTarget();
+    }
+
+    private void RedrawTarget()
+    {
+        if (settings.Page == "Combat")
+        {
+            lastPageKey = null;
+            DrawPage();
+        }
         changed();
     }
 
@@ -197,6 +484,8 @@ internal sealed class MfdDisplayWindow : Window
         var ship=String(telemetry,"Ship");
         nameText.Text=string.IsNullOrWhiteSpace(ship) ? "Ship telemetry" : ship;
         connectionText.Text=message;
+        nameText.ToolTip = nameText.Text;
+        connectionText.ToolTip = message;
         connectionText.Foreground=telemetry!=null && String(telemetry,"Status").Length==0 ? Accent : Muted;
         DrawPage();
     }
@@ -207,6 +496,28 @@ internal sealed class MfdDisplayWindow : Window
         {
             button.Background=name==settings.Page ? Line : Surface;
             button.Foreground=name==settings.Page ? Accent : Ink;
+        }
+
+        if (settings.Page == "Boost")
+        {
+            radar.Stop();
+            DrawBoost(frame);
+            return;
+        }
+
+        if (frame is { } navigationFrame)
+        {
+            switch (settings.Page)
+            {
+                case "GPS" when Member(navigationFrame, "Gps") is { ValueKind: JsonValueKind.Object }:
+                    radar.Stop();
+                    DrawGps(navigationFrame);
+                    return;
+                case "Radio":
+                    radar.Stop();
+                    DrawRadio(navigationFrame);
+                    return;
+            }
         }
 
         var live=frame is { } data && String(data,"Status").Length==0;
@@ -221,7 +532,7 @@ internal sealed class MfdDisplayWindow : Window
         {
             if (!ReferenceEquals(pageContent.Content,radar)) pageContent.Content=radar;
             lastPageKey=null;
-            radar.Update(frame);
+            radar.Update(frame, navigation?.Selected(NavigationWorld(frame)));
             radar.Start();
             return;
         }
@@ -235,19 +546,31 @@ internal sealed class MfdDisplayWindow : Window
                     pageContent.Content=Damage(snapshot);
                 break;
             case "Cargo":
-                if (IsNew("Cargo",snapshot,"Cargo"))
-                    pageContent.Content=Cargo(snapshot,CurrentOffset());
+                if (IsNew("Cargo",snapshot,"Cargo","GridId","Ship"))
+                    pageContent.Content=Cargo(snapshot);
                 break;
-            default:
-                if (IsNew("Systems",snapshot,"Systems","Thrust"))
-                    pageContent.Content=Systems(snapshot,CurrentOffset());
+            case "Combat":
+                if (IsNewCombat(snapshot))
+                    pageContent.Content=Combat(snapshot);
+                break;
+            case "Mining":
+                if (IsNewDetail("Mining",snapshot,"Drills"))
+                    pageContent.Content=Mining(snapshot);
+                break;
+            case "Connected Grids":
+                if (IsNew("Connected Grids",snapshot,"Connected","GridId"))
+                    pageContent.Content=ConnectedGrids(snapshot);
+                break;
+            case "Systems":
+                if (IsNew("Systems",snapshot,"Systems","Thrust","Details","GridId","Ship"))
+                    pageContent.Content=Systems(snapshot);
                 break;
         }
     }
 
     private bool IsNew(string page,JsonElement data,params string[] keys)
     {
-        var key=page+"|"+string.Join("|",keys.Select(name=>Member(data,name)?.GetRawText() ?? ""));
+        var key=page+"|"+MfdUnits.For(data)+"|"+string.Join("|",keys.Select(name=>Member(data,name)?.GetRawText() ?? ""));
         if (lastPageKey==key) return false;
         lastPageKey=key;
         return true;
@@ -261,9 +584,7 @@ internal sealed class MfdDisplayWindow : Window
         pageContent.Content=content;
     }
 
-    private double CurrentOffset() => (pageContent.Content as DockPanel)?.Children.OfType<ScrollViewer>().FirstOrDefault()?.VerticalOffset ?? 0;
-
-    private static UIElement Damage(JsonElement data)
+    private UIElement Damage(JsonElement data)
     {
         var body=new StackPanel();
         Add(body,$"{Number(data,"Damaged"):0} DAMAGED  /  {Number(data,"Missing"):0} RECENTLY MISSING  /  {Number(data,"Blocks"):0} PRESENT",Ink);
@@ -278,10 +599,10 @@ internal sealed class MfdDisplayWindow : Window
         var details=Items(Member(data,"Damage")).ToArray();
         if (details.Length==0) Add(body,"No damaged blocks reported",Muted);
         foreach (var detail in details) Add(body,Text(detail),Amber);
-        return Panel("DAMAGE / GRID INTEGRITY",body);
+        return StatePanel("Damage","DAMAGE / GRID INTEGRITY",body);
     }
 
-    private static UIElement Silhouette(string title,JsonElement? rows)
+    private static UIElement Silhouette(string title, JsonElement? rows, Func<char, Brush?>? colorForCell = null)
     {
         var items=Items(rows).Select(Text).ToArray();
         var columns=Math.Max(1,items.Select(row=>row.Length).DefaultIfEmpty(0).Max());
@@ -294,85 +615,15 @@ internal sealed class MfdDisplayWindow : Window
             for(var y=0;y<items.Length;y++)
                 for(var x=0;x<items[y].Length;x++)
                 {
-                    var color=items[y][x] switch { '1'=>Intact,'2'=>Amber,'3'=>Red,_=>null };
+                    char cell = items[y][x];
+                    var color = colorForCell != null ? colorForCell(cell) :
+                        cell switch { '1' => Intact, '2' => Amber, '3' => Red, _ => null };
                     if(color!=null) context.DrawRectangle(color,null,new Rect(x*8,y*8,7,7));
                 }
         }
 
         var image=new Image { Source=new DrawingImage(drawing),Stretch=Stretch.Uniform,VerticalAlignment=VerticalAlignment.Top,MaxHeight=140 };
         panel.Children.Add(image);
-        return panel;
-    }
-
-    private static UIElement Cargo(JsonElement data,double offset)
-    {
-        var cargo=Member(data,"Cargo");
-        var body=new StackPanel();
-        var cargoStatus=String(cargo,"Status");
-        if (cargo==null || cargoStatus.Length!=0)
-        {
-            Add(body,cargoStatus.Length!=0 ? cargoStatus : "No cargo telemetry",Muted);
-            return Panel("CARGO / ITEM INVENTORIES",body);
-        }
-        var used=Number(cargo,"Used");
-        var capacity=Number(cargo,"Capacity");
-        var ratio=Percent(used,capacity);
-        var containers=Items(Member(cargo,"Containers")).ToArray();
-        var header=new StackPanel();
-        Add(header,$"CARGO / {ratio:N0}% FULL",Accent,14);
-        AddBar(header,ratio);
-        Add(header,$"{used:N1} / {capacity:N1} kg  |  {containers.Length} inventories",Muted,12);
-        foreach(var container in containers)
-        {
-            Add(body,$"{String(container,"Name")}  [{String(container,"Location")}]",Ink,14);
-            var filled=Number(container,"Used");
-            var limit=Number(container,"Capacity");
-            var fill=Percent(filled,limit);
-            Add(body,$"{filled:N1} / {limit:N1} kg  ·  {fill:N0}% full",Muted,12);
-            AddBar(body,fill);
-            var items=Items(Member(container,"Items")).ToArray();
-            if(items.Length==0) Add(body,"Empty",Muted,12);
-            foreach(var item in items) Add(body,$"    {Number(item,"Amount"):N2}  {String(item,"Name")}",Accent);
-        }
-        return Panel(header,body,offset);
-    }
-
-    private static UIElement Systems(JsonElement data,double offset)
-    {
-        var body=new StackPanel();
-        foreach(var status in Items(Member(data,"Systems")))
-        {
-            Add(body,$"{String(status,"Name")}  {String(status,"Detail")}",Ink);
-            if (Member(status,"Percent") is { ValueKind:JsonValueKind.Number } value && value.TryGetDouble(out var percentage))
-                AddBar(body,percentage);
-        }
-        var thrust=Items(Member(data,"Thrust")).ToArray();
-        if (thrust.Length<6) Add(body,"Directional thrust unavailable",Muted);
-        else
-        {
-            Add(body,"AVAILABLE THRUST BY GRID AXIS",Accent,12);
-            string[] names=["RIGHT","LEFT","UP","DOWN","BACK","FORWARD"];
-            for(var i=0;i<names.Length;i++)
-            {
-                var reading=thrust[i].ValueKind==JsonValueKind.Number && thrust[i].TryGetDouble(out var force) && double.IsFinite(force)
-                    ? $"{force/1000:N1} kN" : "Unavailable";
-                Add(body,$"{names[i]}  {reading}",Ink);
-            }
-        }
-        return Panel("SYSTEMS / POWER & FLIGHT",body,offset);
-    }
-
-    private static DockPanel Panel(string title,StackPanel body,double offset=0) =>
-        Panel(Label(title,Accent,14),body,offset);
-
-    private static DockPanel Panel(UIElement header,StackPanel body,double offset=0)
-    {
-        var panel=new DockPanel { LastChildFill=true,Margin=new Thickness(5,0,5,2) };
-        DockPanel.SetDock(header,Dock.Top);
-        panel.Children.Add(header);
-        var scroll=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
-        panel.Children.Add(scroll);
-        if (offset>0) scroll.Loaded+=(_,_)=>scroll.ScrollToVerticalOffset(offset);
         return panel;
     }
 

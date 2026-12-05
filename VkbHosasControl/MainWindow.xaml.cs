@@ -65,6 +65,9 @@ public partial class MainWindow : Window
             AppTextSize.Scale(element);
         PatchLabel.FontSize = ManualLabel.FontSize = SettingsLabel.FontSize = 13 * factor;
         MfdLabel.FontSize = 15 * factor;
+        InputTestLabel.FontSize = 15 * factor;
+        InputTestSubtitle.FontSize = 11 * factor;
+        NativeBindingsLabel.FontSize = 13 * factor;
         LaunchActions.Width = 344 + 92 * Math.Max(0,factor-1);
         ControlTitle.FontSize = 22 / factor;
         InspectorColumn.Width = new GridLength(250 + 200 * Math.Max(0,factor-1));
@@ -127,6 +130,8 @@ public partial class MainWindow : Window
         profile=Profile.OpenAtStartup(Profile.Active,selectedProfilePath,preferences["Hardware"] as JsonObject);
         InitializeMfdBindings();
         timer.Tick += (_, _) => Try(Poll);
+        inputTestTimer.Tick += (_, _) => PollInputTest();
+        Closed += (_, _) => inputTestTimer.Stop();
         Closed += (_, _) => { timer.Stop(); hardware?.Dispose(); };
         Closing += (_, e) => e.Cancel = !CanDiscard();
         updating = true;
@@ -452,6 +457,9 @@ public partial class MainWindow : Window
     private Model? ModelFor(Slot slot)
     {
         var saved = profile.HardwareFor(slot).Model;
+        if ((string?)profile.Data["Hardware"]?[slot.Id]?["Brand"] == CustomHardwareDevice.Brand &&
+            CustomHardwareDevice.Read(profile,slot) is { } custom)
+            return new Model(CustomHardwareDevice.Brand,custom.Name,profile.HardwareFor(slot).Type,"custom");
         return Catalog.Models.FirstOrDefault(model => model.Name == saved);
     }
 
@@ -497,7 +505,13 @@ public partial class MainWindow : Window
         var dialog = new Window { Owner = owner, Content = panel, Title = "Hardware setup", Width = 1130,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)FindResource("Panel"), Foreground = (Brush)FindResource("Text"), ResizeMode = ResizeMode.NoResize };
-                var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice)>();
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Assign hardware before binding controls. Click “Identify” on the right, then press a button on the matching device. Repeat for each device before returning to the binding screen.",
+            FontSize = 19, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 16)
+        });
+        var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice)>();
         var labels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,8) };
         foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",265) })
             labels.Children.Add(new TextBlock { Text = label, Width = width });
@@ -555,23 +569,26 @@ public partial class MainWindow : Window
                 finally { identify.IsEnabled=true; }
             };
             panel.Children.Add(row);
+            var custom = CustomHardwareDevice.Read(target,slot);
             void UpdateModels() {
-                model.ItemsSource = new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem
+                model.ItemsSource = custom != null && (string?)brand.SelectedItem == CustomHardwareDevice.Brand
+                    ? new[] { "None", custom.Name } : new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem
                     && m.Brand == (string?)brand.SelectedItem).Select(m => m.Name));
                 model.SelectedIndex = 0;
             }
             type.SelectionChanged += (_, _) => {
-                brand.ItemsSource = new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem).Select(m => m.Brand).Distinct());
+                brand.ItemsSource = new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem).Select(m => m.Brand).Distinct())
+                    .Concat(custom != null ? new[] { CustomHardwareDevice.Brand } : []);
                 brand.SelectedIndex = 0;
             };
             brand.SelectionChanged += (_, _) => UpdateModels();
             type.SelectedItem = target.HardwareFor(slot).Type;
             var currentModel = Catalog.Models.FirstOrDefault(item=>item.Name==target.HardwareFor(slot).Model);
-            brand.SelectedItem = currentModel?.Brand ?? "None";
-            model.SelectedItem = currentModel?.Name ?? "None";
+            bool savedCustom = (string?)target.Data["Hardware"]?[slot.Id]?["Brand"] == CustomHardwareDevice.Brand && custom != null;
+            brand.SelectedItem = savedCustom ? CustomHardwareDevice.Brand : currentModel?.Brand ?? "None";
+            model.SelectedItem = savedCustom ? custom!.Name : currentModel?.Name ?? "None";
             selections.Add((slot, type, brand, model, source));
         }
-        panel.Children.Add(new TextBlock { Text = "Use Identify and move one controller. Repeat for each stick to pair identical models.", Margin = new Thickness(0,5,0,9) });
         var save = new Button { Content = "Save hardware setup", HorizontalAlignment = HorizontalAlignment.Right };
         panel.Children.Add(save);
         save.Click += (_, _) => {
@@ -620,6 +637,11 @@ public partial class MainWindow : Window
                 {
                     "" => [new View(slot.Id,"Windows inputs",model.Brand + "/" + model.Name,[],slot.Id,alias)],
                     "keyboard" => [new View(slot.Id,"Keyboard hotkeys","",[],slot.Id,alias)],
+                    "custom" when CustomHardwareDevice.Read(profile,slot) is { } custom =>
+                        [.. custom.Photo != null && custom.Inputs.Any(row => row.X.HasValue)
+                            ? new[] { new View(slot.Id, "Custom photo", "custom:" + slot.Id, custom.Points(alias, true), slot.Id, alias) } : [],
+                         new View(slot.Id, "Custom inputs", "", custom.Points(alias, false), slot.Id, alias, ShowCustom:false),
+                         new View(slot.Id,"Windows inputs","",[],slot.Id,alias)],
                     _ => Views.All.Where(v => v.Device == model.ViewKey).Select(v => v with { Slot = slot.Id, Alias = alias })
                         .Where(v => !v.RequiresCustom || profile.Points(v).Length > 0)
                         .Append(new View(slot.Id,"Windows inputs",model.Brand + "/" + model.Name,[],slot.Id,alias)).ToArray()
@@ -646,6 +668,7 @@ public partial class MainWindow : Window
     };
     private void Render()
     {
+        inputTestLabels.Clear();
         Diagram.Children.Clear();
         Diagram.Height = 550;
         AddCallout.IsEnabled = view != null;
@@ -667,13 +690,29 @@ public partial class MainWindow : Window
             DrawKeyboard();
             return;
         }
+        if (view.Name == "Custom inputs")
+        {
+            DrawCustomInputs(view);
+            return;
+        }
         if (view.Name is "Windows inputs" or "Imported inputs")
         {
             AddCallout.IsEnabled = false;
             DrawWindowsInputs(view);
             return;
         }
-        ImageSource asset = view.Photo.StartsWith("schematic:",StringComparison.Ordinal)
+        ImageSource? asset;
+        if (view.Photo.StartsWith("custom:",StringComparison.Ordinal))
+        {
+            var slot = Catalog.Slots.First(item => item.Id == view.Slot);
+            asset = CustomHardwareDevice.Read(profile,slot)?.Image();
+            if (asset == null)
+            {
+                DrawCustomInputs(view);
+                return;
+            }
+        }
+        else asset = view.Photo.StartsWith("schematic:",StringComparison.Ordinal)
             ? HardwareSchematics.Draw(view) : new BitmapImage(new Uri($"pack://application:,,,/Assets/{view.Photo}.jpg"));
         if (!view.ShowCustom) AddCallout.IsEnabled = false;
         var image = new Image { Source = asset, Width = PhotoWidth, Height = PhotoHeight, Stretch = Stretch.Fill,
@@ -864,6 +903,11 @@ public partial class MainWindow : Window
                 var inputs = directions.Select(direction =>
                     profile.HatDirection(current,point,HatSlots.Part(point,direction.Key,"Direction"),direction.Angle));
                 if (hasCenter) inputs = inputs.Append(profile.HatDirection(current,point,HatSlots.Part(point,"center","CenterPress"),-1));
+                if (HatSlots.HasAnalog(point))
+                    inputs = inputs.Concat(AxisIds.Select(channel => profile.Input(current,HatSlots.Part(point,"analog-"+channel,"Axis"))));
+                if (profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
+                    inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,Profile.OrbitAxis(point,channel))));
+                WatchTestInput(header, inputs.Append(input));
                 var bound = inputs.Count(id => profile.Assignments(id).Length + profile.Assignments(id,"Double").Length > 0);
                 var edit = new Button { Content = point.Hat == HatLayout.AnalogClick ? "Open axes + center click ›"
                     : $"Open {directions.Length} directions{(hasCenter ? " + center click" : "")} ›", Padding = new Thickness(4,1,4,1), FontSize = 11 };
@@ -880,6 +924,7 @@ public partial class MainWindow : Window
             }
             else
             {
+                WatchTestInput(header, [input]);
                 var choices = Profile.Functions(input,point.Kind);
                 var assignments = profile.Assignments(input);
                 var box = new ComboBox { FontSize=11, Padding=new Thickness(4,0,0,0), MinHeight=21,
@@ -948,9 +993,32 @@ public partial class MainWindow : Window
             Change(mode.SelectedIndex==1?"Whole-hat orbit enabled. Learn a POV direction or the four cardinal inputs.":"Individual hat direction bindings enabled.");
             Render();
         };
-        if (HatSlots.DirectionsFor(hat).Any()) Place(mode,385,54);
-        Place(Text(profile.IsHatOrbit(current,hat)
-            ?"Learn one POV direction, or learn each cardinal input separately."
+        Place(mode,385,54);
+        bool orbit = profile.IsHatOrbit(current,hat);
+        if (orbit)
+        {
+            var tune = new Button { Content = "Orbit Settings…", Padding = new Thickness(7,3,7,3) };
+            tune.Click += (_,_) => EditOrbitSettings(current,hat);
+            Place(tune,675,54);
+        }
+        if (orbit && profile.ReadOrbitTuning(current,hat).Analog)
+        {
+            Place(Text("Detect the two orbit axes separately. Move only the selected axis from center.",13),12,91);
+            var horizontal = Profile.OrbitAxis(hat,"horizontal");
+            var vertical = Profile.OrbitAxis(hat,"vertical");
+            DrawHatSlot(horizontal,"Horizontal orbit axis",profile.Input(current,horizontal),12,120,255,assign:false);
+            DrawHatSlot(vertical,"Vertical orbit axis",profile.Input(current,vertical),280,120,255,assign:false);
+            if (HatSlots.HasCenter(hat))
+            {
+                var center = HatSlots.Part(hat,"center","CenterPress");
+                DrawHatSlot(center,"●  Center click",profile.HatDirection(current,hat,center,-1),675,120,264);
+            }
+            return;
+        }
+        Place(Text(orbit
+            ? profile.ReadOrbitTuning(current,hat).AutoDiagonals
+                ? "Learn one POV direction, or learn each cardinal input separately. Whole POV orbit includes diagonals."
+                : "Only the directions shown here will orbit. Detect each direction the hardware reports."
             :"Detect an input, then select its function.",13),12,91);
         foreach (var (key,label,angle) in HatSlots.DirectionsFor(hat))
         {
@@ -989,6 +1057,7 @@ public partial class MainWindow : Window
     {
         var panel = new StackPanel { Width=width };
         var heading = new Button { Content=label,Padding=new Thickness(3,1,3,1),FontSize=12 };
+        WatchTestInput(heading, [input]);
         heading.Click += (_, _) => Select(slot,input);
         panel.Children.Add(heading);
         panel.Children.Add(Text(input?.Display ?? "Input not learned",12,"Muted"));
@@ -1251,6 +1320,7 @@ public partial class MainWindow : Window
             var button = new Button { Content=label, Width=unit*units-gap, Height=unit*height-gap, Padding=new Thickness(1),
                 FontSize=label.Length>8?9:11, ToolTip=$"{label} · Windows VK {input.Value}" };
             if (profile.Assignments(input).Length > 0) button.BorderBrush=(Brush)FindResource("Accent");
+            WatchTestInput(button, [input]);
             button.Click += (_, _) => Select(new VkbHosasControl.Point(input.Value,label,0,0,"Keyboard"),input);
             Place(button,x,y);
         }
@@ -1320,7 +1390,9 @@ public partial class MainWindow : Window
     public void Check()
     {
         CheckMfdBindingPersistence();
+        CheckMfdSeatLayouts();
         CheckHardwareShortcuts();
+        CheckCustomHardware();
         foreach (var angle in SemViews.All.GroupBy(item => item.Photo))
         {
             var view = angle.First();
@@ -1486,6 +1558,15 @@ public partial class MainWindow : Window
             var plus = minus with { Angle=1 };
             sample.SetHatOrbit(hatView,hat,true);
             if (!sample.IsHatOrbit(hatView,hat)) throw new InvalidDataException("Whole-hat assignment did not persist.");
+            var tuning = new OrbitTuning(Analog:true, ReverseVertical:true, Speed:1.45, Deadzone:.22);
+            sample.Learn(hatView,Profile.OrbitAxis(hat,"horizontal"),new InputId("left","Axis","RX"));
+            sample.Learn(hatView,Profile.OrbitAxis(hat,"vertical"),new InputId("left","Axis","RY"));
+            sample.SaveOrbitTuning(hatView,hat,tuning);
+            if (sample.ReadOrbitTuning(hatView,hat) != tuning ||
+                (string?)sample.Data["HatOrbits"]?["left:" + hat.Key]?["Horizontal"]?["Axis"] != "RX" ||
+                (string?)sample.Data["HatOrbits"]?["left:" + hat.Key]?["Vertical"]?["Axis"] != "RY")
+                throw new InvalidDataException("Customized orbit axes did not reach the game profile.");
+            sample.SaveOrbitTuning(hatView,hat,new OrbitTuning());
             sample.Assign(east,null,"Lights");
             sample.Assign(center,null,"TobiiRecenter");
             sample.Assign(center,null,"TobiiToggle","Double");

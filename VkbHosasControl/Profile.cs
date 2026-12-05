@@ -18,6 +18,8 @@ internal sealed record InputId(string Device, string Kind, string Value, int Ang
 }
 
 internal sealed record Point(string Key, string Label, double X, double Y, string Kind = "Button", InputId? Known = null, HatLayout Hat = HatLayout.Unspecified, bool Legacy = false);
+internal sealed record OrbitTuning(bool Analog = false, bool AutoDiagonals = true,
+    bool ReverseHorizontal = false, bool ReverseVertical = false, double Speed = 1, double Deadzone = .15);
 internal sealed record View(string Device, string Name, string Photo, Point[] Points, string? Slot = null, string? Alias = null, bool ShowCustom = true, bool RequiresCustom = false);
 
 internal static class Views
@@ -350,6 +352,18 @@ internal sealed class Profile
 
     public bool IsHatOrbit(View view,Point hat) => Data["HatOrbits"]?[HatKey(view,hat)] != null;
 
+    public OrbitTuning ReadOrbitTuning(View view, Point hat) =>
+        Data["HatOrbitTuning"]?[HatKey(view,hat)]?.Deserialize<OrbitTuning>() ?? new();
+
+    public void SaveOrbitTuning(View view, Point hat, OrbitTuning tuning)
+    {
+        Data["HatOrbitTuning"] ??= new JsonObject();
+        Data["HatOrbitTuning"]![HatKey(view,hat)] = JsonSerializer.SerializeToNode(tuning);
+        RefreshHatOrbit(view,hat);
+    }
+
+    public static Point OrbitAxis(Point hat, string channel) => HatSlots.Part(hat, "orbit-" + channel, "Axis");
+
     public void SetHatOrbit(View view,Point hat,bool enabled)
     {
         Data["HatOrbits"] ??= new JsonObject();
@@ -367,7 +381,16 @@ internal sealed class Profile
             else { entry["Axis"]=input.Value; entry["Direction"]=input.Angle; }
             directions.Add(new JsonObject { ["Angle"]=angle/100d,["Input"]=entry });
         }
-        orbits[key]=new JsonObject { ["Directions"]=directions };
+        var tuning = ReadOrbitTuning(view,hat);
+        var binding = JsonSerializer.SerializeToNode(tuning)!.AsObject();
+        binding["Directions"] = directions;
+        binding["Horizontal"] = Axis("horizontal");
+        binding["Vertical"] = Axis("vertical");
+        orbits[key] = binding;
+
+        JsonObject? Axis(string channel) => Input(view,OrbitAxis(hat,channel)) is { Kind: "Axis" } input
+            ? new JsonObject { ["Device"] = input.Device, ["Axis"] = input.Value, ["Deadzone"] = 0 }
+            : null;
     }
 
     public void RefreshHatOrbit(View view,Point hat)

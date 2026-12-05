@@ -15,7 +15,7 @@ internal sealed class PressBindings
     public HashSet<string> Read(HosasSettings settings,IEnumerable<VkbDevices.Device> devices,Func<int,bool> keyDown,long now,int window)
     {
         var actions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var orbitInputs=settings.HatOrbits.Values.SelectMany(hat=>hat.Directions).Select(direction=>Key(direction.Input)).ToHashSet();
+        var orbitInputs=settings.HatOrbits.Values.SelectMany(hat=>hat.ResolvedDirections).Select(direction=>Key(direction.Input)).ToHashSet();
         foreach (var group in settings.Buttons.Where(binding=>!orbitInputs.Contains(Key(binding))).GroupBy(binding =>
                      Key(binding)))
         {

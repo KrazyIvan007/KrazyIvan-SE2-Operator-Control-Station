@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>KrazyIvan.SE2Controls</AssemblyName>
-    <Version>1.0.9</Version>
-    <ReleaseDate>December 4, 2026</ReleaseDate>
+    <Version>1.2.0</Version>
+    <ReleaseDate>December 5, 2026</ReleaseDate>
     <Deterministic>true</Deterministic>
     <PathMap>$(MSBuildProjectDirectory)=/_/VkbHosasControl</PathMap>
     <Product>KrazyIvan's SE2 Controls</Product>

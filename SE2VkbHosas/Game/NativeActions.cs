@@ -1,3 +1,5 @@
+using Keen.Game2.Client.WorldObjects.Character;
+using Keen.VRage.Library.Definitions;
 using Keen.VRage.Core.Input;
 using Keen.VRage.Input;
 using Keen.VRage.Input.EngineComponents;
@@ -15,7 +17,7 @@ internal sealed class NativeActions
     private bool ready;
 
     public void Update(IInputProcessor? processor, HosasSettings settings, IEnumerable<VkbDevices.Device> devices,
-        bool focused, IReadOnlySet<string> buttonActions, HatOrbit.Frame? orbit)
+        bool focused, IReadOnlySet<string> buttonActions, HatOrbit.Frame? orbit, bool allowCharacterBoost)
     {
         if (processor is not ActionInputProcessorBaseComponent input
             || (input.InputMode & IInputProcessor.InputModeEnum.Simulated) == 0)
@@ -35,6 +37,10 @@ internal sealed class NativeActions
                     Record(id,value);
             foreach (var action in buttonActions)
                 if (Id(action,out var id)) Record(id,1);
+            if (allowCharacterBoost && buttonActions.Contains("Boost"))
+                foreach (var definition in DefinitionManager.Instance.GetDefinitionsOfType<CharacterMovementInputHandlerDefinition>())
+                    if (definition.BoostMode is { } boost && input.Mapping.ContainsAction(boost))
+                        Record(boost.Guid,1);
         }
 
         if (orbit != null)

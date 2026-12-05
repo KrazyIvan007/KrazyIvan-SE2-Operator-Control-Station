@@ -48,13 +48,34 @@ public partial class App : Application
                     png.Save(stream);
                 }
 
-                MfdCoordinator.CheckWindowIsolation();
+                MfdCoordinator.CheckWindowIsolation(screenshot);
                 MfdDisplayRadar.CheckContactTypes();
+                MfdDisplayRadar.CheckNavigationLayers();
                 Render(screenshot);
+                var wizard = new CustomHardwareWizard("Example controller",
+                    [new(new("", "Axis", "X"), "Steering"), new(new("", "Axis", "Y"), "Throttle"),
+                     new(new("", "Button", "1"), "Lights"), new(new("", "Hat", "1"), "View hat")])
+                {
+                    ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -2400, Top = 30
+                };
+                wizard.Show();
+                wizard.UpdateLayout();
+                var wizardImage = new RenderTargetBitmap((int)wizard.ActualWidth, (int)wizard.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                wizardImage.Render((Visual)wizard.Content);
+                var wizardPng = new PngBitmapEncoder();
+                wizardPng.Frames.Add(BitmapFrame.Create(wizardImage));
+                using (var wizardStream = File.Create(screenshot + ".wizard.png"))
+                    wizardPng.Save(wizardStream);
+                wizard.Close();
                 window.ShowTriggerPreview();
                 Render(screenshot + ".trigger.png");
                 window.ShowThrustmasterPreview();
                 Render(screenshot + ".t16000m.png");
+                window.ShowDiagramPreview("t16000m", "Grip");
+                window.CheckInputTestPreview();
+                Render(screenshot + ".input-test.png");
+                window.EndInputTestPreview();
                 foreach (var device in new[] { VirpilCm2Views.Key, VirpilThrottleViews.Cm3, VirpilThrottleViews.Cm4, VirpilThrottleViews.Cdt })
                 {
                     foreach (var view in Views.All.Where(item => item.Device == device))

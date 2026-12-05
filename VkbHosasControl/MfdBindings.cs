@@ -19,7 +19,9 @@ internal sealed record MfdBinding(int Display, string Action, int[] Keys, MfdBut
     internal static readonly (string Id, string Label)[] Actions =
     [
         ("ShowHide", "Show / hide"), ("NextPage", "Next page"), ("PreviousPage", "Previous page"),
-        ("AlwaysOnTop", "Toggle always on top"), ("ZoomIn", "Radar zoom in"), ("ZoomOut", "Radar zoom out")
+        ("AlwaysOnTop", "Toggle always on top"), ("ZoomIn", "Radar zoom in"), ("ZoomOut", "Radar zoom out"),
+        ("CycleTargetReadout", "Cycle Target Readout"), ("NarrowTargetScan", "Narrow Target Scan"),
+        ("WidenTargetScan", "Widen Target Scan")
     ];
 
     [System.Text.Json.Serialization.JsonIgnore]

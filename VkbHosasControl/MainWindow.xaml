@@ -32,9 +32,18 @@
     </Button.Effect>
     <Grid Width="228">
      <Grid.ColumnDefinitions><ColumnDefinition Width="49"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-     <Border BorderBrush="#233D58" BorderThickness="1" CornerRadius="4" Width="39" Height="50" HorizontalAlignment="Left" VerticalAlignment="Center">
-      <TextBlock Text="↗" Foreground="#0F2A40" FontSize="29" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-     </Border>
+     <Viewbox Width="40" Height="50" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+      <Canvas Width="44" Height="48">
+       <Path Data="M 4,27 L 14,19 L 18,18 L 34,5 L 42,4 L 40,14 L 29,27 L 28,34 L 19,42 L 14,38 L 10,44 L 4,40 L 1,35 L 6,31 Z" Fill="#12344A" Stroke="#112D40" StrokeThickness="1.4" StrokeLineJoin="Round"/>
+       <Path Data="M 4,27 L 14,19 L 22,20 L 13,32 Z M 25,25 L 32,24 L 28,34 L 19,42 L 16,37 Z" Fill="#547E93" Stroke="#1C4157" StrokeThickness="1"/>
+       <Path Data="M 7,30 L 19,18 L 34,5 L 42,4 L 39,10 L 24,27 L 15,36 Z" Fill="#E7F5F5" Stroke="#183A50" StrokeThickness="1.2"/>
+       <Path Data="M 15,36 L 24,27 L 39,10 L 42,4 L 40,14 L 26,31 L 18,39 Z" Fill="#7299AF"/>
+       <Path Data="M 23,18 L 33,9 L 37,8 L 35,13 L 27,21 Z" Fill="#173E56" Stroke="#356A84" StrokeThickness="1"/>
+       <Path Data="M 8,26 L 12,22 L 16,23 L 12,27 Z M 23,31 L 27,28 L 25,33 L 21,36 Z" Fill="#CF533F"/>
+       <Path Data="M 7,32 L 13,36 L 10,40 L 4,37 Z" Fill="#245775" Stroke="#183A50" StrokeThickness="1"/>
+       <Path Data="M 5,36 L 10,39 L 8,41 L 3,38 Z" Fill="#A7F9FF"/>
+      </Canvas>
+     </Viewbox>
      <StackPanel Grid.Column="1" VerticalAlignment="Center">
       <TextBlock Text="Launch" FontFamily="Bahnschrift SemiCondensed, Bahnschrift, Segoe UI" FontSize="28" FontWeight="Bold" Foreground="#0B2338" LineHeight="31"/>
       <TextBlock Text="Space Engineers 2" FontFamily="Bahnschrift SemiCondensed, Bahnschrift, Segoe UI" FontSize="19" FontWeight="SemiBold" Foreground="#173953"/>
@@ -52,9 +61,48 @@
       <TextBlock x:Name="SettingsLabel" Text="App Settings" TextWrapping="Wrap" TextAlignment="Center"/>
      </Button>
     </UniformGrid>
-    <Button Click="MfdClick" HorizontalAlignment="Center" MinWidth="138" MinHeight="42" Margin="0,7,0,0"
+    <UniformGrid Columns="2" Rows="1" Margin="0,7,0,0">
+    <Button x:Name="FlightMfdButton" Click="MfdClick" MinHeight="46" Margin="0,0,3,0"
       Padding="9,5" Background="#205C54" BorderBrush="#63D3AA" Foreground="#FFFFFF" FontWeight="SemiBold">
      <TextBlock x:Name="MfdLabel" Text="Flight MFDs"/>
+    </Button>
+    <ToggleButton x:Name="InputTestToggle" MinHeight="46"
+        Margin="3,0,0,0" Click="InputTestClick" Foreground="White"
+        ToolTip="Highlight detected inputs on the current diagram as you use them.">
+     <ToggleButton.Style>
+      <Style TargetType="ToggleButton">
+       <Setter Property="Background" Value="#213347"/>
+       <Setter Property="BorderBrush" Value="#527591"/>
+       <Setter Property="Template">
+        <Setter.Value>
+         <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="TestFrame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="5" Padding="8,4">
+           <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TestFrame" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TestFrame" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </Setter.Value>
+       </Setter>
+       <Style.Triggers>
+        <Trigger Property="IsChecked" Value="True">
+         <Setter Property="Background" Value="#A72C3D"/>
+         <Setter Property="BorderBrush" Value="#F28291"/>
+        </Trigger>
+       </Style.Triggers>
+      </Style>
+     </ToggleButton.Style>
+     <StackPanel>
+      <TextBlock x:Name="InputTestLabel" Text="Input Test" FontWeight="SemiBold" TextAlignment="Center" TextWrapping="Wrap"/>
+      <TextBlock x:Name="InputTestSubtitle" Text="Toggle to test" TextAlignment="Center" TextWrapping="Wrap"/>
+     </StackPanel>
+    </ToggleButton>
+    </UniformGrid>
+    <Button x:Name="NativeBindingsButton" Click="Se2BindingsClick" Margin="0,7,0,0" MinHeight="36" Padding="8,5"
+        Background="#343A43" BorderBrush="#58616D" Foreground="#FFFFFF">
+     <TextBlock x:Name="NativeBindingsLabel" Text="SE2 Native Bindings Reference" TextWrapping="Wrap" TextAlignment="Center"/>
     </Button>
    </StackPanel>
    <Image x:Name="LaunchEngineer" DockPanel.Dock="Right" Width="188" Height="131" Margin="0,0,-3,0"
@@ -85,10 +133,10 @@
    <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,0"/>
    <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,0"/>
    <Button Click="HardwareClick" Margin="0,0,8,0">Hardware setup</Button>
+   <Button Click="CustomHardwareClick" Margin="0,0,8,0">Add Custom Hardware…</Button>
    <Button Click="TobiiClick" Margin="0,0,8,0">Eye Tracker Setup</Button>
    <TextBlock Text="Cockpit mode" VerticalAlignment="Center" Margin="12,0,8,0"/>
    <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
-   <Button Click="Se2BindingsClick" Margin="10,0,0,0">SE2 bindings</Button>
   </WrapPanel>
   <Grid Grid.Row="3">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="250"/></Grid.ColumnDefinitions>
