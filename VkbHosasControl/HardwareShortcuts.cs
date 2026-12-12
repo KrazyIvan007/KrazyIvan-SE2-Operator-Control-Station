@@ -80,7 +80,7 @@ public partial class MainWindow
         var body = new StackPanel { Margin = new Thickness(20) };
         dialog.Content = body;
         body.Children.Add(new TextBlock { Text = selected?.Label ?? input.Display, FontSize = 20 });
-        var hint = new TextBlock { Text = "Record a key with optional Ctrl, Shift, or Alt. Shortcuts send while SE2 has focus. Use Save Changes to keep them in the profile.",
+        var hint = new TextBlock { Text = "Record one key by itself, or hold Ctrl, Shift, or Alt for a combination. Shortcuts send while SE2 has focus. Use Save Changes to keep them in the profile.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
         body.Children.Add(hint);
         var rows = new StackPanel();
@@ -98,7 +98,7 @@ public partial class MainWindow
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal };
                 var record = new Button { Content = "Record shortcut", Margin = new Thickness(0, 3, 6, 0) };
                 var clear = new Button { Content = "Clear", IsEnabled = shortcut != null };
-                record.Click += (_, _) => { capturing = press; hint.Text = $"Press the shortcut for {press.ToLowerInvariant()} press. Esc cancels."; };
+                record.Click += (_, _) => { capturing = press; hint.Text = $"Press a single key or a key combination for {press.ToLowerInvariant()} press. Esc cancels."; };
                 clear.Click += (_, _) => Update(press, null);
                 buttons.Children.Add(record);
                 buttons.Children.Add(clear);
@@ -119,7 +119,7 @@ public partial class MainWindow
             Change("Hardware keyboard shortcuts updated.");
             ShowRows();
         }
-        dialog.PreviewKeyDown += (_, e) =>
+        dialog.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler((_, e) =>
         {
             if (capturing == null) return;
             e.Handled = true;
@@ -127,13 +127,13 @@ public partial class MainWindow
             if (key == Key.Escape) { capturing = null; hint.Text = "Capture cancelled."; return; }
             int primary = KeyInterop.VirtualKeyFromKey(key);
             if (e.IsRepeat || primary is < 8 or > 254 or 16 or 17 or 18 or 91 or 92 or >= 160 and <= 165) return;
-            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Windows)) { hint.Text = "Choose a shortcut without the Windows key."; return; }
-            int[] keys = [.. MfdBinding.Modifiers.Take(3).Where(MfdKeyDown), primary];
+            if (e.KeyboardDevice.Modifiers.HasFlag(ModifierKeys.Windows)) { hint.Text = "Choose a shortcut without the Windows key."; return; }
+            int[] keys = ShortcutKeys(primary, e.KeyboardDevice.Modifiers);
             string press = capturing;
             capturing = null;
             hint.Text = "Shortcut recorded. Choose Save Changes in the main window to keep it.";
             Update(press, keys);
-        };
+        }), handledEventsToo: true);
         ShowRows();
         dialog.ShowDialog();
     }
@@ -168,14 +168,19 @@ public partial class MainWindow
         }
     }
 
+    private static int[] ShortcutKeys(int primary, ModifierKeys modifiers) =>
+        [.. (modifiers.HasFlag(ModifierKeys.Shift) ? new[] { 16 } : []),
+         .. (modifiers.HasFlag(ModifierKeys.Control) ? new[] { 17 } : []),
+         .. (modifiers.HasFlag(ModifierKeys.Alt) ? new[] { 18 } : []), primary];
+
     private static void CheckHardwareShortcuts()
     {
         var input = new InputId("left", "Button", "4");
         var profile = Profile.Blank();
         profile.Data["HardwareShortcuts"] = JsonSerializer.SerializeToNode(new HardwareShortcut[]
         {
-            new(input, "Single", [17, 16, 77]),
-            new(input, "Double", [18, 78])
+            new(input, "Single", ShortcutKeys(77, ModifierKeys.None)),
+            new(input, "Double", ShortcutKeys(78, ModifierKeys.Alt))
         });
         var path = System.IO.Path.GetTempFileName();
         try
@@ -183,7 +188,8 @@ public partial class MainWindow
             profile.Save(path);
             var reloaded = ReadHardwareShortcuts(Profile.Open(path));
             if (reloaded.Length != 2 || reloaded[0].Input != input ||
-                !reloaded[0].Keys.SequenceEqual(new[] { 17, 16, 77 }) || reloaded[1].Press != "Double")
+                !reloaded[0].Keys.SequenceEqual(new[] { 77 }) || reloaded[1].Press != "Double" ||
+                !reloaded[1].Keys.SequenceEqual(new[] { 18, 78 }))
                 throw new System.IO.InvalidDataException("Hardware shortcuts did not survive a profile save.");
         }
         finally { System.IO.File.Delete(path); }

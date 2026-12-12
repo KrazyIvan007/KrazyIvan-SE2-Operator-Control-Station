@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 
 namespace VkbHosasControl;
 
@@ -9,6 +11,9 @@ internal sealed partial class MfdDisplayWindow
 {
     private readonly MfdNavigation? navigation;
     private readonly Dictionary<string, TextBlock> radioDistances = new(StringComparer.Ordinal);
+    private string gpsSearchWorld = "";
+    private string gpsQuery = "";
+    private TextBox? gpsSearchField;
 
     private void DrawRadio(JsonElement snapshot)
     {
@@ -115,17 +120,44 @@ internal sealed partial class MfdDisplayWindow
     {
         var gps = Member(snapshot, "Gps");
         var state = navigation?.Status(gps) ?? default;
+        string world = String(gps, "WorldId");
+        if (world.Length > 0 && gpsSearchWorld != world)
+        {
+            gpsSearchWorld = world;
+            gpsQuery = "";
+        }
+        var points = Items(Member(gps, "Points")).ToArray();
+        var sectors = Items(Member(gps, "Sectors")).Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString() ?? "").Concat(points.Select(point => String(point, "Sector")))
+            .Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var selected = navigation?.SelectedGpsSectors(world, sectors) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var signature = JsonSerializer.Serialize(new
         {
-            World = String(gps, "WorldId"), CanAddCurrent = Member(gps, "CurrentPosition") is { ValueKind: JsonValueKind.Object },
-            Points = Member(gps, "Points"), state.Busy, state.Text, Live = IsNavigationFrameFresh
+            World = world, CanAddCurrent = Member(gps, "CurrentPosition") is { ValueKind: JsonValueKind.Object },
+            Sectors = sectors, Selected = selected.OrderBy(name => name, StringComparer.Ordinal),
+            Points = points.Select(point => new
+            {
+                Id = String(point, "Id"), Name = String(point, "Name"), Sector = String(point, "Sector"),
+                X = OptionalNumber(point, "X"), Y = OptionalNumber(point, "Y"), Z = OptionalNumber(point, "Z"),
+                Visible = Bool(point, "Visible"), Editable = Bool(point, "Editable")
+            }),
+            state.Busy, state.Text, Live = IsNavigationFrameFresh
         });
         if (lastPageKey == "GPS|" + signature) return;
+        bool wasSearching = gpsSearchField?.IsKeyboardFocusWithin == true;
+        int caret = gpsSearchField?.CaretIndex ?? 0;
         lastPageKey = "GPS|" + signature;
-        pageContent.Content = BuildGps(gps, state);
+        pageContent.Content = BuildGps(gps, points, sectors, selected, state);
+        if (wasSearching && gpsSearchField is { } field)
+        {
+            Keyboard.Focus(field);
+            field.CaretIndex = Math.Min(caret, field.Text.Length);
+        }
     }
 
-    private UIElement BuildGps(JsonElement? gps, (bool Busy, string? Text) state)
+    private UIElement BuildGps(JsonElement? gps, JsonElement[] points, string[] sectors, HashSet<string> selected,
+        (bool Busy, string? Text) state)
     {
         var body = new StackPanel();
         var header = new StackPanel();
@@ -139,12 +171,82 @@ internal sealed partial class MfdDisplayWindow
         var here = NavigationButton("Add Current Position", () => EditGps(world, Member(Member(frame, "Gps"), "CurrentPosition"), currentPosition: true));
         here.IsEnabled = ready && Member(gps, "CurrentPosition") is { ValueKind: JsonValueKind.Object };
         controls.Children.Add(here);
+        var showAll = NavigationButton("Show All in Game", () => SendGps(world, "SetAllVisible", visible: true));
+        showAll.IsEnabled = ready && points.Any(point => Bool(point, "Editable") == true && Bool(point, "Visible") != true);
+        controls.Children.Add(showAll);
+        var hideAll = NavigationButton("Hide All in Game", () => SendGps(world, "SetAllVisible", visible: false));
+        hideAll.IsEnabled = ready && points.Any(point => Bool(point, "Editable") == true && Bool(point, "Visible") == true);
+        controls.Children.Add(hideAll);
         header.Children.Add(controls);
         if (state.Text != null) Add(header, state.Text, Muted, 12);
-        var points = Items(Member(gps, "Points")).ToArray();
+
+        Add(header, "Search GPS points", Brushes.White, 12);
+        var search = new TextBox
+        {
+            Text = gpsQuery, Foreground = Brushes.White, Background = Shell, CaretBrush = Brushes.White,
+            BorderBrush = Line, Margin = new Thickness(0, 2, 0, 4), Padding = new Thickness(4, 2, 4, 2)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(search, "Search GPS points");
+        gpsSearchField = search;
+        header.Children.Add(search);
+
+        var filters = new WrapPanel();
+        var boxes = new List<(string? Sector, CheckBox Box)>();
+        void RenderPoints() => PopulateGpsPoints(body, points, world, ready, search.Text.Trim(), selected);
+        void AddFilter(string? sector)
+        {
+            var box = new CheckBox
+            {
+                Content = sector ?? "All", Foreground = Brushes.White,
+                IsChecked = sector == null ? selected.Count == 0 : selected.Contains(sector),
+                Margin = new Thickness(0, 3, 9, 2)
+            };
+            boxes.Add((sector, box));
+            filters.Children.Add(box);
+            box.Click += (_, _) =>
+            {
+                if (sector == null) selected.Clear();
+                else if (box.IsChecked == true) selected.Add(sector);
+                else selected.Remove(sector);
+                foreach (var (name, filter) in boxes)
+                    filter.IsChecked = name == null ? selected.Count == 0 : selected.Contains(name);
+                navigation?.SetGpsSectors(world, selected);
+                changed();
+                RenderPoints();
+            };
+        }
+        AddFilter(null);
+        foreach (string sector in sectors) AddFilter(sector);
+        header.Children.Add(new ScrollViewer
+        {
+            Content = filters, MaxHeight = 88,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        });
+        search.TextChanged += (_, _) =>
+        {
+            gpsQuery = search.Text;
+            RenderPoints();
+        };
+        RenderPoints();
+        return StatePanel("GPS", header, body);
+    }
+
+    private void PopulateGpsPoints(StackPanel body, JsonElement[] points, string world, bool ready, string query,
+        HashSet<string> selected)
+    {
+        body.Children.Clear();
         if (points.Length == 0)
+        {
             Add(body, world.Length == 0 ? "Open a saved single-player world to manage GPS points." : "No saved GPS points.", Muted);
-        foreach (var point in points)
+            return;
+        }
+        var filtered = points.Where(point =>
+            (selected.Count == 0 || selected.Contains(String(point, "Sector"))) &&
+            (query.Length == 0 || String(point, "Name").Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+             String(point, "Sector").Contains(query, StringComparison.CurrentCultureIgnoreCase))).ToArray();
+        if (filtered.Length == 0) Add(body, "No GPS points match the current filters.", Muted);
+        foreach (var point in filtered)
         {
             string id = String(point, "Id");
             string name = String(point, "Name");
@@ -153,7 +255,7 @@ internal sealed partial class MfdDisplayWindow
             var visible = new CheckBox
             {
                 IsChecked = Bool(point, "Visible") == true, IsEnabled = editable,
-                Content = name, Foreground = Ink, ToolTip = "Show or hide this point in SE2",
+                Content = name, Foreground = Brushes.White, ToolTip = "Show or hide this point in SE2",
                 Margin = new Thickness(0, 4, 8, 0)
             };
             visible.Click += (_, _) => SendGps(world, "SetVisible", id, visible: visible.IsChecked == true);
@@ -170,9 +272,10 @@ internal sealed partial class MfdDisplayWindow
             remove.IsEnabled = editable;
             row.Children.Add(remove);
             body.Children.Add(row);
-            Add(body, $"X {CoordinateText(point, "X")}   Y {CoordinateText(point, "Y")}   Z {CoordinateText(point, "Z")}", Muted, 11);
+            string sector = String(point, "Sector");
+            string coordinates = $"X {CoordinateText(point, "X")}   Y {CoordinateText(point, "Y")}   Z {CoordinateText(point, "Z")}";
+            Add(body, sector.Length == 0 ? coordinates : $"{sector} · {coordinates}", Muted, 11);
         }
-        return StatePanel("GPS", header, body);
     }
 
     private static string CoordinateText(JsonElement? item, string axis) =>

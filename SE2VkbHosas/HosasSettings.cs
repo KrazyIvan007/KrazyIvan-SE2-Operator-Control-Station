@@ -85,7 +85,6 @@ internal sealed class HosasSettings
     public string VehicleMode { get; init; } = "Auto";
     public bool LogControls { get; init; } = true;
     public bool EnableBoostThrusters { get; init; }
-    public bool BoostSpaceBrake { get; init; }
     public TrackerSettings TobiiSetup { get; init; } = new();
     public Dictionary<string, string> Devices { get; init; } = new()
     {

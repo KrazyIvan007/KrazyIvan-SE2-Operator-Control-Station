@@ -1,5 +1,64 @@
 # Patch Notes
 
+## 1.4.6 · December 12, 2026 · Binding import shortcut
+
+- Open **Import Star Citizen / Elite Dangerous Bindings** directly from the main window beside **Add Custom Hardware**. The same importer is also available through Profile Manager.
+- Select a saved scheme, match its devices to hardware slots, and create a separate profile for the imported bindings.
+- The combined plugin remains a separate SE2PL test package.
+
+The changes since v1.2.0 are included below with their original release dates.
+
+### 1.4.5 · December 12, 2026 · Mining cargo, equipment selection, and SE2PL startup
+
+- The Mining MFD now shows ore mass by type on the active grid and a bulk cargo capacity bar above the drill list. The bar includes all cargo occupying bulk capacity.
+- Click a selected row again in Grid Equipment to deselect it. Ctrl-click and Shift-click retain their multi-selection behavior.
+- The combined SE2PL test plugin starts the installed OCS desktop app when the game initializes. It reuses an open instance and lets the game continue if the desktop app is unavailable.
+- The combined test plugin packages controller input and flight telemetry behind one game entry point. The desktop app still provides the MFDs, Control Panel, and profile editor. Existing profiles remain compatible.
+
+### 1.4.4 · December 12, 2026 · GPS search and sector filters
+
+- Search GPS points by name or sector. The panel labels waypoints with their mapped sector when available.
+- Select one or more sector checkboxes. All is the default, clears sector selections when clicked, and returns automatically when the last sector is cleared.
+- Sector selections are saved by world in the active controller profile and restored when reopening the same save. Older profiles default to All.
+
+### 1.4.3 · December 11, 2026 · Launch through SE2PL
+
+- Added Launch through SE2PL. It saves the active profile and starts SE2 using the loader configured in Steam Launch Options.
+- The bundled launch button detects the SE2PL Steam wrapper and directs the user to the SE2PL launch button to avoid loading a second copy of the plugins.
+
+### 1.4.2 · December 11, 2026 · Control Panel grouping
+
+- Added Bulk rename to give multiple selected components the same name.
+- Click a selected group again to deselect it. Ctrl-click and Shift-click still support multiple selections.
+- Hide Components from Equip List removes a group's members from the equipment list. They stay visible inside the group. The checkbox state is remembered per seat for the app session.
+
+### 1.4.1 · December 11, 2026 · Local test build
+
+- Fixed a Control Panel crash triggered by unreadable block icons and switched category labels to light text.
+- Added controller matching when loading a saved profile on another PC. Hardware setup applies the new device IDs while preserving saved bindings.
+- Added Eye Tracker Setup download links for Tobii Game Hub and TrackIR. The Game Hub link appears when the Direct Tobii runtime is missing or unusable.
+- Eye tracker reset also recenters native Alt-mouse freelook. Third-person zoom distance is preserved.
+
+### 1.4.0 · December 11, 2026 · Expanded Control Panel
+
+- Added category filters, multi-select group editing, and a top-down map that highlights selected equipment.
+- Added controls for power, charge mode, doors, lights, wheels, thrusters, connectors, landing gear, timers, and supported grid systems.
+- Added LCD surface editing, programmable block script editing and commands, and assignment or clearing of supported toolbar actions.
+- Existing profile formats are unchanged. If SE2OCS cannot load a profile, the warning shows the affected file and offers compatibility details.
+- Built the app and both plugins against Space Engineers 2 version 4.1.1.97. In-game verification is pending.
+
+### 1.3.0 · December 5, 2026 · Proportional Boost and Control Panel
+
+- Reserve thrusters follow throttle or stick position while Boost is held, reaching full thrust at full input. Only the exact Boost Thrusters group is managed. Its reserves stay off between boosts while the feature is enabled. Disabling Boost returns them to normal game control. Removed Space Brake.
+- Added a standalone Control Panel next to Flight MFDs to search the seated grid’s equipment and manage native equipment names and groups. Groups start collapsed and remember expansion per seat for the app session. Input Test and the native bindings reference moved down.
+- Added Show All in Game and Hide All in Game for personal GPS points in the current single-player save.
+
+### 1.2.2 · December 5, 2026 · Single-key Windows shortcuts
+- The hardware shortcut recorder accepts a single key as well as Ctrl, Shift, or Alt combinations for single and double presses.
+
+### 1.2.1 · December 5, 2026 · GitHub update link
+- Added Check GitHub for updates between Donate and About. It opens the project’s GitHub Releases page in your default browser.
+
 ## 1.2.0 · December 5, 2026 · Boost, Radio, GPS, and Combat MFDs
 - Boost adds a panel for reserve thrusters assigned to the ship group Boost Thrusters. Enable the feature in the panel and bind Boost to a peripheral. Compatible reserves engage at full power in the commanded direction. Optional Space Brake uses centered translation controls and starts off. The same Boost binding still controls the jetpack on foot.
 - Combat adds Crosshair, Ship Forward, and Off modes. Adjust the full scan angle from 5° to 45° in 5° steps and bind the mode and angle controls to a peripheral. Weapons and Target Pilots are expandable sections.

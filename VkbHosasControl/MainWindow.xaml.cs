@@ -20,6 +20,12 @@ namespace VkbHosasControl;
 
 public partial class MainWindow : Window
 {
+    private void CheckUpdatesClick(object sender, RoutedEventArgs e) => Try(() =>
+    {
+        const string releasesPage = "https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases";
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(releasesPage) { UseShellExecute = true });
+    });
+
     private void AboutClick(object sender,RoutedEventArgs e)
     {
         var body = new StackPanel { Margin=new Thickness(22) };
@@ -65,6 +71,7 @@ public partial class MainWindow : Window
             AppTextSize.Scale(element);
         PatchLabel.FontSize = ManualLabel.FontSize = SettingsLabel.FontSize = 13 * factor;
         MfdLabel.FontSize = 15 * factor;
+        ControlPanelLabel.FontSize = 15 * factor;
         InputTestLabel.FontSize = 15 * factor;
         InputTestSubtitle.FontSize = 11 * factor;
         NativeBindingsLabel.FontSize = 13 * factor;
@@ -146,6 +153,13 @@ public partial class MainWindow : Window
         SetStatus($"{ProfileDisplayName(selectedProfilePath)} loaded. {GameActions.Available.Count} action definitions found in SE2 {GameActions.Build}.");
     }
 
+    internal void ShowProfileCompatibilityNote(string? path = null)
+    {
+        if (profile.CompatibilityNote is { } note)
+            ProfileWarningWindow.Show("This profile uses a setting that this version of SE2OCS no longer supports.",
+                path ?? (File.Exists(Profile.Active) ? Profile.Active : selectedProfilePath ?? Profile.Active), note, this);
+    }
+
     private void SavePreferences()
     {
         Directory.CreateDirectory(Profile.Root);
@@ -209,14 +223,20 @@ public partial class MainWindow : Window
         e.Handled=text.WidthIncludingTrailingWhitespace <= Profiles.ActualWidth - Profiles.Padding.Left - Profiles.Padding.Right - 24;
     }
 
-    private void Load(string path,bool isActive,Window? owner = null)
+    private void Load(string path, bool isActive, Window? owner = null, bool matchControllers = false, bool offerMatching = false)
     {
         try
         {
             if (!CanDiscard(owner)) return;
-            var next=Profile.Open(path);
-            next.EnsureHardware(preferences["Hardware"] as JsonObject);
-            if (!isActive) next.Save(Profile.Active);
+            var next = Profile.OpenCompatible(path, preferences["Hardware"] as JsonObject);
+            if (offerMatching)
+            {
+                bool? choice = ChooseProfileMatching(owner ?? this);
+                if (!choice.HasValue) return;
+                matchControllers = choice.Value;
+            }
+            if (matchControllers && !EditHardware(owner ?? this, next, matchOnly: true)) return;
+            if (!isActive || matchControllers) next.Save(Profile.Active);
             profile=next;
             selectedProfilePath=isActive?LastProfilePath:path;
             if (!isActive) RememberActiveProfile();
@@ -227,6 +247,11 @@ public partial class MainWindow : Window
             RefreshViews();
             SetStatus(isActive ? $"{ProfileDisplayName(selectedProfilePath)} reopened." :
                 $"{ProfileDisplayName(path)} is active in SE2.");
+            ShowProfileCompatibilityNote(path);
+        }
+        catch (ProfileLoadException error)
+        {
+            ProfileWarningWindow.Show(error, owner ?? this);
         }
         finally { RefreshLibrary(); }
     }
@@ -359,13 +384,24 @@ public partial class MainWindow : Window
         var manager = new ProfileManagerWindow(Paths,() => LastProfilePath,() => ProfileDisplayName(selectedProfilePath),
             DeleteProfiles,(owner,path) => NameProfile(owner,true,SamePath(path,Profile.Active) ? null : path),
             owner => Load(Profile.Active,true,owner),Apply,SetFolder,() => BackupFolder,
-            owner => {
-                var importer=new ImportBindingsWindow(profile,NamedProfiles,EditHardware) { Owner=owner };
-                if(importer.ShowDialog()==true) SetStatus($"Imported {ProfileDisplayName(importer.SavedPath)}. Select it to detect inputs.");
-            }) { Owner=this };
+            ImportBindings,
+            (owner, path) => Load(path, SamePath(path, Profile.Active), owner, matchControllers: true)) { Owner = this };
         manager.ShowDialog();
         RefreshLibrary();
     });
+
+    private void ImportBindingsClick(object sender,RoutedEventArgs e) => Try(() =>
+    {
+        ImportBindings(this);
+        RefreshLibrary();
+    });
+
+    private void ImportBindings(Window owner)
+    {
+        var importer = new ImportBindingsWindow(profile, NamedProfiles, (dialog, target) => EditHardware(dialog, target)) { Owner = owner };
+        if (importer.ShowDialog() == true)
+            SetStatus($"Imported {ProfileDisplayName(importer.SavedPath)}. Select it to detect inputs.");
+    }
 
     private void SetFolder(Window owner)
     {
@@ -397,8 +433,36 @@ public partial class MainWindow : Window
     private void LoadBackup(object sender, RoutedEventArgs e) => Try(() =>
     {
         var dialog = new OpenFileDialog { InitialDirectory = BackupFolder, Filter = "SE2 Controls profiles (*.se2controls;*.json)|*.se2controls;*.json|SE2 Controls profile (*.se2controls)|*.se2controls|Legacy JSON profile (*.json)|*.json", Title = "Load Saved Profile" };
-        if (dialog.ShowDialog(this) == true) Load(dialog.FileName, false);
+        if (dialog.ShowDialog(this) == true) Load(dialog.FileName, false, offerMatching: true);
     });
+
+    private bool? ChooseProfileMatching(Window owner)
+    {
+        bool? match = null;
+        var layout = new StackPanel { Margin = new Thickness(16) };
+        var dialog = new Window
+        {
+            Owner = owner, Title = "Load saved profile", Content = layout, Width = 500,
+            SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Background, Foreground = Foreground
+        };
+        layout.Children.Add(new TextBlock
+        {
+            Text = "Moved this profile from another PC? Match each controller to its saved hardware slot to keep all of its bindings.",
+            TextWrapping = TextWrapping.Wrap
+        });
+        var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var load = new Button { Content = "Load as saved", IsDefault = true, Margin = new Thickness(0, 0, 8, 4) };
+        var identify = new Button { Content = "Match controllers", Margin = new Thickness(0, 0, 8, 4) };
+        load.Click += (_, _) => { match = false; dialog.DialogResult = true; };
+        identify.Click += (_, _) => { match = true; dialog.DialogResult = true; };
+        buttons.Children.Add(load);
+        buttons.Children.Add(identify);
+        buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true });
+        layout.Children.Add(buttons);
+        return dialog.ShowDialog() == true ? match : null;
+    }
+
     private void Apply() => SaveCurrent(selectedProfilePath);
 
     private void SaveCurrent(string? path)
@@ -431,23 +495,42 @@ public partial class MainWindow : Window
         }
         new PatchNotesWindow { Owner = this }.Show();
     });
-    private async void LaunchClick(object sender, RoutedEventArgs e)
+    private async void LaunchClick(object sender, RoutedEventArgs e) => await LaunchGame(useSe2Pl: false);
+    private async void LaunchThroughSe2PlClick(object sender, RoutedEventArgs e) => await LaunchGame(useSe2Pl: true);
+
+    private async Task LaunchGame(bool useSe2Pl)
     {
-        LaunchButton.IsEnabled = false;
+        LaunchButton.IsEnabled = Se2PlLaunchButton.IsEnabled = false;
         try
         {
             if (System.Diagnostics.Process.GetProcessesByName("SpaceEngineers2").Length != 0)
             {
                 Apply();
-                SetStatus("Profile saved. To launch the bundled plugin, close SE2 and click Launch SE2 again.");
+                SetStatus("Profile saved. Close SE2 before starting another game session.");
                 return;
             }
+            var request = useSe2Pl ? Se2PlLaunch.Prepare() : null;
+            if (!useSe2Pl && Se2PlLaunch.IsConfigured())
+            {
+                SetStatus("Steam is set to use SE2PL. Choose Launch through SE2PL to use the loader's plugins.");
+                return;
+            }
+
             Apply();
-            await Installation.Launch();
-            SetStatus("Space Engineers 2 started with the HOSAS plugin.");
+            if (request != null)
+            {
+                using var steam = System.Diagnostics.Process.Start(request)
+                    ?? throw new InvalidOperationException("Could not send the SE2PL launch request to Steam.");
+                SetStatus("Launch requested through Steam and SE2PL.");
+            }
+            else
+            {
+                await Installation.Launch();
+                SetStatus("Space Engineers 2 started with the bundled SE2OCS plugins.");
+            }
         }
         catch (Exception ex) { SetStatus(ex.Message); }
-        finally { LaunchButton.IsEnabled = true; }
+        finally { LaunchButton.IsEnabled = Se2PlLaunchButton.IsEnabled = true; }
     }
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -494,23 +577,41 @@ public partial class MainWindow : Window
 
     private void HardwareClick(object sender, RoutedEventArgs e)
     {
-        if (!EditHardware(this,profile)) return;
-        Change("Hardware setup updated.");
+        if (!EditHardware(this, profile)) return;
         RefreshViews();
+        Try(() =>
+        {
+            var active = File.Exists(Profile.Active) ? Profile.Open(Profile.Active) : Profile.Empty();
+            var savedPath = selectedProfilePath;
+            var saved = savedPath != null && !SamePath(savedPath, Profile.Active) && File.Exists(savedPath)
+                ? Profile.Open(savedPath) : null;
+            active.CopyHardwareFrom(profile);
+            saved?.CopyHardwareFrom(profile);
+            active.Save(Profile.Active);
+            if (saved != null) saved.Save(savedPath!);
+            SetStatus(dirty
+                ? "Hardware saved. SE2 reloads it automatically. Other edits still need Save Changes."
+                : "Hardware saved. SE2 reloads it automatically.");
+        });
     }
 
-    private bool EditHardware(Window owner,Profile target)
+    private bool EditHardware(Window owner, Profile target, bool matchOnly = false)
     {
         var panel = new StackPanel { Margin = new Thickness(16) };
-        var dialog = new Window { Owner = owner, Content = panel, Title = "Hardware setup", Width = 1130,
+        var dialog = new Window { Owner = owner, Content = panel, Title = matchOnly ? "Match saved controllers" : "Hardware setup", Width = 1130,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)FindResource("Panel"), Foreground = (Brush)FindResource("Text"), ResizeMode = ResizeMode.NoResize };
         panel.Children.Add(new TextBlock
         {
-            Text = "Assign hardware before binding controls. Click “Identify” on the right, then press a button on the matching device. Repeat for each device before returning to the binding screen.",
+            Text = matchOnly
+                ? "Click Identify beside a saved slot, then move or press its matching controller. Unmatched slots keep their saved IDs and bindings."
+                : "Assign hardware before binding controls. Click Identify, then move or press a control on the matching device. Click Save hardware setup to apply the Windows device IDs.",
             FontSize = 19, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 16)
         });
+        string? previousLeft = target.DeviceSelector("left");
+        bool inheritedSem = target.DeviceSelector("sem") == null;
+        var identifiedSlots = new HashSet<string>(StringComparer.Ordinal);
         var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice)>();
         var labels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,8) };
         foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",265) })
@@ -518,6 +619,8 @@ public partial class MainWindow : Window
         panel.Children.Add(labels);
         foreach (var slot in Catalog.Slots)
         {
+            if (matchOnly && string.IsNullOrWhiteSpace(target.DeviceSelector(slot.Id)) &&
+                target.HardwareFor(slot).Model == "None") continue;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
             row.Children.Add(new TextBlock { Text = slot.Label, Width = 150, VerticalAlignment = VerticalAlignment.Center });
             var type = new ComboBox { Width = 145, ItemsSource = Catalog.Types, Margin = new Thickness(0,0,8,0) };
@@ -525,6 +628,11 @@ public partial class MainWindow : Window
                         var model = new ComboBox { Width = 280, Margin = new Thickness(0,0,8,0) };
             var source = new TextBox { Width = 265, VerticalContentAlignment = VerticalAlignment.Center,
                 Text = target.DeviceSelector(slot.Id) ?? (slot.Id == "sem" ? target.DeviceSelector("left") : "") ?? "" };
+            if (matchOnly)
+            {
+                type.IsEnabled = brand.IsEnabled = model.IsEnabled = false;
+                source.IsReadOnly = true;
+            }
             row.Children.Add(type); row.Children.Add(brand); row.Children.Add(model); row.Children.Add(source);
             var identify = new Button { Content="Identify", Margin=new Thickness(7,0,0,0), Padding=new Thickness(7,4,7,4) };
             row.Children.Add(identify);
@@ -558,6 +666,7 @@ public partial class MainWindow : Window
                         }
                         if (candidates.Count != 1) continue;
                         var chosen = candidates[0];
+                        identifiedSlots.Add(slot.Id);
                         source.Text = chosen.Info.InstanceGuid.ToString("D");
                         source.ToolTip = chosen.Info.ProductName.Trim();
                         identify.Content = "Found";
@@ -589,9 +698,28 @@ public partial class MainWindow : Window
             model.SelectedItem = savedCustom ? custom!.Name : currentModel?.Name ?? "None";
             selections.Add((slot, type, brand, model, source));
         }
-        var save = new Button { Content = "Save hardware setup", HorizontalAlignment = HorizontalAlignment.Right };
-        panel.Children.Add(save);
+        var save = new Button
+        {
+            Content = matchOnly ? "Load matched profile" : "Save hardware setup",
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var commands = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        commands.Children.Add(save);
+        commands.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) });
+        panel.Children.Add(commands);
         save.Click += (_, _) => {
+            if (matchOnly)
+            {
+                var matches = selections.Where(row => identifiedSlots.Contains(row.Slot.Id))
+                    .ToDictionary(row => row.Slot.Id, row => Guid.Parse(row.WindowsDevice.Text), StringComparer.Ordinal);
+                if (target.MatchControllers(matches) is { } error)
+                {
+                    MessageBox.Show(dialog, error, dialog.Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                dialog.DialogResult = true;
+                return;
+            }
             var populated = selections.Where(row => row.Slot.Id is "left" or "right" && (string?)row.Model.SelectedItem != "None" && Guid.TryParse(row.WindowsDevice.Text,out _));
             if (populated.GroupBy(row => Guid.Parse(row.WindowsDevice.Text)).Any(group => group.Count()>1))
             {
@@ -601,7 +729,8 @@ public partial class MainWindow : Window
             foreach (var row in selections)
             {
                 var selector = row.WindowsDevice.Text.Trim();
-                if (row.Slot.Id == "sem" && selector == target.DeviceSelector("left")) selector = "";
+                if (row.Slot.Id == "sem" && (SamePath(selector, target.DeviceSelector("left")) ||
+                    (inheritedSem && SamePath(selector, previousLeft)))) selector = "";
                 target.SetHardware(row.Slot,(string?)row.Type.SelectedItem ?? row.Slot.Type,
                     (string?)row.Brand.SelectedItem ?? "None",(string?)row.Model.SelectedItem ?? "None",selector);
             }

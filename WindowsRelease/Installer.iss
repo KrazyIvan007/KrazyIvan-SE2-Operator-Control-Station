@@ -1,11 +1,11 @@
 #ifndef ReleaseVersion
-  #define ReleaseVersion "1.0.0"
+  #define ReleaseVersion "1.4.6"
 #endif
 #ifndef PayloadDir
-  #define PayloadDir "..\..\work\1.0.0-payload"
+  #define PayloadDir "..\..\work\1.4.6-payload"
 #endif
 #ifndef ReleaseDir
-  #define ReleaseDir "..\..\work\1.0.0-release"
+  #define ReleaseDir "..\..\work\1.4.6-release"
 #endif
 #define ProductName "KrazyIvan's SE2 Controls"
 

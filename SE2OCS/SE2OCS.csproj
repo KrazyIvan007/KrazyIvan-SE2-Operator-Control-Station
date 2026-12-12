@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <PathMap>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/..'))=/_</PathMap>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <NoWarn>$(NoWarn);CS1685</NoWarn>
+    <Game2Dir Condition="'$(Game2Dir)' == ''">$(SE2Bin)</Game2Dir>
+    <Game2Dir Condition="'$(Game2Dir)' != '' and !Exists('$(Game2Dir)/Game2.Simulation.dll') and Exists('$(Game2Dir)/Game2/Game2.Simulation.dll')">$(Game2Dir)/Game2</Game2Dir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../SE2VkbHosas/*.cs;../SE2VkbHosas/Game/**/*.cs;../SE2VkbHosas/SE2Core/**/*.cs"
+             Exclude="../SE2VkbHosas/VkbHosasPlugin.cs" />
+    <Compile Include="../SE2DamageMfd/*.cs;../SE2DamageMfd/Game/**/*.cs"
+             Exclude="../SE2DamageMfd/DamageMfdPlugin.cs" />
+    <PackageReference Include="Lib.Harmony" Version="2.3.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <GameAssembly Include="VRage.Library;VRage.DCS;VRage.Core;VRage.Core.Game;VRage.Game;VRage.Game.Client;VRage.Physics;VRage.Render;VRage.Multiplayer;VRage.Input;VRage.Voxels;VRage.UI;VRage.UI.Shared;Game2.Simulation;Game2.Game;Game2.Client;Avalonia.Base;Avalonia.Controls;SharpDX;SharpDX.DirectInput" />
+    <Reference Include="@(GameAssembly)">
+      <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="VerifyGameReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(Game2Dir)' == '' or !Exists('$(Game2Dir)/Game2.Simulation.dll')"
+           Text="Set Game2Dir or SE2Bin to the Steam Space Engineers 2 Game2 directory." />
+  </Target>
+</Project>

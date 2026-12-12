@@ -5,7 +5,7 @@ namespace SE2DamageMfd.Game;
 internal static class BoostDisplayTelemetry
 {
     private sealed record Snapshot(int ProcessId, DateTimeOffset CapturedUtc, int GridId,
-        bool GroupFound, bool Active, bool Braking, Thruster[] Thrusters);
+        bool GroupFound, bool Active, Thruster[] Thrusters);
 
     private sealed record Thruster(int X, int Y, int Z, string Direction, bool Engaged, double? Percent);
 
@@ -26,7 +26,7 @@ internal static class BoostDisplayTelemetry
                     thruster.Percent is double percent && double.IsFinite(percent) ? Math.Clamp(percent / 100, 0, 1) : null,
                     thruster.Engaged))
                 .ToArray();
-            return new(frame.GroupFound, frame.Active, frame.Braking, thrusters, [], []);
+            return new(frame.GroupFound, frame.Active, thrusters, [], []);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {

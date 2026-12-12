@@ -74,7 +74,7 @@ def header(number, title, subtitle, anchor):
         page.drawString(48, 31, "Back to contents")
         page.linkRect("", "contents", (45, 27, 128, 41), relative=0, thickness=0)
     page.setFillColor(muted)
-    page.drawRightString(564,31,f"{number:02d} / 14")
+    page.drawRightString(564,31,f"{number:02d} / 15")
     return 630
 
 def finish(y):
@@ -84,17 +84,17 @@ def finish(y):
 
 def contents_row(y, index, title, summary, anchor, number):
     page.setFillColor(paper)
-    page.roundRect(48, y-56, 516, 54, 7, fill=1, stroke=0)
+    page.roundRect(48, y-49, 516, 47, 7, fill=1, stroke=0)
     page.setFillColor(accent)
     page.setFont("Helvetica-Bold", 11)
-    page.drawString(62,y-24,index)
-    page.drawRightString(548,y-24,f"{number:02d}")
+    page.drawString(62,y-20,index)
+    page.drawRightString(548,y-20,f"{number:02d}")
     page.setFillColor(ink)
     page.setFont("Helvetica-Bold", 14)
-    page.drawString(98,y-24,title)
-    draw(summary,y-31,left=98,width=424)
-    page.linkRect("",anchor,(48,y-56,564,y-2),relative=0,thickness=0)
-    return y-57
+    page.drawString(98,y-20,title)
+    draw(summary,y-26,left=98,width=424)
+    page.linkRect("",anchor,(48,y-49,564,y-2),relative=0,thickness=0)
+    return y-51
 
 def frame(x, bottom, width, height):
     page.setFillColor(colors.HexColor("#142534"))
@@ -149,9 +149,10 @@ def main_actions(x, y, width, height):
         w = (width-40)/3
         control(label, x+12+index*(w+8), y+height-99, w, 25)
     half = (width-32)/2
-    control("Flight MFDs", x+12, y+60, half, 30, True)
-    control("Input Test", x+20+half, y+60, half, 30)
-    control("SE2 Native Bindings Reference", x+12, y+22, width-24, 29)
+    control("Flight MFDs", x+12, y+65, half, 24, True)
+    control("Control Panel", x+20+half, y+65, half, 24)
+    control("Input Test", x+12, y+36, width-24, 23)
+    control("SE2 Native Bindings Reference", x+12, y+7, width-24, 23)
 
 
 def main_toolbar(x, y, width, height):
@@ -271,14 +272,16 @@ y=contents_row(y,"06","Flight MFDs","Arrange your displays and assign shortcuts.
 y=contents_row(y,"07","Cargo, Systems, and Damage","Read storage, flight performance, and block condition.","mfd-systems",8)
 y=contents_row(y,"08","Combat, Mining, and Radar","Read ammunition, drill status, and contact details.","mfd-contacts",9)
 y=contents_row(y,"09","Visual walkthrough","App controls, tracking, MFDs, and custom hardware.","visuals",10)
+y=contents_row(y,"10","Grid Control Panel","Find equipment and edit ship systems, LCDs, scripts, and toolbars.","grid-control",15)
 finish(y)
 
-y=header(2,"Install or update","Set up the app, keep your profiles, and launch from Start.","install")
+y=header(2,"Install or update","Set up the app, keep your profiles, and choose how to launch SE2.","install")
 y=block(y,"Install from Setup",[
     "Install the Steam edition of Space Engineers 2, then run the Windows x64 Setup file. Open <b>KrazyIvan's SE2 Controls</b> from Start. Setup includes the desktop runtime and prebuilt SE2 plugin. Leave <b>Create Desktop Icon</b> checked if you want a desktop shortcut. In <b>App Settings</b>, use <b>Add Desktop Shortcut</b> or <b>Remove Desktop Shortcut</b> to change your desktop immediately.",
 ])
 y=block(y,"Update and back up profiles",[
     "Close the app and SE2 before updating. Run the newer Setup file over the same installation. When Setup finds profiles, keep the backup option checked and choose a destination or use the Documents default. Setup creates a dated subfolder with your saved profiles. Open a backup with <b>Load Saved Profile</b>.",
+
 ])
 y=block(y,"Uninstall the app",[
     "In Start, search for <b>Uninstall KrazyIvan's SE2 Controls</b>, or use <b>Settings &gt; Apps &gt; Installed apps</b>. Uninstall removes the installed program and its shortcuts. Your profiles and backups stay in place.",
@@ -287,11 +290,11 @@ y=block(y,"Detecting switch positions",[
     "To learn a toggle or lever detent, start in a different position and move to the labeled position. A VIRPIL OFF center needs a virtual button from the manufacturer's toggle decoding before Windows can detect it.",
 ])
 y=block(y,"Import bindings from another game",[
-    "In <b>Profile Manager</b>, choose <b>Import Bindings from another game</b>. Select Star Citizen or Elite Dangerous, then choose a saved scheme or browse to its folder.",
+    "Beside <b>Add Custom Hardware</b>, click <b>Import Star Citizen / Elite Dangerous Bindings</b>. Select the game and a saved scheme, or browse to the bindings folder.",
     "Match each source device to an SE2 hardware slot. Use <b>Hardware setup</b> to select and identify the desired controller, then create and select the new profile. For each assigned slot, choose <b>Imported inputs</b>, detect each physical control, then save changes.",
     "The importer handles supported controller actions. Keyboard, mouse, and modifier combinations require separate setup.",
 ])
-y=draw("Use <b>App Settings</b> to change text size or Steam Library shortcuts. For crashes, see <b>Documents &gt; SE2 Controls &gt; Crash Logs</b>.",y-2)
+y=draw("With the SE2PL wrapper set in Steam Launch Options, click <b>Launch through SE2PL</b> to use the loader's selected plugins. The combined test plugin can also open the installed desktop app when you launch directly from SE2PL.",y-2)
 finish(y)
 
 y=header(3,"Set up your hardware","Choose a device, identify it, and save a portable profile.","hardware")
@@ -300,17 +303,17 @@ y=block(y,"1. Connect your controls",[
     "Open <b>Profile Manager</b> to check profiles for backup or deletion. Check one to rename. The Active column shows the profile applied to SE2.",
     "Connect the controllers and let Windows detect them. Open <b>Hardware setup</b> in the control station.",
     "Choose a type, brand, and model for each slot. Sticks and throttles have grip and base views. Use Windows Inputs for extra inputs, <b>None</b> for unused slots, or <a href='#visual-custom' color='#00667D'><u>Add custom hardware</u></a> for an unlisted controller.",
-    "Use <b>Identify</b> and move one physical device. Repeat for each stick, especially when both have the same product name. A SEM connected through a VKB base can share that base's Windows device.",
+    "Use <b>Identify</b> and move one device. Repeat for each stick, then click <b>Save hardware setup</b> to apply the Windows IDs. A SEM connected through a VKB base can share that base's Windows device.",
     "The X52 and X52 Pro use one USB device for stick and throttle. Choose the combined HOTAS entry and detect controls on either half. For the X55 and X56, identify the stick and throttle individually.",
 ])
 y=block(y,"2. Confirm the controls",[
     "Select the device and photo angle. Open the grip, trigger, opposite-side, or base view as appropriate. Click <b>Detect input</b>, then push, turn, or move only the intended control.",
-    "Windows IDs can differ with hardware, firmware, or encoder modes. Use <b>Forget detected input</b> to clear an incorrect mapping. With the sticks at rest, turn on <b>Input Test</b> beside <b>Flight MFDs</b>. Red labels show detected controls as you move or press them.",
+    "Windows IDs can differ with hardware, firmware, or encoder modes. Use <b>Forget detected input</b> to clear an incorrect mapping. With the sticks at rest, turn on <b>Input Test</b> below <b>Flight MFDs</b> and <b>Control Panel</b>. Red labels show detected controls as you move or press them.",
     "In <b>Windows inputs</b>, use <b>Detect new input</b> for an axis, button, or individual hat direction. Use <b>Detect axis direction</b> to bind movement in one direction as a press. Xbox-mode triggers may share an axis.",
 ])
 y=block(y,"3. Save the setup",[
     "<b>Save Changes</b> saves assignments, hardware, and tracking settings to the selected profile and applies them in SE2. <b>Save Profile As</b> saves a new portable <b>.se2controls</b> copy.",
-    "The active profile is selected when the app opens. Choose another profile from the dropdown or use <b>Load Saved Profile</b> to activate it. A running game automatically reloads the new bindings. On another PC, use <b>Identify</b> again and save before playing.",
+    "Use <b>Load Saved Profile</b> to activate a profile. On a new PC, choose <b>Match controllers</b> and identify each device in its saved slot to keep its bindings. SE2 reloads the active profile automatically.",
 ])
 finish(y)
 
@@ -400,7 +403,7 @@ y=block(y,"Combat",[
     "The target readout offers <b>Crosshair</b>, <b>Ship Forward</b>, and <b>Off</b>. Adjust the full scan from 5° to 45° in 5° steps. Idle weapons appear white, and confirmed firing appears red. Orange <b>Ammo Depleted</b> means both loaded and reserve ammo are confirmed empty.",
 ])
 y=block(y,"Mining",[
-    "Each drill has its own status. Idle drills appear white and running drills appear red. A confirmed collection reading shows <b>Collecting</b> or <b>Not Collecting</b>. When collection activity cannot be confirmed, use the reported running state.",
+    "The cargo bar shows bulk fill and ore mass by type on the active grid. Below it, idle drills appear white and running drills appear red. Confirmed collection shows <b>Collecting</b> or <b>Not Collecting</b>.",
 ])
 y=block(y,"Radar",[
     "Default grid colors are green for friendly, white for neutral or unknown, and red for hostile. Ore uses jagged burnt-orange markers. Targeted grids remain visible inside the selected range regardless of contact filters. A locked contact with an observed seated player is bright pink, a lock alone is yellow, and an observed seated player without a lock is bright purple.",
@@ -412,7 +415,7 @@ y=block(y,"Radar",[
 finish(y)
 y=header(10,"Find the main controls","Quick reference for the controls used in the setup steps.","visuals")
 y=draw("Launch and display controls",y,"section")-7
-y=example("main-actions-current",y,348,203,[(1,.89,.17),(2,.06,.63),(6,.89,.82)],main_actions)
+y=example("main-actions-current",y,348,203,[(1,.89,.17),(2,.06,.63),(7,.89,.63),(6,.89,.9)],main_actions)
 y=draw("Hardware and binding toolbar",y,"section")-7
 y=example("main-toolbar-current",y,516,32,[(3,.03,.37),(4,.28,.37),(5,.53,.37)],main_toolbar)
 y=numbered(y,[
@@ -422,6 +425,7 @@ y=numbered(y,[
     "<b>Add Custom Hardware</b> opens the setup for an unlisted controller.",
     "<b>Eye Tracker Setup</b> contains the tracking hardware, source, and feed test.",
     "<b>SE2 Native Bindings Reference</b> opens the in-game action lookup and assignment names.",
+    "<b>Control Panel</b> lists equipment and manages the grid’s names and groups.",
 ])
 finish(y)
 
@@ -471,15 +475,41 @@ finish(y)
 y=header(14,"Boost, Radio, and GPS","Use reserve thrust and follow contacts and waypoints.","mfd-navigation")
 y=block(y,"Boost",[
     "In SE2, group your reserve thrusters under the exact name <b>Boost Thrusters</b>. Open <b>Boost</b> on an MFD, check <b>Enable Boosting thrusters</b>, and bind <b>Boost</b> to a peripheral. The same binding controls the jetpack on foot.",
-    "While occupying a cockpit or control seat in a non-static grid, hold Boost while commanding translation. Compatible reserves apply full thrust even at partial stick deflection. Reserves stay idle if they cannot thrust in the commanded direction.",
-    "<b>Space Brake</b> defaults to off. When enabled, hold Boost with translation controls centered to brake using the thrust available on the ship.",
+    "While occupying a cockpit or control seat in a non-static grid, hold Boost while commanding translation. Reserve thrust follows throttle or stick position in each supported direction while Boost is held. Full reserve power requires full input.",
+    "While enabled, SE2OCS keeps the grouped reserves off between boosts. Clear the checkbox to return those reserves to normal game control.",
 ])
 y=block(y,"Radio and Radar",[
     "Turn on the ship antenna. Select multiple received frequencies individually or use <b>Select All Frequencies</b>. Checked broadcasts use bright-blue squares labeled with grid name and distance. <b>Add GPS Location</b> saves the broadcast's current position.",
     "Radar has independent Radio and GPS layer switches. Visible GPS waypoints use light-gray octagons. Frequency selections are saved by world in the active profile.",
 ])
 y=block(y,"GPS",[
-    "Use <b>GPS</b> to show, hide, rename, move, or delete personal waypoints in the loaded single-player save. Add a point at your current position or enter coordinates. Edits use the game's GPS records and appear in the native GPS list.",
+    "Use <b>GPS</b> to show, hide, rename, move, or delete personal waypoints in the loaded single-player save. Use <b>Show All in Game</b> or <b>Hide All in Game</b> for personal markers, or add a new point from your position or coordinates. Edits use the game's GPS records and appear in the native GPS list.",
+    "Search by waypoint name or sector. Select one or more sectors, or choose <b>All</b> to clear the filters. The active profile remembers sector filters for each world.",
+])
+y=block(y,"Control Panel",[
+    "Open <b>Control Panel</b> from the main window while occupying a grid seat. See the Grid Control Panel page for search, equipment settings, and group editing.",
+])
+finish(y)
+
+y=header(15,"Grid Control Panel","Manage equipment on the occupied grid in single-player.","grid-control")
+y=block(y,"Find and select equipment",[
+    "Search or combine filters. <b>All</b> clears other filters. Ctrl-click or Shift-click selects multiple rows. Click a selected group or Grid Equipment row again to deselect it. <b>Hide Components from Equip List</b> keeps members visible inside the group.",
+])
+y=block(y,"Change equipment settings",[
+    "Select multiple components and choose <b>Bulk rename</b> to give them the same name. The ship map highlights your selection. The inspector can edit live settings shared by selected blocks.",
+])
+y=block(y,"Edit LCDs and programmable blocks",[
+    "Select one LCD-equipped block and choose the edit button for the desired surface. Set <b>TextAndImage</b> as the content mode to display text. Each surface has its own controls.",
+    "Select one programmable block to edit its script. Choose <b>Check</b> to compile, or use <b>Run</b>, <b>Debug</b>, and <b>Stop</b>. Compilation messages appear in the inspector.",
+])
+y=block(y,"Configure a block toolbar",[
+    "Select one toolbar-equipped block and choose <b>Configure toolbar</b>. Choose the toolbar, page, and slot, then select a component or group and a supported action. Choose <b>Assign</b> to save it or <b>Clear slot</b> to remove it.",
+])
+y=block(y,"Eye tracker setup",[
+    "Use <b>Get or update Tobii Game Hub</b> if Direct Tobii cannot use the runtime. Select <b>TrackIR 5</b> for the official TrackIR software link. The eye tracker reset binding also recenters Alt-mouse freelook and keeps third-person zoom distance.",
+])
+y=block(y,"Saved profile warning",[
+    "If a profile cannot load, choose <b>Show compatibility details</b> to see the file path and the reason. SE2OCS preserves the affected file.",
 ])
 finish(y)
 page.save()

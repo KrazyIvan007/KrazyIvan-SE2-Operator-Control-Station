@@ -554,7 +554,7 @@ internal sealed partial class MfdDisplayWindow : Window
                     pageContent.Content=Combat(snapshot);
                 break;
             case "Mining":
-                if (IsNewDetail("Mining",snapshot,"Drills"))
+                if (IsNewMining(snapshot))
                     pageContent.Content=Mining(snapshot);
                 break;
             case "Connected Grids":

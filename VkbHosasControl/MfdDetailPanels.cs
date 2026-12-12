@@ -13,9 +13,12 @@ internal sealed partial class MfdDisplayWindow
     private static readonly string[] CargoKinds = ["Cargo", "Drills", "Connectors", "Ejectors", "Weapons", "Personal", "Other"];
     private static readonly string[] SystemGroups = ["Landing Gear", "Connectors", "Rotors", "Hinges", "Pistons"];
 
-    private bool IsNewDetail(string page, JsonElement data, string field)
+    private bool IsNewMining(JsonElement data)
     {
-        var key = page + "|" + Member(Member(data,"Details"),field)?.GetRawText();
+        var cargo = Member(data,"Cargo");
+        var key = $"Mining|{GridIdentity(data)}|{MfdUnits.For(data)}|{String(cargo,"Status")}|" +
+            $"{Number(cargo,"Used")}|{Number(cargo,"Capacity")}|{Member(cargo,"Ore")?.GetRawText()}|" +
+            Member(Member(data,"Details"),"Drills")?.GetRawText();
         if (lastPageKey == key) return false;
         lastPageKey = key;
         return true;
@@ -329,7 +332,31 @@ internal sealed partial class MfdDisplayWindow
 
     private UIElement Mining(JsonElement snapshot)
     {
+        var header = new StackPanel();
         var body = new StackPanel();
+        var cargo = Member(snapshot,"Cargo");
+        var ore = Member(cargo,"Ore");
+        var units = MfdUnits.For(snapshot);
+        var capacity = Number(cargo,"Capacity");
+        var used = Number(cargo,"Used");
+        var cargoStatus = String(cargo,"Status");
+        Add(header,"MINING / CARGO",Accent,14);
+        if (capacity > 0 && cargoStatus.Length == 0)
+        {
+            var fill = Percent(used,capacity);
+            AddBar(header,fill);
+            Add(header,$"{units.Mass(used)} / {units.Mass(capacity)} · {fill:N0}% full",Muted,12);
+        }
+        else Add(header,cargo == null ? "Cargo telemetry unavailable" :
+            cargoStatus.Length > 0 ? cargoStatus : "No bulk cargo capacity",Muted,12);
+
+        var totals = Items(ore).ToArray();
+        if (totals.Length == 0)
+            Add(body,ore?.ValueKind == JsonValueKind.Array ? "No ore on this grid" : "Ore totals unavailable",Muted,12);
+        foreach (var item in totals)
+            Add(body,$"{String(item,"Name")}  {units.Mass(Number(item,"Amount"))}",Ink,12);
+
+        Add(body,"DRILLS",Accent,14);
         var drillData = Member(Member(snapshot,"Details"),"Drills");
         var drills = Items(drillData).ToArray();
         if (drills.Length == 0)
@@ -348,7 +375,7 @@ internal sealed partial class MfdDisplayWindow
             };
             Add(body,$"{String(drill,"Name")}  ({status})",running == true ? Red : Brushes.White);
         }
-        return StatePanel("Mining","MINING / DRILLS",body);
+        return StatePanel("Mining",header,body);
     }
 
     private Expander SavedExpander(string key, UIElement label, StackPanel contents)
@@ -407,7 +434,7 @@ internal sealed partial class MfdDisplayWindow
         const string fixture = """
             {
               "GridId":"fixture-grid","Ship":"Fixture tug",
-              "Cargo":{"Used":20,"Capacity":80,"Containers":[
+              "Cargo":{"Used":20,"Capacity":80,"Ore":[{"Name":"Iron","Amount":4}],"Containers":[
                 {"Name":"Seat locker","Location":"2, 2, 3 / 1","Kind":"Personal","InTotals":false,"Used":1,"Capacity":2,"Items":[]},
                 {"Name":"Bulk cargo","Location":"1, 2, 3 / 1","Kind":"Cargo","InTotals":true,"Used":20,"Capacity":80,"Items":[{"Name":"Iron","Amount":4}]}
               ]},
@@ -470,8 +497,9 @@ internal sealed partial class MfdDisplayWindow
                 !((TextBlock)weaponDetails.Children[1]).Text.Contains("Connected Cargo Ammo  N/A",StringComparison.Ordinal))
                 throw new InvalidOperationException("Combat did not distinguish depletion from unavailable cargo data.");
             var mining = (StackPanel)((ScrollViewer)((DockPanel)window.Mining(snapshot)).Children[1]).Content;
-            if (((TextBlock)mining.Children[0]).Text != "Test drill  (Collecting)")
-                throw new InvalidOperationException("Mining did not display the supplied collection state.");
+            if (!((TextBlock)mining.Children[0]).Text.StartsWith("Iron", StringComparison.Ordinal) ||
+                ((TextBlock)mining.Children[2]).Text != "Test drill  (Collecting)")
+                throw new InvalidOperationException("Mining did not display ore totals above the supplied collection state.");
         }
         finally { window.Close(); }
 

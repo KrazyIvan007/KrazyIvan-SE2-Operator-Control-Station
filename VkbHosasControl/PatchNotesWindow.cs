@@ -29,7 +29,14 @@ internal sealed class PatchNotesWindow : Window
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 14, Margin = new Thickness(0, 3, 0, 3) };
-            if (line.StartsWith("## ", StringComparison.Ordinal))
+            if (line.StartsWith("### ", StringComparison.Ordinal))
+            {
+                text.Text = line[4..];
+                text.FontSize = 16;
+                text.FontWeight = FontWeights.SemiBold;
+                text.Margin = new Thickness(0, 12, 0, 4);
+            }
+            else if (line.StartsWith("## ", StringComparison.Ordinal))
             {
                 text.Text = line[3..];
                 text.FontSize = 19;

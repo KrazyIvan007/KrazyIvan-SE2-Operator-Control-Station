@@ -12,6 +12,22 @@ internal sealed class MfdNavigation
     private string? feedback;
 
     internal Dictionary<string, HashSet<string>> Frequencies { get; set; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, HashSet<string>> GpsSectors { get; set; } = new(StringComparer.Ordinal);
+
+    internal HashSet<string> SelectedGpsSectors(string world, IEnumerable<string> available)
+    {
+        var selection = new HashSet<string>(available, StringComparer.OrdinalIgnoreCase);
+        selection.IntersectWith(GpsSectors.GetValueOrDefault(world) ?? []);
+        return selection;
+    }
+
+    internal void SetGpsSectors(string world, IEnumerable<string> sectors)
+    {
+        if (world.Length == 0) return;
+        var selected = new HashSet<string>(sectors, StringComparer.OrdinalIgnoreCase);
+        if (selected.Count == 0) GpsSectors.Remove(world);
+        else GpsSectors[world] = selected;
+    }
 
     internal MfdNavigation(string telemetryPath) => commandPath = telemetryPath + ".gps-command.json";
 

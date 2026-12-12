@@ -15,6 +15,7 @@ internal sealed class ProfileManagerWindow : Window
     private readonly Button backup = new() { Content="Back up checked" };
     private readonly Button remove = new() { Content="Delete checked" };
     private readonly Button rename = new() { Content="Rename checked" };
+    private readonly Button match = new() { Content = "Load and match checked profile" };
     private readonly Func<IEnumerable<string>> paths;
     private readonly Func<string?> active;
     private readonly Func<string> editingName;
@@ -22,7 +23,8 @@ internal sealed class ProfileManagerWindow : Window
 
     public ProfileManagerWindow(Func<IEnumerable<string>> paths,Func<string?> active,Func<string> editingName,
         Func<Window,string[],int> delete, Action<Window,string> renameProfile,Action<Window> openApplied,
-        Action apply,Action<Window> setFolder,Func<string> backupFolder,Action<Window>? importBindings=null)
+        Action apply,Action<Window> setFolder,Func<string> backupFolder,Action<Window>? importBindings=null,
+        Action<Window,string>? matchControllers=null)
     {
         this.paths=paths;
         this.active=active;
@@ -47,6 +49,15 @@ internal sealed class ProfileManagerWindow : Window
         {
             button.Margin = new Thickness(0,0,8,5);
             actions.Children.Add(button);
+        }
+        if (matchControllers != null)
+        {
+            match.Margin = new Thickness(0, 0, 8, 5);
+            actions.Children.Add(match);
+            match.Click += (_, _) => Run(() =>
+            {
+                if (CheckedPaths() is [var file]) matchControllers(this, file);
+            });
         }
         if (importBindings != null) actions.Children.Add(ActionButton("Import Bindings from another game",() => importBindings(this)));
         body.Children.Add(actions);
@@ -120,7 +131,7 @@ internal sealed class ProfileManagerWindow : Window
     {
         var checkedPaths = CheckedPaths();
         backup.IsEnabled = checkedPaths.Length > 0;
-        rename.IsEnabled = checkedPaths.Length == 1;
+        rename.IsEnabled = match.IsEnabled = checkedPaths.Length == 1;
         remove.IsEnabled = checkedPaths.Any(path => !SamePath(path,Profile.Active));
     }
 

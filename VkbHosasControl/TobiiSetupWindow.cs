@@ -19,7 +19,13 @@ internal sealed class TobiiSetupWindow : Window
     private readonly Button listen;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(90) };
     private UdpClient? receiver;
+    private const string GameHubDownloads = "https://gaming.tobii.com/getstarted/";
     private readonly TobiiDirectSession direct=new();
+    private readonly Button gameHub = new()
+    {
+        Content = "Get or update Tobii Game Hub", Visibility = Visibility.Collapsed,
+        Margin = new Thickness(0, 0, 8, 6)
+    };
     private readonly ComboBox sourceBox;
     private readonly ComboBox trackerBox;
     private readonly DeadZoneEditor deadZone;
@@ -29,11 +35,11 @@ internal sealed class TobiiSetupWindow : Window
     private sealed record Hardware(string Id,string Label,string Image,string Help,string SupportUrl);
     private static readonly Hardware[] HardwareChoices =
     [
-        new("Tobii5","Tobii Eye Tracker 5","EyeTracker5","Calibrate in Tobii Experience. Direct mode uses the installed Tobii runtime.",
-            "https://gaming.tobii.com/getstarted/"),
+        new("Tobii5","Tobii Eye Tracker 5","EyeTracker5","Calibrate in Tobii Experience. Install Tobii Game Hub for Direct Tobii, then run Start feed test.",
+            "https://help.tobii.com/hc/en-us/articles/209525589-Getting-started-with-Tobii-Game-Hub"),
         new("Tobii6","Tobii Tracker 6","EyeTracker6","Install Tobii Game Hub 5.0 or later and calibrate there. Run Start feed test to check the direct connection.",
             "https://gaming.tobii.com/getstarted/"),
-        new("TrackIR5","TrackIR 5","TrackIR5","Install the official TrackIR software and launch it before the game. SE2OCS does not receive TrackIR data yet.",
+        new("TrackIR5","TrackIR 5","TrackIR5","Use the official TrackIR software to set up or test the tracker. Native TrackIR input in SE2OCS is pending.",
             "https://www.trackir.com/downloads/")
     ];
     private DateTime lastPose;
@@ -84,7 +90,13 @@ internal sealed class TobiiSetupWindow : Window
         };
         listen = new Button { Content="Start feed test",Margin=new Thickness(0,0,0,6) };
         listen.Click += (_, _) => { if (!timer.IsEnabled) StartListening(); else StopListening("Feed test stopped."); };
+        gameHub.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(GameHubDownloads) { UseShellExecute = true }); }
+            catch (Exception ex) { Report(ex.Message); }
+        };
         actions.Children.Add(guide);
+        actions.Children.Add(gameHub);
         actions.Children.Add(listen);
         body.Children.Add(actions);
         var sourceRow = new StackPanel { Orientation=Orientation.Horizontal,Margin=new Thickness(0,0,0,8) };
@@ -98,7 +110,11 @@ internal sealed class TobiiSetupWindow : Window
         row.Children.Add(portField);
         body.Children.Add(row);
         row.Visibility=sourceBox.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
-        sourceBox.SelectionChanged+=(_,_)=>row.Visibility=sourceBox.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
+        sourceBox.SelectionChanged += (_, _) =>
+        {
+            row.Visibility = sourceBox.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            RefreshGameHubButton();
+        };
         CheckBox Option(string label,bool value) => new()
         {
             Content=label, IsChecked=value, Foreground=Foreground, Margin=new Thickness(0,0,15,5),
@@ -173,12 +189,15 @@ internal sealed class TobiiSetupWindow : Window
             var hardware=(Hardware)trackerBox.SelectedItem;
             var available=hardware.Id!="TrackIR5";
             help.Text=hardware.Help;
-            guide.Content=available ? "Open manufacturer setup" : "Download TrackIR software";
+            guide.Content=available ? "Open manufacturer setup" : "Get or update TrackIR software";
             devicePhoto.Source=new BitmapImage(new Uri($"pack://application:,,,/Assets/{hardware.Image}.jpg"));
             sourceRow.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             row.Visibility=available && sourceBox.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
             master.IsEnabled=contexts.IsEnabled=deadZone.IsEnabled=listen.IsEnabled=live.IsEnabled=done.IsEnabled=available;
-            Report(available ? "Start the feed test to verify yaw and pitch." : "TrackIR feed and in-game controls will become available when native integration is added.");
+            RefreshGameHubButton();
+            Report(!available ? "Use the TrackIR application to test head tracking."
+                : gameHub.Visibility == Visibility.Visible ? "Direct Tobii requires the Game Hub integration runtime."
+                : "Start the feed test to verify yaw and pitch.");
         }
         trackerBox.SelectionChanged += (_,_) =>
         {
@@ -186,8 +205,16 @@ internal sealed class TobiiSetupWindow : Window
             UpdateHardware();
         };
         UpdateHardware();
+        Activated += (_, _) => RefreshGameHubButton();
         timer.Tick += (_, _) => Poll();
         Closed += (_, _) => StopListening("");
+    }
+
+    private void RefreshGameHubButton()
+    {
+        gameHub.Visibility = trackerBox.SelectedItem is Hardware { Id: not "TrackIR5" } &&
+            sourceBox.SelectedIndex == 0 && (direct.RuntimeNeedsAttention || !TobiiDirectSession.RuntimeFilesAvailable())
+                ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void Report(string text) => status.Text = text;
@@ -209,6 +236,7 @@ internal sealed class TobiiSetupWindow : Window
             listen.Content="Stop feed test";
             sourceBox.IsEnabled=false;
             trackerBox.IsEnabled=false;
+            RefreshGameHubButton();
             Report("Connecting to the locally installed Tobii runtime.");
             timer.Start();
             return;
@@ -251,10 +279,15 @@ internal sealed class TobiiSetupWindow : Window
             if (pose is { } sample)
             {
                 lastPose=DateTime.UtcNow;
+                gameHub.Visibility = Visibility.Collapsed;
                 deadZone.ShowPose(sample.Yaw,sample.Pitch);
                 Report($"Direct Tobii  ·  Yaw {sample.Yaw:F1}°   Pitch {sample.Pitch:F1}°   Roll {sample.Roll:F1}°");
             }
-            else if (DateTime.UtcNow-lastPose > TimeSpan.FromSeconds(1)) Report(direct.Status);
+            else if (DateTime.UtcNow-lastPose > TimeSpan.FromSeconds(1))
+            {
+                if (direct.RuntimeNeedsAttention) RefreshGameHubButton();
+                Report(direct.Status);
+            }
             if (DateTime.UtcNow-listeningSince>TimeSpan.FromMinutes(3)) StopListening("Feed test timed out. Start it again if needed.");
             return;
         }

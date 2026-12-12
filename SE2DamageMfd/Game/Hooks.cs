@@ -72,7 +72,8 @@ internal static class Hooks
     private static void Update()
     {
         var pilot = Volatile.Read(ref _pilot);
-        var cockpit = ReadOccupiedSeat() ?? (pilot == null ? null : _observedBlock.GetValue(pilot) as CubeBlockComponent);
+        var occupiedSeat = ReadOccupiedSeat();
+        var cockpit = occupiedSeat ?? (pilot == null ? null : _observedBlock.GetValue(pilot) as CubeBlockComponent);
         var grid = cockpit?.Grid;
         if (!ReferenceEquals(grid, _grid) && grid != null)
         {
@@ -89,7 +90,7 @@ internal static class Hooks
         var save = Sessions.Client?.SessionComponents.TryGet<GameSaveInfoSessionComponent>() ??
             Sessions.Server?.SessionComponents.TryGet<GameSaveInfoSessionComponent>();
         var worldId = save?.PersistentID ?? Guid.Empty;
-        Frame frame = (grid == null ? Tracker.Empty("Enter a cockpit") : ReadGrid(grid, cockpit!, worldId)) with
+        Frame frame = (grid == null ? Tracker.Empty("Enter a cockpit") : ReadGrid(grid, cockpit!, worldId, ReferenceEquals(cockpit, occupiedSeat))) with
         {
             WorldId = worldId == Guid.Empty ? null : worldId.ToString("N"),
             Gps = GpsTelemetry.Capture(worldId, Telemetry, cockpit?.Entity.Data.GetWorldTransform())
@@ -125,7 +126,7 @@ internal static class Hooks
         return null;
     }
 
-    private static Frame ReadGrid(CubeGridComponent grid, CubeBlockComponent cockpit, Guid worldId)
+    private static Frame ReadGrid(CubeGridComponent grid, CubeBlockComponent cockpit, Guid worldId, bool seatOccupied)
     {
         var blocks = grid.Entity.TryGet<BlockOctreeComponent>();
         if (blocks == null)
@@ -168,6 +169,7 @@ internal static class Hooks
         {
             Details = details, GridId = gridId, SeatId = seatId, Target = target, TargetTelemetryAvailable = ContactTelemetry.TargetAvailable(grid),
             Connected = ConnectedTelemetry.Capture(serverBlocks?.Entity.TryGet<CubeGridComponent>()),
+            ControlPanel = ControlPanelTelemetry.Capture(seatOccupied ? serverBlocks?.Entity.TryGet<CubeGridComponent>() : null, gridId, seatId, Telemetry),
             Radio = RadioTelemetry.Capture(serverBlocks?.Entity.TryGet<CubeGridComponent>(), cockpit),
             Boost = Tracker.WithBoostSilhouette(samples, BoostDisplayTelemetry.Read(Telemetry, id)),
             Seat = cockpit.Definition.LocalizableBlockTypeDisplayName.EvaluateText()
@@ -217,6 +219,7 @@ internal static class Hooks
         serverBlocks = storage;
         started = Stopwatch.GetTimestamp();
         var containers = new List<ContainerReport>();
+        var ore = new Dictionary<ItemDefinition, double>();
         double used = 0, capacity = 0;
         double battery = 0, batteryMax = 0, fuel = 0, fuelMax = 0;
         int thrusters = 0, workingThrusters = 0, lights = 0, workingLights = 0;
@@ -291,7 +294,11 @@ internal static class Hooks
                 {
                     if ((items.Count & 31) == 0 && Stopwatch.GetElapsedTime(started).TotalMilliseconds > 7)
                         return new("Cargo scan exceeds time budget", 0, 0, []);
-                    items.Add(new(item.Definition.DisplayName.EvaluateText(), (double)item.Amount));
+                    var definition = item.Definition;
+                    var amount = (double)item.Amount;
+                    items.Add(new(definition.DisplayName.EvaluateText(), amount));
+                    if (definition.Type == ItemTypes.Ore)
+                        ore[definition] = ore.GetValueOrDefault(definition) + amount * (double)definition.MassPerUnit;
                 }
                 var cell = block.AABB.Min;
                 containers.Add(new(block.Definition.LocalizableBlockTypeDisplayName.EvaluateText(),
@@ -318,7 +325,10 @@ internal static class Hooks
             Working("Lights", workingLights, lights),
             new("Doors", doors == 0 ? "None fitted" : $"{openDoors} open / {doors - openDoors - movingDoors} closed / {movingDoors} moving", null)
         ];
-        return new(containers.Count == 0 ? "No item inventories on this grid" : "", used, capacity, containers.ToArray());
+        var oreTotals = ore.Select(pair => new CargoItem(pair.Key.DisplayName.EvaluateText(), pair.Value))
+            .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        return new(containers.Count == 0 ? "No item inventories on this grid" : "", used, capacity,
+            containers.ToArray(), Ore: oreTotals);
     }
 
     private static string DefinitionKey(CubeBlockComponent block) => string.Concat(

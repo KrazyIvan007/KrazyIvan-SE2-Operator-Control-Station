@@ -9,7 +9,6 @@ namespace VkbHosasControl;
 internal sealed class MfdBoostPreferences
 {
     internal bool Enabled { get; set; }
-    internal bool SpaceBrake { get; set; }
 }
 
 internal sealed partial class MfdDisplayWindow
@@ -23,7 +22,6 @@ internal sealed partial class MfdDisplayWindow
     private UIElement? boostPage;
     private StackPanel? boostBody;
     private CheckBox? boostEnabled;
-    private CheckBox? boostBrake;
 
     private void DrawBoost(JsonElement? snapshot)
     {
@@ -35,8 +33,6 @@ internal sealed partial class MfdDisplayWindow
         }
 
         boostEnabled!.IsChecked = boostPreferences?.Enabled == true;
-        boostBrake!.IsChecked = boostPreferences?.SpaceBrake == true;
-        boostBrake.IsEnabled = boostPreferences?.Enabled == true;
 
         var boost = Member(snapshot, "Boost");
         string key = "Boost|" + (boost?.GetRawText() ?? "") + "|" + (boostPreferences?.Enabled == true);
@@ -56,11 +52,10 @@ internal sealed partial class MfdDisplayWindow
             return;
         }
 
-        var braking = Bool(boost, "Braking") == true;
         var active = Bool(boost, "Active") == true;
-        var status = braking ? "Space brake active" : active ? "Boost active" :
+        var status = active ? "Boost active" :
             boostPreferences?.Enabled == true ? "Reserve thrusters standing by" : "Reserve boost disabled";
-        Add(body, status, active || braking ? BoostOrange : Muted, 12);
+        Add(body, status, active ? BoostOrange : Muted, 12);
 
         var top = Member(boost, "Top");
         var side = Member(boost, "Side");
@@ -110,7 +105,7 @@ internal sealed partial class MfdDisplayWindow
         var switches = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
         boostEnabled = new CheckBox
         {
-            Content = "Enable Boosting Thrusters", Foreground = Ink, IsEnabled = boostPreferences != null,
+            Content = "Enable Boost Thrusters", Foreground = Ink, IsEnabled = boostPreferences != null,
             Margin = new Thickness(0, 0, 12, 3)
         };
         boostEnabled.Click += (_, _) =>
@@ -120,34 +115,21 @@ internal sealed partial class MfdDisplayWindow
             saveBoostPreferences?.Invoke();
             DrawBoost(frame);
         };
-        boostBrake = new CheckBox
-        {
-            Content = "Space Brake", Foreground = Ink, Margin = new Thickness(0, 0, 12, 3),
-            ToolTip = "Hold Boost with translation controls centered to brake."
-        };
-        boostBrake.Click += (_, _) =>
-        {
-            if (boostPreferences == null) return;
-            boostPreferences.SpaceBrake = boostBrake.IsChecked == true;
-            saveBoostPreferences?.Invoke();
-            DrawBoost(frame);
-        };
         switches.Children.Add(boostEnabled);
-        switches.Children.Add(boostBrake);
         header.Children.Add(switches);
 
         var content = new StackPanel();
         boostBody = new StackPanel();
         content.Children.Add(boostBody);
         Add(content, "In the SE2 terminal, group the reserve thrusters as Boost Thrusters. Assign Boost to a peripheral button in the Control Station.", Ink, 12);
-        Add(content, "Hold Boost and move a translation control to apply full reserve thrust in that direction at any deflection that clears the dead zone. With Space Brake on, hold Boost with translation controls centered to slow the ship.", Muted, 12);
+        Add(content, "While Boost is enabled, the grouped thrusters stay off until you hold Boost and command movement they can assist. Boost thrust follows the throttle or stick position for each direction.", Muted, 12);
         boostPage = StatePanel("Boost", header, content);
     }
 
     internal void CheckBoostPreview(string path)
     {
         using var document = JsonDocument.Parse("""
-            {"Boost":{"GroupFound":true,"Active":true,"Braking":false,
+            {"Boost":{"GroupFound":true,"Active":true,
               "Top":["    11    ","   1111   ","go111111rg","1111111111"," r111111y ","   1111   ","    gg    "],
               "Side":["   111    "," 11111111 ","gg111111or","  y11111  "],
               "Thrusters":[{"Direction":"Forward","Engaged":1},{"Direction":"Forward","Engaged":0},
@@ -162,8 +144,8 @@ internal sealed partial class MfdDisplayWindow
             Refresh(document.RootElement, "Connected");
             var output = boostBody!.Children.OfType<TextBlock>().FirstOrDefault(text =>
                 text.Text.StartsWith("Forward  ·  1/2 engaged", StringComparison.Ordinal));
-            if (output?.Foreground != Red || boostBrake?.IsChecked == true)
-                throw new InvalidOperationException("Boost direction readout or default space brake state is incorrect.");
+            if (output?.Foreground != Red)
+                throw new InvalidOperationException("Boost direction readout is incorrect.");
             CapturePreview(path);
         }
         finally

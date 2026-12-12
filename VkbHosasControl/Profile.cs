@@ -106,6 +106,12 @@ internal static class Views
     ];
 }
 
+internal sealed class ProfileLoadException(string path, Exception cause)
+    : IOException(cause.Message, cause)
+{
+    internal string ProfilePath { get; } = path;
+}
+
 internal sealed class Profile
 {
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "VkbHosas");
@@ -151,19 +157,43 @@ internal sealed class Profile
         return new Profile(root);
     }
 
+    internal string? CompatibilityNote =>
+        Data["BoostSpaceBrake"] is JsonValue brake && brake.TryGetValue<bool>(out bool enabled) && enabled
+            ? "This profile enables Space Brake (BoostSpaceBrake). SE2OCS removed Space Brake in v1.3.0, so it will not engage. Your Boost binding and other saved settings are still available."
+            : null;
+
+    internal static Profile OpenCompatible(string path, JsonObject? legacyHardware)
+    {
+        try
+        {
+            var profile = Open(path);
+            profile.EnsureHardware(legacyHardware);
+            _ = profile.VehicleMode;
+            _ = profile.ReadMfdBindings();
+            _ = profile.Tracking;
+            _ = profile.TobiiDeadZone;
+            foreach (var slot in Catalog.Slots)
+                _ = profile.HardwareFor(slot);
+            return profile;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidDataException or InvalidOperationException or FormatException)
+        {
+            throw new ProfileLoadException(path, ex);
+        }
+    }
+
     public static Profile OpenAtStartup(string activePath,string? lastBackup,JsonObject? legacyHardware)
     {
-        if (File.Exists(activePath))
+        if (File.Exists(activePath)) return OpenCompatible(activePath, legacyHardware);
+        if (lastBackup != null && File.Exists(lastBackup))
         {
-            var active=Open(activePath);
-            active.EnsureHardware(legacyHardware);
-            return active;
+            var backup = OpenCompatible(lastBackup, legacyHardware);
+            backup.Save(activePath);
+            return backup;
         }
-
-        var backupAvailable=lastBackup!=null && File.Exists(lastBackup);
-        var profile=backupAvailable?Open(lastBackup!):Empty();
+        var profile = Empty();
         profile.EnsureHardware(legacyHardware);
-        if(backupAvailable) profile.Save(activePath);
         return profile;
     }
 
@@ -315,6 +345,41 @@ internal sealed class Profile
             Devices.Remove(slot.Id);
         else if (!string.IsNullOrWhiteSpace(selector))
             SetDevice(slot.Id,selector);
+    }
+
+    internal string? MatchControllers(IReadOnlyDictionary<string, Guid> identified)
+    {
+        var slots = Catalog.Slots.ToDictionary(slot => slot.Id, slot => slot.Label, StringComparer.Ordinal);
+        if (identified.Any(pair => !slots.ContainsKey(pair.Key) || pair.Value == Guid.Empty))
+            return "A matched controller or hardware slot is unavailable.";
+
+        var proposed = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (string slot in slots.Keys)
+        {
+            if (identified.TryGetValue(slot, out var current) || Guid.TryParse(DeviceSelector(slot), out current))
+                proposed[slot] = current;
+        }
+        foreach (var shared in proposed.GroupBy(pair => pair.Value))
+        {
+            var aliases = shared.Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+            if (aliases.Count <= 1 || !aliases.Any(identified.ContainsKey) || aliases.SetEquals(["left", "sem"]))
+                continue;
+            return "Identify separate devices for " + string.Join(", ", aliases.Select(slot => slots[slot])) + ".";
+        }
+
+        foreach (var (slot, id) in identified)
+        {
+            if (slot == "sem" && DeviceSelector("sem") == null && proposed.GetValueOrDefault("left") == id)
+                continue;
+            SetDevice(slot, id.ToString("D"));
+        }
+        return null;
+    }
+
+    internal void CopyHardwareFrom(Profile source)
+    {
+        Data["Hardware"] = source.Data["Hardware"]?.DeepClone();
+        Data["Devices"] = source.Devices.DeepClone();
     }
 
     public string? DeviceSelector(string alias) => (string?)Devices[alias];

@@ -90,7 +90,7 @@ internal static class Hooks
             boostReady = false;
             current = default;
             held.Clear();
-            BoostThrusters.Queue(null, settings?.EnableBoostThrusters == true, false, false, false, default);
+            BoostThrusters.Queue(null, settings?.EnableBoostThrusters == true, false, false, default);
         }
     }
 
@@ -99,7 +99,7 @@ internal static class Hooks
         var windows = Singleton<VRageCore>.Instance.Engine.FirstOrDefault<IPlatformWindows>();
         if (windows == null || windows.WindowHandle == 0)
         {
-            BoostThrusters.Queue(null, false, false, false, false, default);
+            BoostThrusters.Queue(null, false, false, false, default);
             return;
         }
         RefreshSettings();
@@ -137,7 +137,7 @@ internal static class Hooks
         var seat = cockpit;
         if (seat == null)
         {
-            BoostThrusters.Queue(null, settings.EnableBoostThrusters, false, false, false, default);
+            BoostThrusters.Queue(null, settings.EnableBoostThrusters, false, false, default);
             return;
         }
         var enabled = focused
@@ -191,7 +191,7 @@ internal static class Hooks
         else if (!triggered.Contains("Boost")) boostReady = true;
         BoostThrusters.Queue(observedBlock.GetValue(seat) as CubeBlockComponent,
             settings.EnableBoostThrusters, flightSeat && boostInputAvailable,
-            armed && boostReady && pressed.Contains("Boost"), settings.BoostSpaceBrake, native);
+            armed && boostReady && pressed.Contains("Boost"), native);
 
         foreach (var action in pressed.Except(held, StringComparer.OrdinalIgnoreCase).ToArray())
         {
@@ -321,7 +321,7 @@ internal static class Hooks
 
     public static void Close()
     {
-        if (VRageCore.HasValue) BoostThrusters.Queue(null, false, false, false, false, default);
+        if (VRageCore.HasValue) BoostThrusters.Queue(null, false, false, false, default);
         TrackerCamera.Close();
         hardware?.Dispose();
         hardware = null;

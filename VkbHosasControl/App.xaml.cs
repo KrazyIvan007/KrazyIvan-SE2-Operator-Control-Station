@@ -249,6 +249,12 @@ public partial class App : Application
             }
             MainWindow = window;
             window.Show();
+            window.ShowProfileCompatibilityNote();
+        }
+        catch (ProfileLoadException incompatible) when (e.Args.FirstOrDefault() != "--check")
+        {
+            ProfileWarningWindow.Show(incompatible, owner: null);
+            Shutdown(1);
         }
         catch (Exception ex)
         {

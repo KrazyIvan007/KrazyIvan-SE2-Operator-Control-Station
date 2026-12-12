@@ -21,7 +21,7 @@
   <DockPanel Margin="0,0,0,16">
    <StackPanel x:Name="LaunchActions" DockPanel.Dock="Right" Width="344">
    <Button x:Name="LaunchButton" Click="LaunchClick" MinHeight="92"
-     BorderBrush="#A8EEFF" BorderThickness="1" Padding="13,9" ToolTip="Save the active profile and launch Steam Space Engineers 2">
+     BorderBrush="#A8EEFF" BorderThickness="1" Padding="13,9" ToolTip="Save the active profile and launch Space Engineers 2 with the bundled plugins">
     <Button.Background>
      <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
       <GradientStop Color="#BAF3FF" Offset="0"/><GradientStop Color="#6FD6EF" Offset=".48"/><GradientStop Color="#3C8BC9" Offset="1"/>
@@ -50,6 +50,11 @@
      </StackPanel>
     </Grid>
    </Button>
+    <Button x:Name="Se2PlLaunchButton" Click="LaunchThroughSe2PlClick" Margin="0,8,0,0" MinHeight="36"
+        Background="#213347" BorderBrush="#527591" Foreground="{DynamicResource Text}"
+        ToolTip="Use Steam's SE2PL launch option and the plugins selected in SE2PL.">
+     <TextBlock Text="Launch through SE2PL" TextWrapping="Wrap" TextAlignment="Center"/>
+    </Button>
     <UniformGrid Columns="3" Rows="1" Margin="0,8,0,0">
      <Button Click="PatchNotesClick" Padding="4,5" Margin="0,0,4,0">
       <TextBlock x:Name="PatchLabel" Text="Patch Notes" TextWrapping="Wrap" TextAlignment="Center"/>
@@ -66,8 +71,13 @@
       Padding="9,5" Background="#205C54" BorderBrush="#63D3AA" Foreground="#FFFFFF" FontWeight="SemiBold">
      <TextBlock x:Name="MfdLabel" Text="Flight MFDs"/>
     </Button>
+    <Button x:Name="ControlPanelButton" Click="ControlPanelClick" MinHeight="46" Margin="3,0,0,0"
+      Padding="9,5" Background="#213347" BorderBrush="#527591" Foreground="#FFFFFF" FontWeight="SemiBold">
+     <TextBlock x:Name="ControlPanelLabel" Text="Control Panel"/>
+    </Button>
+    </UniformGrid>
     <ToggleButton x:Name="InputTestToggle" MinHeight="46"
-        Margin="3,0,0,0" Click="InputTestClick" Foreground="White"
+        Margin="0,7,0,0" Click="InputTestClick" Foreground="White"
         ToolTip="Highlight detected inputs on the current diagram as you use them.">
      <ToggleButton.Style>
       <Style TargetType="ToggleButton">
@@ -99,7 +109,6 @@
       <TextBlock x:Name="InputTestSubtitle" Text="Toggle to test" TextAlignment="Center" TextWrapping="Wrap"/>
      </StackPanel>
     </ToggleButton>
-    </UniformGrid>
     <Button x:Name="NativeBindingsButton" Click="Se2BindingsClick" Margin="0,7,0,0" MinHeight="36" Padding="8,5"
         Background="#343A43" BorderBrush="#58616D" Foreground="#FFFFFF">
      <TextBlock x:Name="NativeBindingsLabel" Text="SE2 Native Bindings Reference" TextWrapping="Wrap" TextAlignment="Center"/>
@@ -134,6 +143,7 @@
    <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,0"/>
    <Button Click="HardwareClick" Margin="0,0,8,0">Hardware setup</Button>
    <Button Click="CustomHardwareClick" Margin="0,0,8,0">Add Custom Hardware…</Button>
+   <Button Click="ImportBindingsClick" Margin="0,0,8,0">Import Star Citizen / Elite Dangerous Bindings…</Button>
    <Button Click="TobiiClick" Margin="0,0,8,0">Eye Tracker Setup</Button>
    <TextBlock Text="Cockpit mode" VerticalAlignment="Center" Margin="12,0,8,0"/>
    <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
@@ -189,6 +199,8 @@
    <TextBlock x:Name="VersionLabel" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}"
     FontFamily="Bahnschrift SemiCondensed, Segoe UI" Margin="16,0,0,0" AutomationProperties.Name="App version"/>
    <Button DockPanel.Dock="Right" Click="AboutClick" Padding="8,3" Margin="12,0,0,0">About</Button>
+   <Button DockPanel.Dock="Right" Click="CheckUpdatesClick" Padding="8,3" Margin="12,0,0,0"
+    ToolTip="Open the SE2 Controls releases page in your web browser">Check GitHub for updates</Button>
    <Button DockPanel.Dock="Right" IsEnabled="False" Padding="8,3" Margin="12,0,0,0"
     Background="#26313C" Foreground="#A0AAB4"
     ToolTip="Coming Soon" ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="Coming Soon"

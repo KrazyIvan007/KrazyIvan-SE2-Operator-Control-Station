@@ -2,8 +2,6 @@
 
 A Windows control station for **Space Engineers 2**. Configure dual sticks, HOTAS, pedals, wheels, panels, and gamepads for piloting ships and driving vehicles. Save your setup as a profile and launch SE2 with the included input and flight telemetry plugins.
 
-The source on this branch is **1.2.0**. GitHub Releases lists the separately published Windows installers.
-
 ## Download and install
 
 **Requirements:** 64-bit Windows and the Steam edition of Space Engineers 2. The installer includes the .NET desktop runtime, the SE2 input and flight telemetry plugins, and the Operator's Manual.
@@ -11,7 +9,7 @@ The source on this branch is **1.2.0**. GitHub Releases lists the separately pub
 1. Open the **Releases** tab and download the latest **Windows x64 Setup EXE** or **Windows x64 Release ZIP**. If you choose the ZIP, extract it and run the included Setup EXE. The ZIP also contains the Operator's Manual.
 2. Open **KrazyIvan's SE2 Controls** from Start. Setup also offers a desktop shortcut.
 3. Open **Hardware setup**, choose the model for each slot, and click **Identify** while moving a control on that device.
-4. Assign your axes, buttons, and hats. Click **Save Changes**, then **Launch Space Engineers 2**.
+4. Assign your axes, buttons, and hats. Click **Save Changes**, then **Launch Space Engineers 2**. If Steam is configured to launch SE2 through SE2PL, choose **Launch through SE2PL** in OCS. For the combined SE2PL test build, enable `SE2OCS.dll` in the loader. For the standalone build, enable the separate input and telemetry plugins.
 
 For an update, close the app and game, then run the newer installer over the existing installation. Setup can back up existing profiles to a folder you choose. To uninstall, use **Windows Settings → Apps → Installed apps**. Profiles and backups stay in place.
 
@@ -20,11 +18,21 @@ For an update, close the app and game, then run the newer installer over the exi
 - Visual binding layouts and a Windows input detector for hardware and firmware variants.
 - Axis reversal, dead zones, response curves, separate hat directions and center presses, and single- and double-press actions.
 - Whole-hat third-person camera orbit, zoom bindings, searchable SE2 actions, and a viewer for the game's keyboard and mouse bindings.
-- Profile Manager for creating, renaming, backing up, and switching hardware and binding profiles.
+- Profile Manager for creating, renaming, backing up, and switching profiles. Use **Import Star Citizen / Elite Dangerous Bindings** beside **Add Custom Hardware** to start an import.
 - Direct Tobii tracking where supported, with OpenTrack UDP as a fallback. Tracking includes recenter and toggle bindings and separate options for ships, vehicles, and on foot.
 
 - Hardware buttons and POV directions can send Ctrl, Shift, and Alt combinations in SE2. Select a detected input, then open **Send keyboard shortcut** to assign single or double press.
 - VIRPIL throttle layouts include the MT-50CM2, MT-50CM3, MT-50CM4, CDT-VMAX, and VMAX Prime.
+
+## Control Panel
+
+Open **Control Panel** beside **Flight MFDs** while occupying a seat in a single-player save. Search by group, component, or type and combine category filters. Select multiple items with Ctrl-click or Shift-click. The ship map highlights the selected equipment. Rename equipment and groups, use **Bulk rename** for multiple components, and edit group membership. Click a selected group to deselect it. **Hide Components from Equip List** keeps a group's members in the group view and hides them from the main equipment list. Group expansion and visibility are remembered per seat for the app session.
+
+The inspector exposes live settings for supported equipment, including power, battery mode, doors, lights, and wheels. Select one block to edit an LCD surface or a programmable block script. **Configure toolbar** assigns or clears supported actions on block toolbar slots.
+
+SE2OCS v1.4.6 was built against SE2 4.1.1.97. Existing profiles remain compatible. If a profile cannot be loaded, select **Show compatibility details** for the file path and the reason.
+
+The Mining MFD shows ore mass by type and bulk cargo fill above the drills. A plain click on a selected Grid Equipment row deselects it. The combined SE2PL test plugin opens the installed desktop app when the game starts.
 
 ## Flight MFDs
 
@@ -38,8 +46,8 @@ Choose **Flight MFDs** below the Operator's Manual to open up to four floating d
 
 - **Combat** adds Crosshair, Ship Forward, and Off readout modes, with a bindable 5°–45° scan.
 - **Radio** lists broadcasts the ship antenna can receive. Select which frequencies to follow on Radar or save a broadcaster's current position as a native GPS point.
-- **GPS** edits the active single-player save's waypoints. Active waypoints appear as light-gray octagons on Radar. Switch the blue Radio and gray GPS layers independently.
-- **Boost** uses the exact ship group **Boost Thrusters**. Enable the panel's reserve control, then hold the **Boost** binding while commanding translation. The optional **Space Brake** starts off and applies when translation controls are centered.
+- **GPS** edits the active single-player save's waypoints. Search by name or sector, and use the sector checkboxes to narrow the list. The active profile remembers your selections per world. Use **Show All in Game** and **Hide All in Game** to change personal waypoint visibility in the current save. Active waypoints appear as light-gray octagons on Radar.
+- **Boost** uses the exact ship group **Boost Thrusters**. Enable the panel's reserve control, then hold the **Boost** binding while commanding translation. Reserve thrust follows throttle or stick position in the commanded direction. The grouped reserves stay off until used while Boost is enabled.
 
 Use **MFD bindings** to assign shortcuts for each display using the keyboard, a controller button, or a combination of controller buttons. Review any conflicts, then select **Save Changes**. Start SE2 using **Launch Space Engineers 2** to load both plugins, and enter a cockpit to see the live feed.
 

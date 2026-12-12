@@ -6,7 +6,7 @@ using System.Windows.Threading;
 
 namespace VkbHosasControl;
 
-internal sealed class MfdCoordinator : IDisposable
+internal sealed partial class MfdCoordinator : IDisposable
 {
     private readonly MfdDisplayWindow?[] windows = new MfdDisplayWindow?[4];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -161,6 +161,7 @@ internal sealed class MfdCoordinator : IDisposable
         }
         foreach (var window in windows)
             window?.Refresh(frame, status);
+        controlPanel?.Refresh(frame, status);
     }
 
     private (int ProcessId, DateTimeOffset Captured, JsonElement Frame, string Status)? lastLive;

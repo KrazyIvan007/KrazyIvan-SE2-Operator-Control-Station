@@ -3,6 +3,7 @@ using System.Text.Json;
 using Keen.Game2.Client.GameSystems.GPS;
 using Keen.Game2.Client.GameSystems.PlayerControl;
 using Keen.Game2.Simulation.GameSystems.GPS;
+using Keen.Game2.Simulation.GameSystems.Colonization;
 using Keen.Game2.Simulation.GameSystems.Player;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
@@ -16,10 +17,10 @@ using SE2Core;
 namespace SE2DamageMfd.Game;
 
 internal sealed record GpsPoint(string Id, string Name, double X, double Y, double Z, bool Visible,
-    bool Editable, double? RadarX, double? RadarY, double? RadarZ);
+    bool Editable, double? RadarX, double? RadarY, double? RadarZ, string? Sector);
 
 internal sealed record GpsReport(string WorldId, WorldPosition? CurrentPosition, GpsPoint[] Points,
-    string? LastCommandId, string? LastCommandError);
+    string? LastCommandId, string? LastCommandError, string[] Sectors);
 
 internal static class GpsTelemetry
 {
@@ -63,6 +64,9 @@ internal static class GpsTelemetry
 
             ProcessCommand(client, markers, config, world, position, telemetryPath + ".gps-command.json");
             var points = new List<GpsPoint>();
+            var sectors = client.SessionComponents.TryGet<SectorsSessionComponent>();
+            var sectorNames = sectors?.Sectors.Select(sector => sector.Name).Where(name => !string.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).ToArray() ?? [];
             var inverse = radarOrigin is { } origin ? Quaternion.Inverse(origin.Orientation) : (Quaternion?)null;
             foreach (var marker in markers.GPSMarkers)
             {
@@ -73,11 +77,11 @@ internal static class GpsTelemetry
                     : null;
                 if (local is { } offset && !Finite(offset)) local = null;
                 points.Add(new(GetId(marker), marker.Name, coordinates.X, coordinates.Y, coordinates.Z, !marker.Hidden,
-                    CanEdit(marker, config), local?.X, local?.Z, local?.Y));
+                    CanEdit(marker, config), local?.X, local?.Z, local?.Y, sectors?.TryGetSectorAt(coordinates)?.Name));
             }
             WorldPosition? reportedPosition = position is { } here ? new(here.X, here.Y, here.Z) : null;
             captureError = null;
-            return new(world, reportedPosition, points.ToArray(), lastCommandId, lastCommandError);
+            return new(world, reportedPosition, points.ToArray(), lastCommandId, lastCommandError, sectorNames);
         }
         catch (Exception ex)
         {
@@ -177,6 +181,18 @@ internal static class GpsTelemetry
         {
             var created = await GPSMarkersData.AddMarker(client, GPSMarkerParams.PlayerPlaced(name!, coordinates!.Value, config));
             return created == null ? "Space Engineers 2 did not create the GPS point." : null;
+        }
+
+        if (command.Action == "SetAllVisible" && command.Visible is { } showAll)
+        {
+            var personal = markers.GPSMarkers.Where(item => CanEdit(item, config)).ToArray();
+            foreach (var point in personal)
+            {
+                point.Hidden = !showAll;
+                point.ShowOnMap = showAll;
+            }
+            return personal.All(point => point.Hidden == !showAll && point.ShowOnMap == showAll)
+                ? null : "Space Engineers 2 rejected one or more visibility changes.";
         }
 
         var marker = markers.GPSMarkers.FirstOrDefault(item => GetId(item) == command.Id);

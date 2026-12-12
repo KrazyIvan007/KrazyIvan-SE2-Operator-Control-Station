@@ -15,7 +15,14 @@ internal sealed class TobiiDirectSession : IDisposable
         }
     }
 
-    private static readonly Lazy<Type> api = new(FindApi);
+    private static readonly object ApiLock = new();
+    private static Type? installedApi;
+
+    private static Type GetApi()
+    {
+        lock (ApiLock)
+            return installedApi ??= FindApi();
+    }
     private MethodInfo? update,track,stop,shutdown,latest;
     private FieldInfo? rotation,yaw,pitch,roll,timestamp;
     private object?[]? poseArgs;
@@ -23,15 +30,25 @@ internal sealed class TobiiDirectSession : IDisposable
     private long attempted;
     private long lastTimestamp;
     public string Status { get; private set; } = "Direct Tobii idle.";
+    public bool RuntimeNeedsAttention { get; private set; }
     public readonly record struct Pose(double Yaw,double Pitch,double Roll,long Timestamp);
+
+    private static string RuntimeDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TobiiGameHub", "current");
+
+    internal static bool RuntimeFilesAvailable()
+    {
+        string root = RuntimeDirectory;
+        return File.Exists(Path.Combine(root, "Tobii.GameIntegration.Net.dll")) &&
+               File.Exists(Path.Combine(root, "tobii_gameintegration_x64.dll"));
+    }
 
     private static Type FindApi()
     {
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "TobiiGameHub","current");
-        var wrapper = Path.Combine(root,"Tobii.GameIntegration.Net.dll");
-        if (!File.Exists(wrapper) || !File.Exists(Path.Combine(root,"tobii_gameintegration_x64.dll")))
-            throw new FileNotFoundException("Install or update Tobii Game Hub to supply its local Game Integration runtime.");
+        var root = RuntimeDirectory;
+        var wrapper = Path.Combine(root, "Tobii.GameIntegration.Net.dll");
+        if (!RuntimeFilesAvailable())
+            throw new FileNotFoundException("Direct Tobii needs the Game Integration runtime from Tobii Game Hub. Install or update Game Hub, then retry the feed test.");
         return new InstalledRuntime(root).LoadFromAssemblyPath(wrapper)
             .GetType("Tobii.GameIntegration.Net.TobiiGameIntegrationApi",true)!;
     }
@@ -42,7 +59,8 @@ internal sealed class TobiiDirectSession : IDisposable
         if (!started && attempted!=0 && now-attempted<2500) return null;
         try
         {
-            var type=api.Value;
+            var type = GetApi();
+            RuntimeNeedsAttention = false;
             if (poseArgs==null)
             {
                 update=type.GetMethod("Update")!;
@@ -95,6 +113,7 @@ internal sealed class TobiiDirectSession : IDisposable
         {
             attempted=now;
             started=false;
+            RuntimeNeedsAttention = true;
             Status=ex.GetBaseException().Message;
             return null;
         }

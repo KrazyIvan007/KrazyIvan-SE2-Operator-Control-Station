@@ -6,7 +6,8 @@ internal readonly record struct CellBox(int X, int Y, int Z, int MaxX, int MaxY,
 internal readonly record struct BlockSample(CellBox Box, float Health, string? Name);
 internal sealed record CargoItem(string Name, double Amount);
 internal sealed record ContainerReport(string Name, string Location, double Used, double Capacity, CargoItem[] Items, string Kind, bool InTotals);
-internal sealed record CargoReport(string Status, double Used, double Capacity, ContainerReport[] Containers, string Unit = "kg");
+internal sealed record CargoReport(string Status, double Used, double Capacity, ContainerReport[] Containers,
+    string Unit = "kg", CargoItem[]? Ore = null);
 internal sealed record SystemStatus(string Name, string Detail, double? Percent);
 internal sealed record RadarContact(double X, double Y, double Z, string Relation, string Kind = "Grid", string? Name = null, double? LengthMeters = null, bool? Static = null, bool LockedTarget = false, bool HasSeatedPlayer = false, string[]? PlayerNames = null);
 internal sealed record WorldPosition(double X, double Y, double Z);
@@ -16,10 +17,10 @@ internal sealed record ScanResult(double Angle, TargetReport Grid);
 internal sealed record TargetReport(string? Name, double? LengthMeters, bool? Static, double DistanceMeters,
     double? SpeedMetersPerSecond, bool HasSeatedPlayer, string[] PlayerNames);
 internal sealed record Frame(string Status, string Ship, int Blocks, int Damaged, int Missing,
-    string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null);
+    string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null, ControlPanelReport? ControlPanel = null);
 
 internal sealed record BoostThruster(int X, int Y, int Z, string Direction, double? Engaged, bool Firing);
-internal sealed record BoostReport(bool GroupFound, bool Active, bool Braking, BoostThruster[] Thrusters,
+internal sealed record BoostReport(bool GroupFound, bool Active, BoostThruster[] Thrusters,
     string[] Top, string[] Side);
 
 internal sealed class DamageTracker

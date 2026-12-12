@@ -7,7 +7,6 @@ using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.Game2.Simulation.WorldObjects.Movement;
 using Keen.VRage.Core;
-using Keen.VRage.Core.Game.Data;
 using Keen.VRage.DCS.Accessors;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Mathematics;
@@ -21,23 +20,25 @@ namespace SE2VkbHosas.Game;
 internal static class BoostThrusters
 {
     private const string GroupName = "Boost Thrusters";
-    private const float InputThreshold = 0.05f;
-    private const float BrakeThreshold = 0.25f;
+    private const float DirectionEpsilon = 0.0001f;
     private const int SearchIntervalMs = 250;
     private const int PublishIntervalMs = 350;
 
-    private sealed record Original(PowerableBlockComponent Block, ThrusterComponent Thruster, bool Enabled, float Override);
+    private sealed record Original(PowerableBlockComponent Block, ThrusterComponent Thruster, bool Enabled, float Override)
+    {
+        public ulong NextChangeFrame { get; set; }
+    }
     private sealed record Reading(int X, int Y, int Z, string Direction, bool Engaged, float? Percent, float MaxThrust);
     private sealed record Request(CubeBlockComponent? Seat, bool Configured, bool Connected,
-        bool Held, bool SpaceBrake, Vector3 Direction, long At);
+        bool Held, Vector3 Direction, long At);
 
     private static readonly Dictionary<Entity, Original> reserve = [];
+    private static readonly Dictionary<Entity, Original> restoring = [];
     private static readonly string path = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "boost.json");
     private static Feature feature = null!;
     private static Request? latest;
     private static CubeGridComponent? pilotGrid;
     private static CubeGridComponent? serverGrid;
-    private static CubeGridComponent? forcedDampening;
     private static long nextSearch;
     private static long nextPublish;
     private static bool groupFound;
@@ -46,7 +47,7 @@ internal static class BoostThrusters
 
     public static void Declare() => feature = Feature.Define("Reserved Boost Thrusters", _ => { });
 
-    internal static void Queue(CubeBlockComponent? seat, bool configured, bool connected, bool held, bool spaceBrake,
+    internal static void Queue(CubeBlockComponent? seat, bool configured, bool connected, bool held,
         MovementInputs input)
     {
         var movement = new Vector3(input.Right - input.Left, input.Up - input.Down, input.Backward - input.Forward);
@@ -54,7 +55,7 @@ internal static class BoostThrusters
             movement = transform.Orientation * movement;
         else
             held = false;
-        Volatile.Write(ref latest, new(seat, configured, connected, held, spaceBrake, movement, Environment.TickCount64));
+        Volatile.Write(ref latest, new(seat, configured, connected, held, movement, Environment.TickCount64));
         if (Interlocked.Exchange(ref queued, 1) != 0) return;
         Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(ApplyLatest);
     }
@@ -76,6 +77,7 @@ internal static class BoostThrusters
 
     internal static void Watchdog()
     {
+        AdvanceRestorations();
         if (Volatile.Read(ref latest) is { } request && Environment.TickCount64 - request.At <= 750 &&
             Sessions.Server != null && Sessions.Client != null) return;
         if (pilotGrid != null || reserve.Count != 0) Restore();
@@ -83,13 +85,14 @@ internal static class BoostThrusters
 
     private static void Apply(Request request)
     {
+        AdvanceRestorations();
         var clientGrid = request.Seat?.Grid;
         int gridId = clientGrid == null ? -1 : GridHelper.GetGridId(clientGrid.Data);
         var localServer = Sessions.Server;
         if (!request.Configured || !request.Connected || clientGrid == null || localServer == null || gridId < 0)
         {
             Restore();
-            Publish(gridId, configured: request.Configured, false, false, false, []);
+            Publish(gridId, configured: request.Configured, false, false, []);
             return;
         }
 
@@ -123,34 +126,9 @@ internal static class BoostThrusters
         {
             RestoreReserves();
             groupFound = false;
-            Publish(gridId, true, false, false, false, []);
+            Publish(gridId, true, false, false, []);
             return;
         }
-
-        var grid = serverGrid!;
-        var direction = request.Direction;
-        var centered = Math.Abs(direction.X) <= InputThreshold && Math.Abs(direction.Y) <= InputThreshold &&
-            Math.Abs(direction.Z) <= InputThreshold;
-        bool braking = request.Held && request.SpaceBrake && centered && reserve.Values.Any(value => value.Block.Functional);
-        Vector3 brakeDirection = Vector3.Zero;
-        if (braking && grid.Data.TryGet<RigidBodyData>(out var rigidBody))
-        {
-            var velocity = rigidBody.LinearVelocity;
-            if (grid.Data.TryGet<RelativeDampeningData>(out var relative) &&
-                Entity.TryGetFromDataEntity((grid.Entity.Scene, relative.Target)) is { } targetEntity && targetEntity.Data.TryGet<RigidBodyData>(out var target))
-                velocity -= target.LinearVelocity;
-            brakeDirection = -(Quaternion.Inverse(grid.Data.GetWorldTransform().Orientation) * velocity);
-        }
-
-        if (braking)
-        {
-            if (!grid.Data.Has<DampeningData>())
-            {
-                grid.Data.ToggleDampeners(clearRelativeDampeners: false);
-                forcedDampening = grid;
-            }
-        }
-        else RestoreDampening();
 
         bool active = false;
         bool shouldPublish = now >= nextPublish;
@@ -162,26 +140,22 @@ internal static class BoostThrusters
             var thruster = original.Thruster;
             var thrustDirection = block.BlockOrientation.TransformDirection(thruster.Definition.ThrustDirection);
             var facing = Base6Directions.Directions[(int)thrustDirection];
-            bool functional = block.Functional;
-            bool boost = request.Held && !centered && functional && Vector3.Dot(direction, facing) > InputThreshold;
-            bool brake = braking && functional && Vector3.Dot(brakeDirection, facing) > BrakeThreshold;
-            // Reserve thrusters in brake mode join the game's native damping. Native overrides
-            // suppress inertia damping on that axis, so a brake must not use an override.
-            thruster.ThrustOverride = boost ? 1f : 0f;
-            block.Enabled = boost || brake;
-            bool engaged = (boost || brake) && block.Working && thruster.Data.Has<IsThrusting>() &&
+            float projected = Vector3.Dot(request.Direction, facing);
+            float amount = request.Held && block.Functional && projected > DirectionEpsilon
+                ? Math.Clamp(projected, 0f, 1f)
+                : 0f;
+            ApplyState(original, enabled: amount > 0f, amount);
+            bool engaged = amount > 0f && block.Working && thruster.ThrustOverride > 0f && thruster.Data.Has<IsThrusting>() &&
                 thruster.Data.TryGet<ThrustData>(out var thrust) && thrust.MaxThrustPower > 0;
             active |= engaged;
             if (readings != null)
             {
                 var cell = block.AABB.Min;
-                // SE2 publishes actual thrust as an on/off flag. A compatible boost has a
-                // verifiable 100% override, but damping output is not a per-nozzle percentage.
                 readings.Add(new(cell.X, cell.Y, cell.Z, thrustDirection.ToString(), engaged,
-                    engaged ? boost ? 100f : null : 0f, thruster.Definition.ThrustPower));
+                    engaged ? thruster.ThrustOverride * 100f : 0f, thruster.Definition.ThrustPower));
             }
         }
-        if (readings != null) Publish(gridId, true, groupFound, active, braking, readings);
+        if (readings != null) Publish(gridId, true, groupFound, active, readings);
     }
 
     private static bool Alive(Entity entity) => entity.Scene?.IsEntityAlive(entity.DEntity) == true;
@@ -198,7 +172,8 @@ internal static class BoostThrusters
                 Find(group);
 
         foreach (var (entity, old) in reserve)
-            if (!matches.ContainsKey(entity)) Restore(old);
+            if (!matches.ContainsKey(entity)) restoring[entity] = old;
+        AdvanceRestorations();
 
         reserve.Clear();
         foreach (var (entity, original) in matches) reserve.Add(entity, original);
@@ -217,7 +192,7 @@ internal static class BoostThrusters
         void Include(GridGroup group)
         {
             foreach (var entity in group.Blocks)
-                if (entity.TryGet<PowerableBlockComponent>() is { } block && ReferenceEquals(block.Grid, grid) &&
+                if (!restoring.ContainsKey(entity) && entity.TryGet<PowerableBlockComponent>() is { } block && ReferenceEquals(block.Grid, grid) &&
                     entity.TryGet<ThrusterComponent>() is { } thruster)
                     matches.TryAdd(entity, reserve.TryGetValue(entity, out var existing)
                         ? existing : new(block, thruster, block.Enabled, thruster.ThrustOverride));
@@ -225,27 +200,43 @@ internal static class BoostThrusters
         }
     }
 
-    private static void RestoreDampening()
-    {
-        if (forcedDampening is { } grid)
-        {
-            forcedDampening = null;
-            if (Alive(grid.Entity) && grid.Data.Has<DampeningData>()) grid.Data.ToggleDampeners(clearRelativeDampeners: false);
-        }
-    }
-
     private static void RestoreReserves()
     {
-        RestoreDampening();
-        foreach (var original in reserve.Values) Restore(original);
+        foreach (var (entity, original) in reserve) restoring[entity] = original;
         reserve.Clear();
+        AdvanceRestorations();
     }
 
-    private static void Restore(Original original)
+    private static void AdvanceRestorations()
     {
-        if (!Alive(original.Block.Entity)) return;
-        original.Thruster.ThrustOverride = original.Override;
-        original.Block.Enabled = original.Enabled;
+        if (restoring.Count == 0) return;
+        foreach (var (entity, original) in restoring)
+            if (!Alive(entity) || ApplyState(original, original.Enabled, original.Override))
+                restoring.Remove(entity);
+    }
+
+    private static bool ApplyState(Original reserve, bool enabled, float amount)
+    {
+        var block = reserve.Block;
+        var thruster = reserve.Thruster;
+        if (block.Enabled == enabled && thruster.ThrustOverride == amount) return true;
+
+        // SE2 shares a per-thruster contribution between its override and working-state jobs.
+        // Let the collector process one kind of change before issuing the other.
+        ulong frame = Singleton<VRageCore>.Instance.FrameCounter;
+        if (frame < reserve.NextChangeFrame) return false;
+
+        if (block.Enabled != enabled)
+        {
+            if (thruster.ThrustOverride != 0f)
+                thruster.ThrustOverride = 0f;
+            else
+                block.Enabled = enabled;
+        }
+        else
+            thruster.ThrustOverride = amount;
+        reserve.NextChangeFrame = frame + 1;
+        return block.Enabled == enabled && thruster.ThrustOverride == amount;
     }
 
     private static void Restore()
@@ -256,7 +247,7 @@ internal static class BoostThrusters
         nextSearch = 0;
     }
 
-    private static void Publish(int gridId, bool configured, bool found, bool active, bool braking, List<Reading> thrusters)
+    private static void Publish(int gridId, bool configured, bool found, bool active, List<Reading> thrusters)
     {
         var now = Environment.TickCount64;
         if (now < nextPublish || Interlocked.CompareExchange(ref publishing, 1, 0) != 0) return;
@@ -271,7 +262,7 @@ internal static class BoostThrusters
                 File.WriteAllText(temp, JsonSerializer.Serialize(new
                 {
                     ProcessId = Environment.ProcessId, CapturedUtc = captured, GridId = gridId,
-                    Configured = configured, GroupFound = found, Active = active, Braking = braking, Thrusters = thrusters
+                    Configured = configured, GroupFound = found, Active = active, Thrusters = thrusters
                 }));
                 File.Move(temp, path, overwrite: true);
             }

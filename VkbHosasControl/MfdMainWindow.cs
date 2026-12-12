@@ -45,8 +45,11 @@ public partial class MainWindow
         try { frequencies = profile.Data["MfdRadioFrequencies"]?.Deserialize<Dictionary<string, HashSet<string>>>(); }
         catch (JsonException) { }
         mfd.Navigation.Frequencies = frequencies ?? new(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>>? gpsSectors = null;
+        try { gpsSectors = profile.Data["MfdGpsSectors"]?.Deserialize<Dictionary<string, HashSet<string>>>(); }
+        catch (JsonException) { }
+        mfd.Navigation.GpsSectors = gpsSectors ?? new(StringComparer.Ordinal);
         mfd.BoostPreferences.Enabled = ReadProfileFlag("EnableBoostThrusters");
-        mfd.BoostPreferences.SpaceBrake = ReadProfileFlag("BoostSpaceBrake");
         currentMfdSeat = ReadLayoutString("MfdLastSeat");
         currentMfdSeatName = ReadLayoutString("MfdLastSeatName") ?? "";
         RestoreMfds();
@@ -85,8 +88,9 @@ public partial class MainWindow
         WriteMfdLayout(profile, currentMfdSeat, currentMfdSeatName, mfd.Settings);
         profile.Data["MfdRadarPalette"] = JsonSerializer.SerializeToNode(mfd.Palette);
         profile.Data["MfdRadioFrequencies"] = JsonSerializer.SerializeToNode(mfd.Navigation.Frequencies);
+        profile.Data["MfdGpsSectors"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsSectors);
         profile.Data["EnableBoostThrusters"] = mfd.BoostPreferences.Enabled;
-        profile.Data["BoostSpaceBrake"] = mfd.BoostPreferences.SpaceBrake;
+        profile.Data.Remove("BoostSpaceBrake");
         mfdLayoutPending = true;
         if (mfdSaveTimer == null)
         {
@@ -150,7 +154,7 @@ public partial class MainWindow
     {
         mfdSaveTimer?.Stop();
         if (!mfdLayoutPending || !ReferenceEquals(profile, mfdProfile)) return;
-        string[] fields = ["MfdDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName", "MfdRadarPalette", "MfdRadioFrequencies", "EnableBoostThrusters", "BoostSpaceBrake"];
+        string[] fields = ["MfdDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName", "MfdRadarPalette", "MfdRadioFrequencies", "MfdGpsSectors", "EnableBoostThrusters"];
         try
         {
             string? savedPath = selectedProfilePath;
