@@ -1,19 +1,26 @@
 from pathlib import Path
+from html import escape
+import os
 from xml.etree import ElementTree
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_LEFT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph
 from reportlab.pdfgen import canvas
+from reportlab.lib.utils import ImageReader
 
 root = Path(__file__).resolve().parent
-version = ElementTree.parse(root / "VkbHosasControl.csproj").findtext(".//Version")
+version = os.environ.get("SE2OCS_MANUAL_VERSION") or ElementTree.parse(root.parent / "OcsVersion.props").findtext(".//Version")
+playtest = os.environ.get("SE2OCS_MANUAL_PLAYTEST") == "1"
 if not version:
     raise ValueError("Missing app release version")
-pdf = root / "Operator's Manual.pdf"
+output = Path(os.environ.get("SE2OCS_MANUAL_OUTPUT", root))
+output.mkdir(parents=True, exist_ok=True)
+pdf = output / "Operator's Manual.pdf"
 page = canvas.Canvas(str(pdf), pagesize=(612, 792))
-page.setTitle(f"KrazyIvan's SE2 Controls - Operator's Manual v{version}")
-page.setAuthor("KrazyIvan's SE2 Controls")
+edition_name = "SE2OCS Multiplayer Playtest" if playtest else "KrazyIvan's SE2 Operator Control Station"
+page.setTitle(f"{edition_name} - Operator's Manual v{version}")
+page.setAuthor("KrazyIvan's SE2 Operator Control Station")
 ink = colors.HexColor("#172535")
 muted = colors.HexColor("#41566C")
 accent = colors.HexColor("#00667D")
@@ -21,6 +28,8 @@ paper = colors.HexColor("#EAF4F8")
 styles = {
     "section": ParagraphStyle("section", fontName="Helvetica-Bold", fontSize=15, leading=18, textColor=ink),
     "body": ParagraphStyle("body", fontName="Helvetica", fontSize=11, leading=16, textColor=muted, alignment=TA_LEFT),
+    "roadmap-title": ParagraphStyle("roadmap-title", fontName="Helvetica-Bold", fontSize=12, leading=15, textColor=ink),
+    "roadmap-body": ParagraphStyle("roadmap-body", fontName="Helvetica", fontSize=10, leading=13, textColor=muted),
 }
 
 def draw(text, y, style="body", left=48, width=516):
@@ -42,7 +51,7 @@ def header(number, title, subtitle, anchor):
     page.rect(0, 664, 612, 128, fill=1, stroke=0)
     page.setFillColor(colors.HexColor("#8DE8FB"))
     page.setFont("Helvetica-Bold", 10)
-    page.drawString(48, 757, "KRAZYIVAN'S SE2 CONTROLS")
+    page.drawString(48, 757, edition_name.upper())
     page.drawRightString(564, 757, f"OPERATOR'S MANUAL  /  v{version}")
     page.setFillColor(colors.white)
     title_font = "Helvetica-Bold"
@@ -74,7 +83,7 @@ def header(number, title, subtitle, anchor):
         page.drawString(48, 31, "Back to contents")
         page.linkRect("", "contents", (45, 27, 128, 41), relative=0, thickness=0)
     page.setFillColor(muted)
-    page.drawRightString(564,31,f"{number:02d} / 15")
+    page.drawRightString(564,31,f"{number:02d} / 21")
     return 630
 
 def finish(y):
@@ -149,8 +158,8 @@ def main_actions(x, y, width, height):
         w = (width-40)/3
         control(label, x+12+index*(w+8), y+height-99, w, 25)
     half = (width-32)/2
-    control("Flight MFDs", x+12, y+65, half, 24, True)
-    control("Control Panel", x+20+half, y+65, half, 24)
+    control("MFD Setup and Options", x+12, y+65, half, 24, True)
+    control("Grid Management", x+20+half, y+65, half, 24)
     control("Input Test", x+12, y+36, width-24, 23)
     control("SE2 Native Bindings Reference", x+12, y+7, width-24, 23)
 
@@ -229,7 +238,7 @@ def radar_example(y):
         control(label,x+8+index*84,y-34,78,23,label=="Radar")
     page.setFont("Helvetica",9)
     page.setFillColor(colors.white)
-    page.drawString(x+16,y-52,"Friendly     Neutral     Hostile     Ore")
+    page.drawString(x+16,y-52,"Friendly     Neutral     Hostile (always on)     Ore")
     page.setFont("Helvetica",8)
     page.drawString(x+16,y-66,"Details        Details      Details")
     cx, cy = x+width/2, bottom+90
@@ -265,18 +274,21 @@ y=header(1,"Operator's Manual","Controller mapping, saved profiles, and cockpit 
 y=draw("Table of contents",y,"section")-14
 y=contents_row(y,"01","Install or update on Windows","Add the app to Start and back up profiles during updates.","install",2)
 y=contents_row(y,"02","Set up your hardware","Identify sticks and panels, then save and restore hardware profiles.","hardware",3)
-y=contents_row(y,"03","Assign your controls","Search, clear, and tune buttons, axes, and whole hats.","bindings",4)
+y=contents_row(y,"03","Assign your controls","Tune buttons, axes, and hats. See binding imports on page 18.","bindings",4)
 y=contents_row(y,"04","Tobii and launch","Choose tracking contexts and test camera movement in SE2.","tobii",5)
-y=contents_row(y,"05","Set up OpenTrack","Download, configure, and verify the local UDP fallback.","opentrack",6)
-y=contents_row(y,"06","Flight MFDs","Arrange your displays and assign shortcuts.","mfd",7)
+y=contents_row(y,"05","Set up OpenTrack","Troubleshoot tracking and configure the local UDP fallback.","opentrack",6)
+y=contents_row(y,"06","Flight MFDs","Arrange displays and shortcuts. See Landing Assist on page 16.","mfd",7)
 y=contents_row(y,"07","Cargo, Systems, and Damage","Read storage, flight performance, and block condition.","mfd-systems",8)
 y=contents_row(y,"08","Combat, Mining, and Radar","Read ammunition, drill status, and contact details.","mfd-contacts",9)
 y=contents_row(y,"09","Visual walkthrough","App controls, tracking, MFDs, and custom hardware.","visuals",10)
-y=contents_row(y,"10","Grid Control Panel","Find equipment and edit ship systems, LCDs, scripts, and toolbars.","grid-control",15)
+y=contents_row(y,"10","Grid Management","Find equipment and see Grid Cargo Manager on page 17.","grid-control",15)
+y=draw("<a href='#mfd-navigation' color='#00667D'><u>Boost, Radio, and GPS</u></a> · <a href='#landing-assist' color='#00667D'><u>Landing Assist</u></a> · <a href='#cargo-manager' color='#00667D'><u>Grid Cargo Manager</u></a> · <a href='#import-bindings' color='#00667D'><u>Binding imports and switches</u></a> · <a href='#roadmap' color='#00667D'><u>Roadmap</u></a>", y-6)
 finish(y)
 
 y=header(2,"Install or update","Set up the app, keep your profiles, and choose how to launch SE2.","install")
 y=block(y,"Install from Setup",[
+    "Install <b>Space Engineers 2 Playtest</b> from Steam, then run the <b>SE2OCS Multiplayer Playtest</b> Setup file. Open the same name from Start and look for the gold orbit icon. The installer can sit alongside regular OCS and uses the same saved profiles."
+    if playtest else
     "Install the Steam edition of Space Engineers 2, then run the Windows x64 Setup file. Open <b>KrazyIvan's SE2 Controls</b> from Start. Setup includes the desktop runtime and prebuilt SE2 plugin. Leave <b>Create Desktop Icon</b> checked if you want a desktop shortcut. In <b>App Settings</b>, use <b>Add Desktop Shortcut</b> or <b>Remove Desktop Shortcut</b> to change your desktop immediately.",
 ])
 y=block(y,"Update and back up profiles",[
@@ -284,17 +296,25 @@ y=block(y,"Update and back up profiles",[
 
 ])
 y=block(y,"Uninstall the app",[
+    "In Start, search for <b>Uninstall SE2OCS Multiplayer Playtest</b>, or use <b>Settings &gt; Apps &gt; Installed apps</b>. This removes the Playtest edition and its shortcuts. Your shared profiles and backups stay in place."
+    if playtest else
     "In Start, search for <b>Uninstall KrazyIvan's SE2 Controls</b>, or use <b>Settings &gt; Apps &gt; Installed apps</b>. Uninstall removes the installed program and its shortcuts. Your profiles and backups stay in place.",
 ])
-y=block(y,"Detecting switch positions",[
-    "To learn a toggle or lever detent, start in a different position and move to the labeled position. A VIRPIL OFF center needs a virtual button from the manufacturer's toggle decoding before Windows can detect it.",
+if not playtest:
+    y=draw("With the SE2PL wrapper set in Steam Launch Options, click <b>Launch through SE2PL</b> to use the loader's selected plugins. The combined test plugin can also open the installed desktop app when you launch directly from SE2PL.",y-2)
+y=block(y,"Saved profile warning",[
+    "If a profile cannot load, choose <b>Show compatibility details</b> to see the file path and the reason. SE2OCS preserves the affected file.",
 ])
-y=block(y,"Import bindings from another game",[
-    "Beside <b>Add Custom Hardware</b>, click <b>Import Star Citizen / Elite Dangerous Bindings</b>. Select the game and a saved scheme, or browse to the bindings folder.",
-    "Match each source device to an SE2 hardware slot. Use <b>Hardware setup</b> to select and identify the desired controller, then create and select the new profile. For each assigned slot, choose <b>Imported inputs</b>, detect each physical control, then save changes.",
-    "The importer handles supported controller actions. Keyboard, mouse, and modifier combinations require separate setup.",
-])
-y=draw("With the SE2PL wrapper set in Steam Launch Options, click <b>Launch through SE2PL</b> to use the loader's selected plugins. The combined test plugin can also open the installed desktop app when you launch directly from SE2PL.",y-2)
+
+if playtest:
+    y=block(y,"Playtest compatibility",[
+        "This release targets Steam Playtest build <b>4.2.0.1559</b>. Use <b>Launch Multiplayer Play Test</b> in OCS to load its matching plugin. If Steam updates the playtest, OCS will ask for a compatible plugin before launching.",
+        "Use SE2's native GPS panel for GPS changes. Grid Management still needs verification in hosted and joined sessions. For a test report, include the SE2 build, whether you hosted or joined, the block or tool you tried, and what happened.",
+    ])
+else:
+    y=block(y,"Local SE2PL testing",[
+        "For SE2PL testing, install this build and add <b>SE2PL\\SE2OCS.dll</b> from the app installation folder. The default base folder is <b>%LOCALAPPDATA%\\Programs\\KrazyIvan\\SE2 Controls</b>. Enable the new combined entry and disable prior OCS plugin entries. Keep its bundled Harmony dependency in the same folder.",
+    ])
 finish(y)
 
 y=header(3,"Set up your hardware","Choose a device, identify it, and save a portable profile.","hardware")
@@ -308,8 +328,8 @@ y=block(y,"1. Connect your controls",[
 ])
 y=block(y,"2. Confirm the controls",[
     "Select the device and photo angle. Open the grip, trigger, opposite-side, or base view as appropriate. Click <b>Detect input</b>, then push, turn, or move only the intended control.",
-    "Windows IDs can differ with hardware, firmware, or encoder modes. Use <b>Forget detected input</b> to clear an incorrect mapping. With the sticks at rest, turn on <b>Input Test</b> below <b>Flight MFDs</b> and <b>Control Panel</b>. Red labels show detected controls as you move or press them.",
-    "In <b>Windows inputs</b>, use <b>Detect new input</b> for an axis, button, or individual hat direction. Use <b>Detect axis direction</b> to bind movement in one direction as a press. Xbox-mode triggers may share an axis.",
+    "Windows IDs can differ with hardware, firmware, or encoder modes. Use <b>Forget detected input</b> to clear an incorrect mapping. With the sticks at rest, turn on <b>Input Test</b> on the <b>Keybindings</b> screen. Red labels show detected controls as you move or press them.",
+    "In <b>Windows inputs</b>, choose <b>Detect new input</b> for an axis, button, or hat direction. <b>Detect axis direction</b> binds movement as a press. Xbox-mode triggers can share an axis.",
 ])
 y=block(y,"3. Save the setup",[
     "<b>Save Changes</b> saves assignments, hardware, and tracking settings to the selected profile and applies them in SE2. <b>Save Profile As</b> saves a new portable <b>.se2controls</b> copy.",
@@ -336,6 +356,7 @@ y=block(y,"Hats",[
 y=block(y,"Apply changes",[
     "Click <b>Save Changes</b>. Assignments reload while the updated plugin runs. Restart SE2 after replacing the game plugin.",
 ])
+
 finish(y)
 
 y=header(5,"Tobii and launch","Verify the tracking source before testing camera movement.","tobii")
@@ -352,10 +373,11 @@ y=block(y,"Camera settings and shortcuts",[
 ])
 y=block(y,"Launch and verify",[
     "Close any old SE2 session, then click <b>Launch / Space Engineers 2</b>. Use a disposable single-player world for the first test.",
-    "With sticks centered, turn your head and confirm the camera moves independently of vehicle steering. For whole-hat orbit, switch a ship to third-person and hold a hat direction. The hat orbit is a separate camera control.",
+    "With sticks centered, turn your head and confirm the camera moves independently of steering. In third person, hold a whole-hat orbit direction to rotate the camera while keeping the selected zoom distance.",
 ])
+
 finish(y)
-y=header(6,"Set up OpenTrack","Use this path if you want to receive tracking over local UDP.","opentrack")
+y=header(6,"Tracking troubleshooting and OpenTrack","Use this path if you want to receive tracking over local UDP.","opentrack")
 y=block(y,"OpenTrack fallback",[
     "1. Download the Windows installer from <a href='https://github.com/opentrack/opentrack/releases' color='#00667D'><u>official OpenTrack releases</u></a> and open OpenTrack. Under <b>Input</b>, choose <b>Tobii Eye Tracker</b>.",
     "2. Under <b>Output</b>, choose <b>UDP over network</b>. Click the gear beside Output and enter host <b>127.0.0.1</b> and port <b>4242</b>. See the <a href='https://github.com/opentrack/opentrack/wiki/UDP-Protocol' color='#00667D'><u>OpenTrack UDP guide</u></a>.",
@@ -366,19 +388,26 @@ y=block(y,"If the feed test is waiting",[
     "Check that the OpenTrack preview moves, that the UDP destination is localhost, and that the port numbers match. In this setup OpenTrack sends the feed. The control station listens for it.",
     "If the test reports that the port is already in use, stop or close the other receiving app or game, then test again.",
 ])
+y=block(y,"Eye tracker setup",[
+    "Use <b>Get or update Tobii Game Hub</b> if Direct Tobii cannot use the runtime. Select <b>TrackIR 5</b> for the official TrackIR software link. The eye tracker reset binding also recenters Alt-mouse freelook and keeps third-person zoom distance.",
+])
+
 finish(y)
 y=header(7,"Flight MFDs","Four independent windows share one cockpit telemetry feed.","mfd")
 y=block(y,"Open and arrange your displays",[
-    "Select <b>Flight MFDs</b> below the Operator's Manual button. Check Show for any display, or use <b>Show All MFDs</b> and <b>Hide All MFDs</b> to control all four together. Drag the title area or resize from the edge. Set opacity and Always on top separately for each window.",
+    "Select <b>MFD Setup and Options</b>. Check Show for any display or use <b>Show All MFDs</b>. Drag the title area or resize from the edge. Open modeless OCS windows restore their positions at startup, and each MFD retains its seat layout.",
     "Choose a page on each display. One page can appear on multiple displays. The active profile automatically saves a separate setup for each seat, including display visibility, pages, position, size, opacity, Always on top, filters, expanded rows, and scroll positions. Re-enter that seat with the same profile to restore it.",
 ])
 y=block(y,"Read the cockpit feed",[
     "Use <b>Launch Space Engineers 2</b> to start Steam with the control and telemetry plugins. You can open and close displays before launch or during flight. The displays report whether they are waiting for the game, telemetry, or a cockpit.",
-    "Cargo, Systems block lists, Damage, Combat, and Mining reflect the current cockpit's grid. Cargo has a separate <b>Connected Grids</b> section for direct, locked connectors. Flight estimates use loaded physics values where available. An unavailable or unverified reading may show <b>N/A</b>.",
+    "Cargo, Systems block lists, Damage, Combat, and Mining reflect the current cockpit's grid. Cargo has a separate <b>Connected Grids</b> section for direct, locked connectors. See <a href='#landing-assist' color='#00667D'><u>Landing Assist</u></a> for approach and alignment guidance. Unavailable readings may show <b>N/A</b>.",
 ])
 y=block(y,"Assign MFD shortcuts",[
-    "In Flight MFDs, choose <b>MFD bindings</b>, then select the window and action. Capture a keyboard shortcut, controller button, or controller button combination. Review any overlaps, clear unwanted assignments, then choose <b>Save Changes</b> in the main window.",
+    "In <b>MFD Setup and Options</b>, choose <b>MFD bindings</b>, then select the window and action. Capture a keyboard shortcut, controller button, or controller button combination. Review any overlaps, clear unwanted assignments, then choose <b>Save Changes</b> on Keybindings or in the sidebar.",
     "Shortcuts fire once per press while the game has focus. Each action targets the display you selected. Existing flight assignments remain active when a shortcut overlaps them.",
+])
+y=block(y,"Place the page buttons",[
+    "Open <b>MFD Setup and Options</b> to place page buttons on any edge or on both sides. Scroll the top or bottom row when it runs out of room. Layouts are saved by seat.",
 ])
 finish(y)
 
@@ -406,27 +435,33 @@ y=block(y,"Mining",[
     "The cargo bar shows bulk fill and ore mass by type on the active grid. Below it, idle drills appear white and running drills appear red. Confirmed collection shows <b>Collecting</b> or <b>Not Collecting</b>.",
 ])
 y=block(y,"Radar",[
-    "Default grid colors are green for friendly, white for neutral or unknown, and red for hostile. Ore uses jagged burnt-orange markers. Targeted grids remain visible inside the selected range regardless of contact filters. A locked contact with an observed seated player is bright pink, a lock alone is yellow, and an observed seated player without a lock is bright purple.",
+    "Default grid colors are green for friendly, white for neutral or unknown, and red for hostile. Ore uses jagged burnt-orange markers. Detected hostiles and locked targets stay visible within the selected range. Locks are yellow or bright pink with an observed seated player. Unlocked contacts with an observed seated player are bright purple.",
     "Turn on <b>Details</b> to show available names and sizes. Based on longest dimension, <b>Small</b> is under 26 m, <b>Medium</b> is 26 m to under 90 m, and <b>Large</b> is 90 m or more. <b>St</b> marks static grids and <b>Sh</b> marks mobile grids.",
-    "The range controls cover 100 m to 5 km, including 250 m. A contact stem indicates its height relative to the ship. The footer shows coordinates, <b>Above Ground Level</b>, <b>Planet</b>, and <b>Sector</b> when resolved. <b>System</b> reports when its data is unavailable.",
-    "Place <b>Page buttons</b> on any edge or both sides in Flight MFD Setup. Scroll top or bottom buttons when the row runs out of room. Layouts are saved by seat.",
-    "To customize contact colors, open <b>Flight MFD Setup &gt; Radar contact colors</b> and select <b>Apply</b>. The change saves automatically for all seats in the active profile.",
+    "The range controls cover 100 m to 20 km, including 10 km and 20 km presets. Contacts appear as SE2 makes them available. Stems show height relative to the ship. The footer shows coordinates, <b>Above Ground Level</b>, <b>Planet</b>, and <b>Sector</b> when available.",
 ])
+y=block(y,"Radar Options",[
+    "Open <b>MFD Setup and Options &gt; Radar Options</b> to edit colors and rates. Discovery defaults to 3 searches per second (1–5), and tracking defaults to 15 updates per second (4–20). Select <b>Apply Options</b> to save.",
+])
+
 finish(y)
-y=header(10,"Find the main controls","Quick reference for the controls used in the setup steps.","visuals")
-y=draw("Launch and display controls",y,"section")-7
-y=example("main-actions-current",y,348,203,[(1,.89,.17),(2,.06,.63),(7,.89,.63),(6,.89,.9)],main_actions)
-y=draw("Hardware and binding toolbar",y,"section")-7
-y=example("main-toolbar-current",y,516,32,[(3,.03,.37),(4,.28,.37),(5,.53,.37)],main_toolbar)
-y=numbered(y,[
-    "<b>Launch Space Engineers 2</b> starts Steam with the control and telemetry plugins.",
-    "<b>Flight MFDs</b> opens the floating display setup and its shortcut assignments.",
-    "<b>Hardware setup</b> identifies and assigns physical devices to slots.",
-    "<b>Add Custom Hardware</b> opens the setup for an unlisted controller.",
-    "<b>Eye Tracker Setup</b> contains the tracking hardware, source, and feed test.",
-    "<b>SE2 Native Bindings Reference</b> opens the in-game action lookup and assignment names.",
-    "<b>Control Panel</b> lists equipment and manages the grid’s names and groups.",
+y=header(10,"Home and Keybindings","Launch SE2 and open the tools you need from Home.","visuals")
+capture = root / "ManualImages" / ("home-playtest.png" if playtest else "home-dashboard.png")
+if capture.exists():
+    screenshot = ImageReader(str(capture))
+    image_width, image_height = screenshot.getSize()
+    width = 516
+    height = min(350, width * image_height / image_width)
+    page.drawImage(screenshot, 48, y-height, width=width, height=height, preserveAspectRatio=True, anchor="c")
+    y -= height + 17
+y=block(y,"From Home",[
+    "Choose <b>Launch Space Engineers 2</b>, then <b>Launch Single Player</b> or <b>Launch Multiplayer Play Test</b>. The playtest requires its separate Steam install. <b>Launch through SE2PL</b> opens the regular game through the loader."
+    if playtest else "Choose <b>Launch Space Engineers 2</b>, then <b>Launch Single Player</b> or <b>Launch Multiplayer Play Test</b>. Install the edition you want in Steam. Both options use the same OCS profiles and load the matching plugin. <b>Launch through SE2PL</b> opens the regular game through the loader.",
 ])
+y=block(y,"Edit and save a profile",[
+    "Open <b>Keybindings</b> to map controllers, import bindings, and manage profiles. Choose <b>Save Changes</b> there or use the sidebar button that appears when profile edits are pending.",
+])
+if not playtest:
+    y=draw("Play Test build <b>4.2.0.1559</b> is supported. Test Grid Management from a control seat. If OCS cannot access the server simulation, use SE2's terminal.", y)
 finish(y)
 
 y=header(11,"Look up and test inputs","Use the action list to find assignment names and verify tracking.","visual-input")
@@ -455,7 +490,7 @@ y=numbered(y,[
 ])
 y=draw("Custom MFD shortcut workflow",y,"section")-7
 y=wizard_flow(y)
-y=draw("Open <b>Flight MFDs &gt; MFD bindings</b>. Choose the display and action, record the input, review any conflicts, then choose <b>Save Changes</b> in the main window.",y)
+y=draw("Open <b>MFD Setup and Options &gt; MFD bindings</b>. Choose the display and action, record the input, review any conflicts, then choose <b>Save Changes</b> on Keybindings or in the sidebar.",y)
 finish(y)
 
 y=header(13,"Add custom hardware","Create a named layout for a controller that Windows can detect.","visual-custom")
@@ -485,35 +520,137 @@ y=block(y,"Radio and Radar",[
 y=block(y,"GPS",[
     "Use <b>GPS</b> to show, hide, rename, move, or delete personal waypoints in the loaded single-player save. Use <b>Show All in Game</b> or <b>Hide All in Game</b> for personal markers, or add a new point from your position or coordinates. Edits use the game's GPS records and appear in the native GPS list.",
     "Search by waypoint name or sector. Select one or more sectors, or choose <b>All</b> to clear the filters. The active profile remembers sector filters for each world.",
-])
-y=block(y,"Control Panel",[
-    "Open <b>Control Panel</b> from the main window while occupying a grid seat. See the Grid Control Panel page for search, equipment settings, and group editing.",
+    "Group related markers and use the group controls to change their visibility together where SE2 permits editing. A matching group can show markers labeled <b>(Outside of Filter)</b>. <b>Info</b> shows the recorded creation date, sector, last visit within 5 km, and share status when available.",
+    "<b>Send to Players</b> uses the native faction GPS list when available in the Multiplayer Playtest. The button is disabled in single-player.",
 ])
 finish(y)
 
 y=header(15,"Grid Control Panel","Manage equipment on the occupied grid in single-player.","grid-control")
 y=block(y,"Find and select equipment",[
-    "Search or combine filters. <b>All</b> clears other filters. Ctrl-click or Shift-click selects multiple rows. Click a selected group or Grid Equipment row again to deselect it. <b>Hide Components from Equip List</b> keeps members visible inside the group.",
+    "Open <b>Grid Management</b> from the main window while occupying a grid seat. Use the <b>Control Panel</b> tab for search, equipment settings, and group editing.",
+    "Search or combine filters. <b>Clear Search</b> clears the text. <b>All</b> clears other filters. Click a group's arrow to show or hide its members. Ctrl-click or Shift-click selects multiple rows. Click a selected row again to deselect it. <b>Hide Components from Equip List</b> keeps members visible inside the group.",
+    "The active profile remembers the last tab, search and category filters per grid, and group view per seat. <b>Reset View to Default</b> below the filters clears those view preferences for the current grid and seat. Equipment settings and group membership stay as set.",
 ])
 y=block(y,"Change equipment settings",[
     "Select multiple components and choose <b>Bulk rename</b> to give them the same name. The ship map highlights your selection. The inspector can edit live settings shared by selected blocks.",
+    "Controls vary by block. Mechanical blocks offer direct control velocity and motor tuning. Drills offer <b>Off</b>, <b>Mine</b>, and <b>Dig</b>. Welders and grinders offer <b>Tool active</b>. Sound blocks offer <b>Loop delay</b>. Eligible weapons offer <b>Reload</b> or <b>Continuous shooting</b>.",
+    "Timed warheads offer <b>Armed</b>, <b>Countdown duration</b>, and <b>Start</b> or <b>Stop</b> when available.",
 ])
 y=block(y,"Edit LCDs and programmable blocks",[
-    "Select one LCD-equipped block and choose the edit button for the desired surface. Set <b>TextAndImage</b> as the content mode to display text. Each surface has its own controls.",
+    "Select an LCD-equipped block and set <b>TextAndImage</b> to display text or images. Each surface has its own font size, padding, alignment, colors, and image rotation interval.",
     "Select one programmable block to edit its script. Choose <b>Check</b> to compile, or use <b>Run</b>, <b>Debug</b>, and <b>Stop</b>. Compilation messages appear in the inspector.",
 ])
 y=block(y,"Configure a block toolbar",[
     "Select one toolbar-equipped block and choose <b>Configure toolbar</b>. Choose the toolbar, page, and slot, then select a component or group and a supported action. Choose <b>Assign</b> to save it or <b>Clear slot</b> to remove it.",
 ])
-y=block(y,"Eye tracker setup",[
-    "Use <b>Get or update Tobii Game Hub</b> if Direct Tobii cannot use the runtime. Select <b>TrackIR 5</b> for the official TrackIR software link. The eye tracker reset binding also recenters Alt-mouse freelook and keeps third-person zoom distance.",
+
+finish(y)
+
+y=header(16,"Landing Assist","Match your ship connector to a parking connector in a local single-player save.","landing-assist")
+y=block(y,"Set up the display",[
+    "While seated, open <b>Landing Assist</b> and set <b>Detection range</b> from 10 to 100 m in 10 m steps. The default is 50 m. The optional <b>Parking Connector</b> name filter matches that phrase anywhere in your connector's name. It applies only to connectors on your grid.",
 ])
-y=block(y,"Saved profile warning",[
-    "If a profile cannot load, choose <b>Show compatibility details</b> to see the file path and the reason. SE2OCS preserves the affected file.",
+y=block(y,"Read the scope",[
+    "Move the red <b>Grid Connector</b> crosshair onto the fixed blue ship crosshair. The red ring tilts with the connector face, its brighter rim is nearer, and its tick marks the connector's top. Use the distance and pilot-axis bubbles to correct pitch, yaw, and roll. Aligned faces read 0 degrees.",
+    "Positive angles are clockwise when viewed from the left for pitch, from above for yaw, and from the seat looking forward for roll. Yellow <b>[LOCKABLE]</b> means SE2 permits locking. Precise alignment merges the crosshairs in green with <b>Ready to Lock</b>. Both cues use the normal SE2 connector lock control.",
+    "If no eligible connector is in range, the scope and bubbles clear and show <b>[NO PARKING CONNECTORS DETECTED]</b>.",
+])
+y=block(y,"Limit thrust on approach",[
+    "Check <b>Enable Landing Thrust Limit Assist</b> to cap maneuvering thrust when an eligible connector is in range. Automatic gravity support continues, and the limit leaves Boost Thrusters at full power. Normal thrust returns outside the range or when you clear the checkbox.",
+    "In <b>Landing Assist MFD Options</b>, enter a whole percentage from 1 to 100. The default is 5%. In <b>MFD Bindings</b>, assign <b>Toggle Landing Thrust Limit Assist</b> to an input.",
+])
+y=block(y,"Save settings",[
+    "In <b>Landing Assist MFD Options</b>, set colors, choose 5 to 20 updates per second (default 10), or turn off the yellow <b>[LOCKABLE]</b> cue. Landing Assist settings are saved for this grid.",
 ])
 finish(y)
+
+y=header(17,"Grid Cargo Manager","Assign cargo storage rules in a local single-player save.","cargo-manager")
+y=block(y,"Select and configure a container",[
+    "While seated, choose your grid or an accessible docked grid, then select a container. <b>Rename Container</b> changes its in-game name. Choose categories or items, or use <b>Player Managed</b> for manual transfers only. OCS shows <b>Changes to Container Saved</b> after SE2 confirms an edit.",
+    "The profile remembers the grid, container, and expanded categories. <b>Reset View to Default</b> restores the cargo view and keeps sorting settings and the Control Panel view.",
+    "Green <b>Conveyors - OK</b> means the container has a conveyor connection. Red <b>No Conveyors Connected</b> means none was found. Item filters and disconnected connectors can block individual routes.",
+])
+y=block(y,"Start and stop sorting",[
+    "<b>Enable Cargo Sorting on Grid</b> sorts between dedicated cargo containers, even with OCS closed or the seat empty. Reactor fuel, gas tanks, and cockpit inventories are excluded. <b>Disable Cargo Sorting on Grid</b> pauses that grid's rules and keeps assignments and quotas for later. An enabled docked grid can still use eligible containers on the disabled grid.",
+])
+y=block(y,"Set stocking quotas",[
+    "Select a container with specific item or category assignments and click <b>Set Quota</b>. Enter a target in inventory units for each item or leave it blank for no target. With sorting enabled, OCS pulls available stock up to the target. A quota does not eject existing surplus. <b>All</b>, <b>None</b>, and <b>Player Managed</b> cannot use quotas.",
+])
+y=block(y,"None · Keep this container empty",[
+    "<b>None</b> clears contents into matching storage first, then reachable unfiltered storage with room. Cargo stays put if no route or space is available. Use <b>None</b> for automated offloading after docking a mining ship to a receiving grid with a locked connector.",
+])
+y=block(y,"All · Normal cargo storage",[
+    "All works like standard storage. OCS can push overflow into it and does not pull items into it. Normal conveyor pulls still work. In-game sorter filters and direction take priority over OCS routing.",
+])
+finish(y)
+y=header(18,"Bindings and Ground Radar","Import a control scheme or view terrain under your ship.","import-bindings")
+y=block(y,"Import bindings from another game",[
+    "Beside <b>Add Custom Hardware</b>, click <b>Import Star Citizen / Elite Dangerous Bindings</b>. Choose a saved scheme, match the devices to OCS hardware slots, and create a profile. Use <b>Imported inputs</b> on each slot to detect controls, then save. Set up keyboard, mouse, and modifier combinations separately.",
+])
+
+y=block(y,"Clean Install",[
+    "Select <b>Clean Install</b> in Setup to uninstall the registered OCS version and use a fresh application folder. Close OCS and SE2 first. Setup sets aside the old telemetry cache and the first launch archives the old workspace settings.",
+    "Saved profiles and active bindings remain available. If the active bindings file is missing, OCS reopens the last-used saved profile, or uses the newest saved file if there is no last-used record.",
+])
+y=block(y,"Detecting switch positions",[
+    "To learn a toggle or lever detent, start in a different position and move to the labeled position. A VIRPIL OFF center needs a virtual button from the manufacturer's toggle decoding before Windows can detect it.",
+])
+y=block(y,"Ground Radar",[
+    "Open <b>Ground Radar</b> and select a detection range from 1 to 10 km. Higher settings cover more terrain. The 3D view overlays elevation contours on the heatmap and follows ship motion between updates. Above the selected range, the map fades into <b>[No Topography Detected]</b>.",
+    "Ground Radar shares the Radar contact filters and excludes moving grids. Terrain sampling pauses while no desktop MFD shows the page.",
+    "A red <b>Possible cave / tunnel</b> marker identifies a candidate opening based on terrain and voxel probes. These markers are hints for visual inspection.",
+])
+
+finish(y)
+y=header(19,"Player and Power Management","Review activity in the save and monitor grid resources.","management")
+y=block(y,"Player Management",[
+    "Open <b>Player Management</b> on the Home sidebar. OCS records activity by save and local player while telemetry is connected. The tracking date marks the start of this history.",
+    "See time in the save, on foot, aboard grids by name, in planetary gravity by planet, in zero gravity, and in mapped sectors as the game reports them. The screen also shows the native save type and current mission status when available.",
+    "OCS counts deaths it observes while connected. If SE2 supplies current objectives, the screen shows their IDs and states. Full mission history and Almagest progression remain under development.",
+])
+y=block(y,"Power Management",[
+    "Take a control seat and open <b>Grid Management</b>, then <b>Power Management</b>. Whole-grid electricity shows generation, battery discharge, requested demand, power served, and available output. Spare capacity is local available output minus local requested demand, with a minimum of zero.",
+    "Review battery charge, hydrogen and oxygen levels, and live storage flow. The estimated time to empty uses the recent rate of change in stored resources.",
+    "Docked grids list their owners, connector pairs, and power, oxygen, and hydrogen transfer direction where available. The connected simulation must expose the data for the screen to show it.",
+])
+y=block(y,"Stream to Cockpit",[
+    "In regular single-player SE2, take a control seat. Open Systems, Cargo, Mining, Connected Grids, Radio, GPS, or Combat on an OCS MFD. Click <b>Stream to Cockpit</b>, choose a surface on the current grid, and click <b>Start Stream</b>.",
+    "The game plugin updates the assigned LCD while you occupy that seat. Changing desktop pages leaves the feed running. Return to the same seat after reopening the save to resume. To restore the previous LCD text and content mode, select its assignment and click <b>Stop Stream</b>.",
+    "Use <b>Previous Page</b> or <b>Next Page</b> in the picker or bind them per MFD slot. Each LCD remembers its page and scrolls long text readouts independently.",
+])
+finish(y)
+y=header(20,"Review bindings and find files","Inspect the active profile and locate files from OCS.","binding-review")
+y=block(y,"Review Bindings",[
+    "In <b>Keybindings</b>, choose <b>Review Bindings</b> to list actions assigned more than once and the inputs that trigger them. Review works on the profile you are editing, including pending edits.",
+])
+y=block(y,"Open your profile folders",[
+    "In <b>Profile Manager</b>, choose <b>Open Profile Folder</b> for saved profiles or <b>Open Backup Profile Folder</b> for the configured backup location.",
+])
+y=block(y,"Find logs after a stutter",[
+    "In <b>App Settings</b>, choose <b>Open Log Folder</b> for the most recent game log or <b>Open Log Folders</b> to choose among game and desktop crash log folders. Include the approximate time and game edition when sharing a stutter report.",
+])
+finish(y)
+y=header(21,"Roadmap","Control Panel parity continues while later features are planned.","roadmap")
+roadmap = (root.parent / "ROADMAP.md").read_text(encoding="utf-8")
+sections = roadmap.split("\n## ")[1:]
+def roadmap_height(section):
+    title, _, body = section.partition("\n")
+    return sum(Paragraph(escape(text.strip()), styles[style]).wrap(246, 720)[1]
+               for text, style in [(title, "roadmap-title"), (body, "roadmap-body")]) + 13
+
+heights = [roadmap_height(section) for section in sections]
+split = min(range(1, len(sections)), key=lambda i: abs(sum(heights[:i]) - sum(heights[i:])))
+bottoms = []
+for left, column in [(48, sections[:split]), (318, sections[split:])]:
+    y = 630
+    for section in column:
+        title, _, body = section.partition("\n")
+        y = draw(escape(title), y, "roadmap-title", left=left, width=246) - 3
+        y = draw(escape(body.strip()), y, "roadmap-body", left=left, width=246) - 10
+    bottoms.append(y)
+finish(min(bottoms))
 page.save()
-(root / "Operator's Manual.version").write_text(version + "\n", encoding="utf-8")
+(output / "Operator's Manual.version").write_text(version + "\n", encoding="utf-8")
 
 
 

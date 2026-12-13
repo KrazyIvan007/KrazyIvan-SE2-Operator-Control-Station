@@ -17,8 +17,13 @@ public partial class MainWindow
 internal sealed partial class MfdCoordinator
 {
     private GridControlPanelWindow? controlPanel;
-    private readonly Dictionary<(string Grid, string Seat), HashSet<string>> expandedControlGroups = new();
-    private readonly Dictionary<(string Grid, string Seat), HashSet<string>> hiddenControlGroups = new();
+    internal GridManagementView GridView { get; private set; } = new();
+
+    internal void RestoreGridView(GridManagementView? view)
+    {
+        GridView = view ?? new();
+        controlPanel?.RestoreView(GridView);
+    }
 
     internal void OpenControlPanel(Window owner)
     {
@@ -29,24 +34,50 @@ internal sealed partial class MfdCoordinator
             return;
         }
 
-        var window = new GridControlPanelWindow(telemetryPath + ".control-panel-command.json", expandedControlGroups, hiddenControlGroups)
+        var window = new GridControlPanelWindow(telemetryPath + ".control-panel-command.json", GridView, () => Changed?.Invoke())
         {
             Owner = owner
         };
         controlPanel = window;
         window.Closed += (_, _) => controlPanel = null;
+        if (owner is MainWindow main) main.TrackWorkspaceWindow(MainWindow.GridPlacement, window);
         window.Show();
         var (frame, status) = ReadTelemetry();
         window.Refresh(frame, status);
     }
 }
 
-internal sealed class GridControlPanelWindow : Window
+internal sealed class GridManagementView
+{
+    public string Search { get; set; } = "";
+    public string[] Filters { get; set; } = [];
+    public Dictionary<string, GridControlView> ControlViews { get; set; } = new(StringComparer.Ordinal);
+    public int Tab { get; set; }
+    public Dictionary<string, HashSet<string>> Expanded { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, HashSet<string>> Hidden { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, bool>> SearchExpansion { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, CargoManagementView> Cargo { get; set; } = new(StringComparer.Ordinal);
+}
+
+internal sealed class GridControlView
+{
+    public string Search { get; set; } = "";
+    public string[] Filters { get; set; } = [];
+}
+
+internal sealed class CargoManagementView
+{
+    public int? Grid { get; set; }
+    public string? Container { get; set; }
+    public HashSet<string> ExpandedCategories { get; set; } = new(StringComparer.Ordinal);
+}
+
+internal sealed partial class GridControlPanelWindow : Window
 {
     private sealed record Equipment(string Id, string Name, string Type, string? IconPath,
         bool? Enabled = null, string? Mode = null, int? X = null, int? Z = null, BlockSetting[]? Settings = null, ToolbarSlot[]? Toolbars = null);
     private sealed record BlockSetting(string Id, string Label, string Value, string[]? Choices,
-        double? Minimum, double? Maximum, int? TextLimit);
+        double? Minimum, double? Maximum, int? TextLimit, Dictionary<string, string>? ChoiceLabels = null);
     private sealed record ToolbarSlot(int Toolbar, int Page, int Slot, string Label);
     private sealed record ToolbarAction(string Id, string Label, string Capability);
     private sealed record ToolbarTarget(string Id, string Label, bool IsGroup, Equipment[] Items);
@@ -62,12 +93,14 @@ internal sealed class GridControlPanelWindow : Window
     private static readonly Brush Muted = (Brush)Application.Current.FindResource("Muted");
 
     private readonly string commandPath;
-    private readonly Dictionary<(string Grid, string Seat), HashSet<string>> rememberedExpansion;
-    private readonly Dictionary<(string Grid, string Seat), HashSet<string>> rememberedHiddenGroups;
+    private GridManagementView view;
+    private GridControlView controlView = new();
+    private string? controlViewGrid;
+    private readonly Action viewChanged;
+    private bool restoringView;
     private readonly Dictionary<string, ImageSource?> icons = new(StringComparer.OrdinalIgnoreCase);
     private readonly ListBox groups = new() { SelectionMode = SelectionMode.Extended };
     private readonly Dictionary<string, CheckBox> filters = new();
-    private readonly Dictionary<string, bool> searchExpansion = new();
     private readonly StackPanel controls = new();
     private readonly Canvas map = new() { Background = Shell, MinHeight = 200, ClipToBounds = true };
     private bool updatingFilters;
@@ -83,7 +116,7 @@ internal sealed class GridControlPanelWindow : Window
 
     private readonly TextBox search = new() { MinHeight = 28, VerticalContentAlignment = VerticalAlignment.Center };
     private readonly ListBox equipment = new() { SelectionMode = SelectionMode.Extended };
-    private readonly TextBlock gridLabel = new() { FontSize = 19, FontWeight = FontWeights.SemiBold };
+    private readonly TextBlock gridLabel = new() { FontSize = 19, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White };
     private readonly TextBlock status = new() { Foreground = Muted, TextWrapping = TextWrapping.Wrap };
     private readonly Button renameGroup;
     private readonly Button ungroup;
@@ -100,14 +133,14 @@ internal sealed class GridControlPanelWindow : Window
     private (string Id, long Since, string Grid, string Seat)? pending;
     private string? feedback;
     private string connection = "Waiting for Space Engineers 2";
+    private string? gridManagementUnavailable;
 
-    internal GridControlPanelWindow(string commandPath, Dictionary<(string Grid, string Seat), HashSet<string>> expansion,
-        Dictionary<(string Grid, string Seat), HashSet<string>>? hiddenGroups = null)
+    internal GridControlPanelWindow(string commandPath, GridManagementView view, Action viewChanged)
     {
         this.commandPath = commandPath;
-        rememberedExpansion = expansion;
-        rememberedHiddenGroups = hiddenGroups ?? new();
-        Title = "SE2OCS Control Panel";
+        this.view = view;
+        this.viewChanged = viewChanged;
+        Title = "SE2OCS Grid Management";
         Width = 1360;
         Height = 780;
         MinWidth = 640;
@@ -116,12 +149,21 @@ internal sealed class GridControlPanelWindow : Window
         Foreground = Text;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var layout = new DockPanel { Margin = new Thickness(16) };
-        Content = layout;
+        var tabs = BuildGridManagementTabs(layout);
+        Content = tabs;
 
         var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(heading, Dock.Top);
         heading.Children.Add(gridLabel);
         var searchRow = new DockPanel { Margin = new Thickness(0, 8, 0, 6) };
+        var clearSearch = ActionButton("Clear Search", () =>
+        {
+            search.Clear();
+            search.Focus();
+        });
+        clearSearch.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(clearSearch, Dock.Left);
+        searchRow.Children.Add(clearSearch);
         var searchLabel = new Label { Content = "_Search", Target = search, Foreground = Text,
             Padding = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(searchLabel, Dock.Left);
@@ -143,6 +185,10 @@ internal sealed class GridControlPanelWindow : Window
             filterRow.Children.Add(filter);
         }
         heading.Children.Add(filterRow);
+        var reset = ActionButton("Reset View to Default", ResetView);
+        reset.HorizontalAlignment = HorizontalAlignment.Left;
+        reset.Margin = new Thickness(0, 0, 0, 8);
+        heading.Children.Add(reset);
         heading.Children.Add(status);
         layout.Children.Add(heading);
 
@@ -168,7 +214,7 @@ internal sealed class GridControlPanelWindow : Window
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         var inspector = new StackPanel { Margin = new Thickness(10) };
         inspector.Children.Add(controls);
-        var mapLabel = new TextBlock { Text = "Ship map (top view)", Margin = new Thickness(0, 12, 0, 6) };
+        var mapLabel = new TextBlock { Text = "Ship map (top view)", Foreground = Brushes.White, Margin = new Thickness(0, 12, 0, 6) };
         inspector.Children.Add(mapLabel);
         inspector.Children.Add(map);
         var inspectorScroll = new ScrollViewer { Content = inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
@@ -178,10 +224,21 @@ internal sealed class GridControlPanelWindow : Window
 
         search.TextChanged += (_, _) =>
         {
-            searchExpansion.Clear();
+            if (restoringView) return;
+            controlView.Search = search.Text;
+            if (report is { } current) view.SearchExpansion.Remove(current.SeatId);
+            RememberControlView();
             Rebuild(preserveSelection: true);
             SynchronizeActions();
+            viewChanged();
         };
+        tabs.SelectionChanged += (_, args) =>
+        {
+            if (restoringView || args.Source != tabs) return;
+            view.Tab = tabs.SelectedIndex;
+            viewChanged();
+        };
+        RestoreView(view);
         groups.SelectionChanged += (_, _) => SynchronizeActions();
         equipment.SelectionChanged += (_, _) => SynchronizeActions();
         gridLabel.Text = "Control Panel";
@@ -192,7 +249,8 @@ internal sealed class GridControlPanelWindow : Window
     private static Border Section(string title, Control list, params Button[] actions)
     {
         var body = new DockPanel { Margin = new Thickness(10) };
-        var label = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+        var label = new TextBlock { Text = title, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 8) };
         DockPanel.SetDock(label, Dock.Top);
         body.Children.Add(label);
         var buttons = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
@@ -218,6 +276,12 @@ internal sealed class GridControlPanelWindow : Window
     {
         connection = connectionStatus;
         live = connectionStatus == "Connected";
+        gridManagementUnavailable = live && frame is { } statusFrame &&
+            statusFrame.TryGetProperty("GridManagementUnavailable", out var reason) && reason.ValueKind == JsonValueKind.String
+            ? reason.GetString()
+            : null;
+        RefreshCargoManager(live ? frame : null);
+        powerPane.Refresh(live ? frame : null);
         Report? current = null;
         string? signature = null;
         if (frame is { } snapshot && snapshot.TryGetProperty("ControlPanel", out var panel) &&
@@ -241,6 +305,12 @@ internal sealed class GridControlPanelWindow : Window
             current.GridId == report.GridId && current.SeatId == report.SeatId;
         if (current != null && report != null && !sameSeat) feedback = null;
         report = current;
+        if (current != null && current.GridId != controlViewGrid)
+        {
+            SelectControlView(current.GridId);
+            RestoreControlView();
+            viewChanged();
+        }
         gridLabel.Text = current != null && frame is { } data
             ? GridHeading(data) : "Control Panel";
 
@@ -278,7 +348,7 @@ internal sealed class GridControlPanelWindow : Window
 
     private void ChangeFilter(string label)
     {
-        if (updatingFilters) return;
+        if (updatingFilters || restoringView) return;
         updatingFilters = true;
         try
         {
@@ -295,6 +365,83 @@ internal sealed class GridControlPanelWindow : Window
         finally { updatingFilters = false; }
         Rebuild(preserveSelection: true);
         SynchronizeActions();
+        controlView.Filters = filters.Where(pair => pair.Key != "All" && pair.Value.IsChecked == true)
+            .Select(pair => pair.Key).ToArray();
+        RememberControlView();
+        viewChanged();
+    }
+
+    internal void RestoreView(GridManagementView settings)
+    {
+        view = settings;
+        view.ControlViews ??= new(StringComparer.Ordinal);
+        view.Expanded ??= new(StringComparer.Ordinal);
+        view.Hidden ??= new(StringComparer.Ordinal);
+        view.SearchExpansion ??= new(StringComparer.Ordinal);
+        view.Cargo ??= new(StringComparer.Ordinal);
+        SelectControlView(report?.GridId);
+        RestoreControlView();
+        restoringView = true;
+        try
+        {
+            if (Content is TabControl tabs) tabs.SelectedIndex = view.Tab == 1 ? 1 : 0;
+            RestoreCargoView();
+        }
+        finally { restoringView = false; }
+    }
+
+    private void RestoreControlView()
+    {
+        restoringView = true;
+        try
+        {
+            search.Text = controlView.Search ?? "";
+            var selected = (controlView.Filters ?? []).Where(label => label != "All" && filters.ContainsKey(label)).ToHashSet();
+            foreach (var (label, filter) in filters)
+                filter.IsChecked = label == "All" ? selected.Count == 0 : selected.Contains(label);
+        }
+        finally { restoringView = false; }
+        Rebuild(preserveSelection: false);
+        SynchronizeActions();
+    }
+
+    private void SelectControlView(string? grid)
+    {
+        controlViewGrid = grid;
+        if (grid != null && view.ControlViews.TryGetValue(grid, out var saved) && saved != null)
+        {
+            controlView = saved;
+            return;
+        }
+        controlView = view.ControlViews.Count == 0
+            ? new GridControlView { Search = view.Search, Filters = view.Filters }
+            : new();
+        if (grid != null) RememberControlView();
+    }
+
+    private void RememberControlView()
+    {
+        if (controlViewGrid is { } grid) view.ControlViews[grid] = controlView;
+        else
+        {
+            view.Search = controlView.Search;
+            view.Filters = controlView.Filters;
+        }
+    }
+
+    private void ResetView()
+    {
+        controlView.Search = "";
+        controlView.Filters = [];
+        if (report is { } current)
+        {
+            view.SearchExpansion.Remove(current.SeatId);
+            view.Expanded.Remove(current.SeatId);
+            view.Hidden.Remove(current.SeatId);
+        }
+        RememberControlView();
+        RestoreControlView();
+        viewChanged();
     }
 
     private bool FilterEnabled(string label) => filters[label].IsChecked == true;
@@ -314,11 +461,11 @@ internal sealed class GridControlPanelWindow : Window
             groups.Items.Clear();
             equipment.Items.Clear();
             if (report is not { } current) return;
-            var key = (current.GridId, current.SeatId);
-            if (!rememberedExpansion.TryGetValue(key, out var expanded))
-                rememberedExpansion[key] = expanded = new HashSet<string>(StringComparer.Ordinal);
-            if (!rememberedHiddenGroups.TryGetValue(key, out var hidden))
-                rememberedHiddenGroups[key] = hidden = new HashSet<string>(StringComparer.Ordinal);
+            var key = current.SeatId;
+            if (!view.Expanded.TryGetValue(key, out var expanded) || expanded == null)
+                view.Expanded[key] = expanded = new HashSet<string>(StringComparer.Ordinal);
+            if (!view.Hidden.TryGetValue(key, out var hidden) || hidden == null)
+                view.Hidden[key] = hidden = new HashSet<string>(StringComparer.Ordinal);
             var byId = current.Items.ToDictionary(item => item.Id, StringComparer.Ordinal);
             var groupIds = current.Groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var sortedGroups = current.Groups.OrderBy(group => group.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
@@ -326,6 +473,8 @@ internal sealed class GridControlPanelWindow : Window
             var visited = new HashSet<string>(StringComparer.Ordinal);
             string query = search.Text.Trim();
             bool filtering = query.Length > 0;
+            if (!view.SearchExpansion.TryGetValue(key, out var searchExpansion) || searchExpansion == null)
+                searchExpansion = new(StringComparer.Ordinal);
             bool Matches(string? value) => value?.Contains(query, StringComparison.CurrentCultureIgnoreCase) == true;
             bool MatchesEquipment(Equipment item) => Matches(item.Name) || Matches(item.Type);
             var matchingGroupMembers = new HashSet<string>(StringComparer.Ordinal);
@@ -409,16 +558,35 @@ internal sealed class GridControlPanelWindow : Window
                     bool selected = false;
                     if (node.Tag is EquipmentGroup group)
                     {
-                        var toggle = new Button { Content = node.IsExpanded ? "▾" : "▸", Width = 24, IsEnabled = node.Items.Count > 0,
-                            Focusable = false, Margin = new Thickness(0, 0, 5, 0) };
-                        System.Windows.Automation.AutomationProperties.SetName(toggle, (node.IsExpanded ? "Collapse " : "Expand ") + group.Name);
+                        string toggleLabel = (node.IsExpanded ? "Collapse " : "Expand ") + group.Name;
+                        var arrow = new System.Windows.Shapes.Path
+                        {
+                            Data = Geometry.Parse(node.IsExpanded ? "M 1,3.5 L 6,8.5 L 11,3.5" : "M 3.5,1 L 8.5,6 L 3.5,11"),
+                            Stroke = node.HasItems ? MfdDisplayWindow.Accent : Muted,
+                            StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round,
+                            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                            IsHitTestVisible = false
+                        };
+                        var arrowSlot = new Canvas { Width = 12, Height = 12, IsHitTestVisible = false };
+                        arrowSlot.Children.Add(arrow);
+                        var toggle = new Button
+                        {
+                            Content = arrowSlot, Width = 24, IsEnabled = node.HasItems, Focusable = false,
+                            Padding = new Thickness(0), Margin = new Thickness(0, 0, 5, 0), ToolTip = toggleLabel
+                        };
+                        System.Windows.Automation.AutomationProperties.SetName(toggle, toggleLabel);
                         toggle.Click += (_, _) =>
                         {
                             if (node.IsExpanded) expanded.Remove(group.Id);
                             else expanded.Add(group.Id);
-                            searchExpansion[group.Id] = !node.IsExpanded;
+                            if (filtering)
+                            {
+                                searchExpansion[group.Id] = !node.IsExpanded;
+                                view.SearchExpansion[key] = searchExpansion;
+                            }
                             Rebuild(preserveSelection: true);
                             SynchronizeActions();
+                            viewChanged();
                         };
                         var groupDetails = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                         groupDetails.Children.Add(new TextBlock { Text = group.Name, Foreground = Text });
@@ -438,6 +606,7 @@ internal sealed class GridControlPanelWindow : Window
                             try { PopulateEquipment(selection); }
                             finally { rebuilding = false; }
                             SynchronizeActions();
+                            viewChanged();
                         }
                         hide.Checked += (_, _) => UpdateHiddenMembers();
                         hide.Unchecked += (_, _) => UpdateHiddenMembers();
@@ -528,7 +697,7 @@ internal sealed class GridControlPanelWindow : Window
         addItems.IsEnabled = ready && group != null && selected.Any(item => !group.ItemIds.Contains(item.Id));
         removeItems.IsEnabled = ready && group != null && selected.Any(item => group.ItemIds.Contains(item.Id));
         UpdateInspector(ready);
-        status.Text = pending != null ? "Waiting for SE2 to confirm…" : feedback ??
+        status.Text = pending != null ? "Waiting for SE2 to confirm…" : gridManagementUnavailable ?? feedback ??
             (report != null
                 ? live
                     ? groups.Items.Count == 0 && equipment.Items.Count == 0 && !string.IsNullOrWhiteSpace(search.Text)
@@ -566,11 +735,13 @@ internal sealed class GridControlPanelWindow : Window
             inspectorKey = signature;
             controls.Children.Clear();
             string title = selected.Length switch { 0 => "Select equipment", 1 => selected[0].Name, _ => $"{selected.Length} components" };
-            controls.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            controls.Children.Add(new TextBlock { Text = title, Foreground = Brushes.White, FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap });
             void AddSetting(string label, string action, string?[] values, params (string Label, string Value)[] options)
             {
                 string? common = values.Distinct().Count() == 1 ? values[0] : null;
-                controls.Children.Add(new TextBlock { Text = label + (common == null ? " · Mixed" : ""), Margin = new Thickness(0, 8, 0, 3) });
+                controls.Children.Add(new TextBlock { Text = label + (common == null ? " · Mixed" : ""),
+                    Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 3) });
                 var row = new WrapPanel();
                 foreach (var option in options)
                 {
@@ -704,18 +875,45 @@ internal sealed class GridControlPanelWindow : Window
         }
         if (setting.Id == "script-operation" && ids.Length != 1) return;
         string? common = selected.All(item => item.Value == setting.Value) ? setting.Value : null;
+        string? caption = common != null ? setting.ChoiceLabels?.GetValueOrDefault(common) ?? common : null;
         var heading = new TextBlock
         {
-            Text = $"{setting.Label} · {common ?? "Mixed"}",
+            Text = $"{setting.Label} · {caption ?? "Mixed"}",
+            Foreground = Brushes.White,
             Margin = new Thickness(0, 8, 0, 3),
             TextWrapping = TextWrapping.Wrap
         };
         controls.Children.Add(heading);
         if (setting.Choices is { } choices)
         {
+            var applicable = choices.Where(choice =>
+                selected.All(item => item.Choices?.Contains(choice, StringComparer.Ordinal) == true)).ToArray();
+            if (setting.ChoiceLabels is { } labels)
+            {
+                var options = new ComboBox
+                {
+                    ItemsSource = applicable.Select(key => new KeyValuePair<string, string>(key, labels.GetValueOrDefault(key) ?? key))
+                        .OrderBy(pair => pair.Value, StringComparer.CurrentCultureIgnoreCase).ToArray(),
+                    DisplayMemberPath = "Value", SelectedValuePath = "Key",
+                    SelectedValue = common, IsEnabled = ready && applicable.Length > 0
+                };
+                System.Windows.Automation.AutomationProperties.SetName(options, setting.Label);
+                var apply = ActionButton("Apply", () =>
+                {
+                    if (options.SelectedValue is string choice)
+                        Send("SetSetting", name: setting.Id, itemIds: ids, value: choice);
+                });
+                apply.IsEnabled = false;
+                options.SelectionChanged += (_, _) => apply.IsEnabled = ready && options.SelectedValue is string value && value != common;
+                var catalogRow = new DockPanel();
+                DockPanel.SetDock(apply, Dock.Right);
+                catalogRow.Children.Add(apply);
+                catalogRow.Children.Add(options);
+                controls.Children.Add(catalogRow);
+                return;
+            }
             var row = new WrapPanel();
-            foreach (string choice in choices.Where(choice =>
-                         selected.All(item => item.Choices?.Contains(choice, StringComparer.Ordinal) == true)))
+            foreach (string choice in applicable)
             {
                 var button = ActionButton(choice, () => Send("SetSetting", name: setting.Id, itemIds: ids, value: choice));
                 button.IsEnabled = ready && common != choice &&

@@ -12,6 +12,8 @@ internal static class HatOrbit
     private static Feature feature=null!;
     private static FieldInfo definition=null!;
     private static ThirdPersonCameraComponent? camera;
+    private static bool modifierRequested;
+    private static bool simulatedFreeLook;
     private static bool active;
     private static bool freeLookRequested;
     private static long previousFrame;
@@ -23,20 +25,59 @@ internal static class HatOrbit
         feature=Feature.Define("Third-person whole-hat orbit",f =>
         {
             definition=f.NeedField(type,"_definition")!;
+            f.NeedField(type, "_lastFreeLookTime");
             f.Postfix(type,"OnAddedToScene",typeof(HatOrbit),nameof(Added));
             f.Prefix(type,"OnBeforeRemovedFromScene",typeof(HatOrbit),nameof(Removed));
+            var freeLookArgs = new[] { typeof(bool), typeof(ControlActivation) };
+            const string freeLookHandler = "<PrepareInputContext>g__FreeLook|100_2";
+            f.Prefix(type, freeLookHandler, typeof(HatOrbit), nameof(BeforeFreeLook), freeLookArgs);
+            f.Postfix(type, freeLookHandler, typeof(HatOrbit), nameof(AfterFreeLook), freeLookArgs);
         });
     }
 
-    private static void Added(ThirdPersonCameraComponent __instance) => camera=__instance;
+    private static void Added(ThirdPersonCameraComponent __instance)
+    {
+        camera = __instance;
+        simulatedFreeLook = false;
+        modifierRequested = false;
+    }
     private static void Removed(ThirdPersonCameraComponent __instance)
     {
-        if (ReferenceEquals(camera,__instance)) camera=null;
+        if (!ReferenceEquals(camera, __instance)) return;
+        camera = null;
+        simulatedFreeLook = false;
+        modifierRequested = false;
+    }
+
+    internal static void SetModifierRequested(bool requested) => modifierRequested = requested;
+
+    private static void BeforeFreeLook(ThirdPersonCameraComponent __instance, bool __0,
+        bool ____freeLook, ref DateTime ____lastFreeLookTime, out DateTime? __state)
+    {
+        __state = null;
+        if (!ReferenceEquals(camera, __instance) || __0 == ____freeLook) return;
+        if (__0)
+        {
+            simulatedFreeLook = modifierRequested;
+            return;
+        }
+        if (!simulatedFreeLook) return;
+        simulatedFreeLook = false;
+        // SE2 treats two quick free-look releases as a camera reset, including distance.
+        // Let native release clean up the modifier without contributing to the double tap.
+        __state = ____lastFreeLookTime;
+        ____lastFreeLookTime = DateTime.MinValue;
+    }
+
+    private static void AfterFreeLook(ref DateTime ____lastFreeLookTime, DateTime? __state)
+    {
+        if (__state is { } previous) ____lastFreeLookTime = previous;
     }
 
     public static Frame? Read(HosasSettings settings,IEnumerable<VkbDevices.Device> devices,bool focused,bool inCockpit,
         IReadOnlySet<string> buttons)
     {
+        CameraZoomRate.SetInput(0);
         var now=Environment.TickCount64;
         var seconds=Math.Clamp((now-previousFrame)/1000f,.002f,.04f);
         previousFrame=now;
@@ -73,6 +114,7 @@ internal static class HatOrbit
         var zoomAction = zoom != 0 && freeLookRequested ? config.ThirdPersonZoomChange?.Guid : null;
         active=wantsOrbit;
         freeLookRequested=true;
-        return new Frame(config.FreeLookModifier.Guid,pointer,delta*seconds*660,zoomAction,zoom);
+        return new Frame(config.FreeLookModifier.Guid,pointer,delta*seconds*660,zoomAction,
+            CameraZoomRate.SetInput(zoomAction.HasValue ? zoom : 0));
     }
 }

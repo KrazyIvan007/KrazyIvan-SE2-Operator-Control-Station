@@ -26,6 +26,7 @@ internal static class ControlPanelTelemetry
         string? Action, string? ItemId, string? GroupId, string? Name, string[]? ItemIds, string? Value, string[]? GroupIds, string? Expected, string? TargetId);
     private sealed record BlockId(string Value);
     private sealed record Icon(string? Path);
+    private sealed record CommandReceipt(string GridId, string SeatId, string Id, string? Error);
 
     private static readonly ConditionalWeakTable<Entity, BlockId> ItemIds = new();
     private static readonly ConditionalWeakTable<CubeBlockDefinition, Icon> Icons = new();
@@ -33,6 +34,8 @@ internal static class ControlPanelTelemetry
     private static ControlPanelReport? _report;
     private static long _nextCapture;
     private static string? _captureError;
+    private static readonly HashSet<Guid> ClaimedCommands = [];
+    private static CommandReceipt? _lastReceipt;
 
     internal static ControlPanelReport? Capture(CubeGridComponent? serverGrid, string? gridId, string? seatId,
         string telemetryPath)
@@ -77,15 +80,14 @@ internal static class ControlPanelTelemetry
                 equipment[GetItemId(functional.Entity)] = functional;
             }
 
-            var commandId = _report?.LastCommandId;
-            var commandError = _report?.LastCommandError;
             var path = telemetryPath + ".control-panel-command.json";
             if (ReadCommand(path, out var writtenAt) is { CommandId: { } id } command &&
-                Guid.TryParseExact(id, "N", out _) && id != commandId)
+                Guid.TryParseExact(id, "N", out var key) && ClaimCommand(key))
             {
-                commandId = id;
+                string? commandError;
+                var age = DateTime.UtcNow - writtenAt;
                 if (command.GridId != gridId || command.SeatId != seatId ||
-                    DateTime.UtcNow - writtenAt > TimeSpan.FromSeconds(15))
+                    age < TimeSpan.Zero || age > TimeSpan.FromSeconds(15))
                     commandError = "The request expired or the occupied control seat changed.";
                 else
                 {
@@ -96,6 +98,7 @@ internal static class ControlPanelTelemetry
                         commandError = "Space Engineers 2 could not complete the request.";
                     }
                 }
+                _lastReceipt = new(gridId, seatId, id, commandError);
             }
 
             var items = new List<ControlPanelItem>(equipment.Count);
@@ -115,7 +118,9 @@ internal static class ControlPanelTelemetry
                 AddGroup(group, null, equipment, groupRows);
 
             _captureError = null;
-            return _report = new(gridId, seatId, items.ToArray(), groupRows.ToArray(), commandId, commandError, footprint.ToArray(), ControlPanelToolbars.AvailableActions);
+            var receipt = _lastReceipt is { } handled && handled.GridId == gridId && handled.SeatId == seatId ? handled : null;
+            return _report = new(gridId, seatId, items.ToArray(), groupRows.ToArray(), receipt?.Id, receipt?.Error,
+                footprint.ToArray(), ControlPanelToolbars.AvailableActions);
         }
         catch (Exception ex)
         {
@@ -127,6 +132,9 @@ internal static class ControlPanelTelemetry
             return _report;
         }
     }
+
+    // Retain identities for the game process, even if the displayed grid or its snapshot changes.
+    internal static bool ClaimCommand(Guid id) => ClaimedCommands.Add(id);
 
     private static string GetItemId(Entity entity) =>
         ItemIds.GetValue(entity, static _ => new(Guid.NewGuid().ToString("N"))).Value;

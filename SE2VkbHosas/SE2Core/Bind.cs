@@ -36,7 +36,7 @@ internal static class Bind
     public static MethodBase? Method(Type? type, string names, Type[]? args, Func<MethodBase, bool>? pick, out string? why)
     {
         if (type == null) { why = $"{names}: declaring type missing"; return null; }
-        foreach (var name in Names(names))
+        foreach (var name in MethodNames(names))
         {
             var found = Candidates(type, name).ToList();
             if (args != null)
@@ -58,12 +58,19 @@ internal static class Bind
     public static List<MethodBase> Methods(Type? type, string names, Func<MethodBase, bool>? pick)
     {
         if (type == null) return new();
-        foreach (var name in Names(names))
+        foreach (var name in MethodNames(names))
         {
             var found = Candidates(type, name).Where(m => pick == null || pick(m)).ToList();
             if (found.Count > 0) return found;
         }
         return new();
+    }
+
+    private static IEnumerable<string> MethodNames(string names)
+    {
+        // Compiler-generated local functions can contain a literal alternative-name separator.
+        if (names.Contains('|')) yield return names;
+        foreach (var name in Names(names)) yield return name;
     }
 
     public static FieldInfo? Field(Type? type, string names, out string? why)

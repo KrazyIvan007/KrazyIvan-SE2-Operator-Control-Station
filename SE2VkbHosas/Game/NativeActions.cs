@@ -21,7 +21,10 @@ internal sealed class NativeActions
     {
         if (processor is not ActionInputProcessorBaseComponent input
             || (input.InputMode & IInputProcessor.InputModeEnum.Simulated) == 0)
+        {
+            HatOrbit.SetModifierRequested(false);
             return;
+        }
         if (!ReferenceEquals(input,previous))
         {
             active.Clear();
@@ -62,6 +65,7 @@ internal sealed class NativeActions
                 if (reported.Add(missing)) Log.Write($"SE2 action {missing} has no control mapping in the game.");
         }
 
+        HatOrbit.SetModifierRequested(orbit != null && desired.Keys.Any(action => action.Guid == orbit.Modifier));
         foreach (var action in active.Keys.Except(desired.Keys).ToArray())
         {
             if (input.Mapping.ContainsAction(action)) input.Release(action);

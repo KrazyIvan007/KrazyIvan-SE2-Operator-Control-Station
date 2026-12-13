@@ -6,10 +6,13 @@ namespace VkbHosasControl;
 internal sealed class MfdNavigation
 {
     private readonly string commandPath;
+    private readonly string cockpitCommandPath;
     private string? pendingId;
     private string? pendingWorld;
+    private string? pendingAction;
     private long pendingSince;
     private string? feedback;
+    internal GpsHistory History { get; }
 
     internal Dictionary<string, HashSet<string>> Frequencies { get; set; } = new(StringComparer.Ordinal);
     internal Dictionary<string, HashSet<string>> GpsSectors { get; set; } = new(StringComparer.Ordinal);
@@ -29,7 +32,12 @@ internal sealed class MfdNavigation
         else GpsSectors[world] = selected;
     }
 
-    internal MfdNavigation(string telemetryPath) => commandPath = telemetryPath + ".gps-command.json";
+    internal MfdNavigation(string telemetryPath)
+    {
+        commandPath = telemetryPath + ".gps-command.json";
+        cockpitCommandPath = telemetryPath + ".cockpit-command.json";
+        History = new(telemetryPath + ".gps-history.json");
+    }
 
     internal HashSet<string>? Selected(string world) => Frequencies.GetValueOrDefault(world);
 
@@ -45,6 +53,26 @@ internal sealed class MfdNavigation
 
     internal void ClearSelected(string world) => Frequencies.Remove(world);
 
+    internal string SendCockpitStream(string context, string? screen, string? page, int slot, int direction = 0)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string staging = cockpitCommandPath + "." + id + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(cockpitCommandPath)!);
+            File.WriteAllText(staging, JsonSerializer.Serialize(new
+            {
+                Context = context, CommandId = id, Screen = screen, Page = page, Slot = slot, Direction = direction
+            }));
+            File.Move(staging, cockpitCommandPath);
+            return id;
+        }
+        finally
+        {
+            if (File.Exists(staging)) File.Delete(staging);
+        }
+    }
+
     internal (bool Busy, string? Text) Status(JsonElement? gps)
     {
         string world = MfdDisplayWindow.String(gps, "WorldId");
@@ -59,7 +87,9 @@ internal sealed class MfdNavigation
             {
                 pendingId = null;
                 string error = MfdDisplayWindow.String(gps, "LastCommandError");
-                feedback = string.IsNullOrWhiteSpace(error) ? "GPS updated in SE2." : error;
+                feedback = string.IsNullOrWhiteSpace(error)
+                    ? pendingAction == "ShareFaction" ? "GPS shared with your faction in SE2." : "GPS updated in SE2."
+                    : error;
             }
             else if (Environment.TickCount64 - pendingSince >= 15000)
             {
@@ -71,10 +101,12 @@ internal sealed class MfdNavigation
     }
 
     internal bool Send(JsonElement? gps, string action, string? id = null, string? name = null,
-        double? x = null, double? y = null, double? z = null, bool? visible = null)
+        double? x = null, double? y = null, double? z = null, bool? visible = null, string? groupId = null)
     {
         string world = MfdDisplayWindow.String(gps, "WorldId");
         if (world.Length == 0 || Status(gps).Busy) return false;
+        if (action == "ShareFaction" && MfdDisplayWindow.Bool(gps, "FactionSharing") != true)
+            return false;
         string commandId = Guid.NewGuid().ToString("N");
         string temporary = commandPath + "." + commandId + ".tmp";
         pendingWorld = world;
@@ -84,10 +116,11 @@ internal sealed class MfdNavigation
             File.WriteAllText(temporary, JsonSerializer.Serialize(new
             {
                 WorldId = world, CommandId = commandId, Action = action, Id = id, Name = name,
-                X = x, Y = y, Z = z, Visible = visible
+                X = x, Y = y, Z = z, Visible = visible, GroupId = groupId
             }));
             File.Move(temporary, commandPath);
             pendingId = commandId;
+            pendingAction = action;
             pendingSince = Environment.TickCount64;
             feedback = null;
             return true;

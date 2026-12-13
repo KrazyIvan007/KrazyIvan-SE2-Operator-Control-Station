@@ -1,4 +1,4 @@
-# KrazyIvan's SE2 Controls
+# KrazyIvan's SE2 Operator Control Station
 
 A Windows control station for **Space Engineers 2**. Configure dual sticks, HOTAS, pedals, wheels, panels, and gamepads for piloting ships and driving vehicles. Save your setup as a profile and launch SE2 with the included input and flight telemetry plugins.
 
@@ -9,7 +9,7 @@ A Windows control station for **Space Engineers 2**. Configure dual sticks, HOTA
 1. Open the **Releases** tab and download the latest **Windows x64 Setup EXE** or **Windows x64 Release ZIP**. If you choose the ZIP, extract it and run the included Setup EXE. The ZIP also contains the Operator's Manual.
 2. Open **KrazyIvan's SE2 Controls** from Start. Setup also offers a desktop shortcut.
 3. Open **Hardware setup**, choose the model for each slot, and click **Identify** while moving a control on that device.
-4. Assign your axes, buttons, and hats. Click **Save Changes**, then **Launch Space Engineers 2**. If Steam is configured to launch SE2 through SE2PL, choose **Launch through SE2PL** in OCS. For the combined SE2PL test build, enable `SE2OCS.dll` in the loader. For the standalone build, enable the separate input and telemetry plugins.
+4. Assign your axes, buttons, and hats. Click **Save Changes**, then **Launch Space Engineers 2**. If Steam is configured to launch SE2 through SE2PL, choose **Launch through SE2PL** in OCS. In SE2PL, enable the single combined SE2OCS listing. It can start the installed desktop app or offer to install or update it from GitHub.
 
 For an update, close the app and game, then run the newer installer over the existing installation. Setup can back up existing profiles to a folder you choose. To uninstall, use **Windows Settings → Apps → Installed apps**. Profiles and backups stay in place.
 
@@ -26,11 +26,11 @@ For an update, close the app and game, then run the newer installer over the exi
 
 ## Control Panel
 
-Open **Control Panel** beside **Flight MFDs** while occupying a seat in a single-player save. Search by group, component, or type and combine category filters. Select multiple items with Ctrl-click or Shift-click. The ship map highlights the selected equipment. Rename equipment and groups, use **Bulk rename** for multiple components, and edit group membership. Click a selected group to deselect it. **Hide Components from Equip List** keeps a group's members in the group view and hides them from the main equipment list. Group expansion and visibility are remembered per seat for the app session.
+Open **Grid Management** from Home, then select **Control Panel** while occupying a seat in a single-player save. Search by group, component, or type and combine category filters. Select multiple items with Ctrl-click or Shift-click. The ship map highlights the selected equipment. Rename equipment and groups, use **Bulk rename** for multiple components, and edit group membership. Click a selected group to deselect it. **Hide Components from Equip List** keeps a group's members in the group view and hides them from the main equipment list. Group expansion and visibility are remembered per seat for the app session.
 
 The inspector exposes live settings for supported equipment, including power, battery mode, doors, lights, and wheels. Select one block to edit an LCD surface or a programmable block script. **Configure toolbar** assigns or clears supported actions on block toolbar slots.
 
-SE2OCS v1.4.6 was built against SE2 4.1.1.97. Existing profiles remain compatible. If a profile cannot be loaded, select **Show compatibility details** for the file path and the reason.
+SE2OCS v1.5.0 was built against regular SE2 4.1.1.97 and the separate Multiplayer Playtest 4.2.0.1559. Existing profiles remain compatible. If a profile cannot be loaded, select **Show compatibility details** for the file path and the reason.
 
 The Mining MFD shows ore mass by type and bulk cargo fill above the drills. A plain click on a selected Grid Equipment row deselects it. The combined SE2PL test plugin opens the installed desktop app when the game starts.
 

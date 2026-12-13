@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../OcsVersion.props" />
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
+    <Se2PlDesktopSetup Condition="'$(Se2PlDesktopSetup)' == '' and '$(Se2Playtest)' != 'true'">true</Se2PlDesktopSetup>
+    <DefineConstants Condition="'$(Se2Playtest)' == 'true'">$(DefineConstants);SE2_PLAYTEST</DefineConstants>
+    <DefineConstants Condition="'$(Se2PlDesktopSetup)' == 'true'">$(DefineConstants);SE2PL_DESKTOP_SETUP</DefineConstants>
+    <PlaytestCoreExclusions Condition="'$(Se2Playtest)' == 'true'">../SE2VkbHosas/SE2Core/Sessions.cs</PlaytestCoreExclusions>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -14,7 +19,7 @@
 
   <ItemGroup>
     <Compile Include="../SE2VkbHosas/*.cs;../SE2VkbHosas/Game/**/*.cs;../SE2VkbHosas/SE2Core/**/*.cs"
-             Exclude="../SE2VkbHosas/VkbHosasPlugin.cs" />
+             Exclude="../SE2VkbHosas/VkbHosasPlugin.cs;$(PlaytestCoreExclusions)" />
     <Compile Include="../SE2DamageMfd/*.cs;../SE2DamageMfd/Game/**/*.cs"
              Exclude="../SE2DamageMfd/DamageMfdPlugin.cs" />
     <PackageReference Include="Lib.Harmony" Version="2.3.6" />

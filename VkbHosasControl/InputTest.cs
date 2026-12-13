@@ -100,12 +100,8 @@ public partial class MainWindow
     internal void CheckInputTestPreview()
     {
         UpdateLayout();
-        if (Math.Abs(FlightMfdButton.ActualWidth - ControlPanelButton.ActualWidth) > 1 ||
-            Math.Abs(FlightMfdButton.ActualWidth + ControlPanelButton.ActualWidth + 6 - LaunchButton.ActualWidth) > 1 ||
-            Math.Abs(InputTestToggle.ActualWidth - LaunchButton.ActualWidth) > 1 ||
-            Math.Abs(NativeBindingsButton.ActualWidth - LaunchButton.ActualWidth) > 1 ||
-            !ReferenceEquals(LaunchActions.Children[LaunchActions.Children.Count - 1], NativeBindingsButton))
-            throw new System.IO.InvalidDataException("The reference and auxiliary controls are misaligned with Launch.");
+        if (!KeybindingsPage.IsVisible || !InputTestToggle.IsVisible)
+            throw new System.IO.InvalidDataException("Input Test is missing from Keybindings.");
         var axis = inputTestLabels.SelectMany(label => label.Inputs).First(input => input is { Kind: "Axis", Value: "RZ" });
         InputTestToggle.IsChecked = true;
         ShowActiveTestInputs([axis]);

@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace VkbHosasControl;
@@ -128,6 +129,10 @@ internal sealed class BindingSearch
         {
             host.UpdateLayout();
             var field = (TextBox)combo.Template.FindName("PART_EditableTextBox",combo);
+            var dropdownItem = new ComboBoxItem { Style = combo.ItemContainerStyle };
+            if (field.Foreground is not SolidColorBrush fieldText || fieldText.Color != Colors.Black ||
+                dropdownItem.Foreground is not SolidColorBrush listText || listText.Color != Colors.Black)
+                throw new InvalidOperationException("Light dropdown fields and lists must use black text.");
             search.StartTyping(field);
             if (field.SelectedText != "Lights") throw new InvalidOperationException("Typing did not select the old binding label.");
             field.SelectedText = "Lif";

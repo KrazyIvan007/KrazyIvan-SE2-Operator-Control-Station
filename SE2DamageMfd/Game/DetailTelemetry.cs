@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Keen.Game2.Simulation.GameSystems.ProjectileSystems;
-using Keen.Game2.Simulation.GameSystems.RangedAffectGenerators.Gravity;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
@@ -89,7 +88,7 @@ internal static class DetailTelemetry
     internal static DetailReport Capture(
         CubeGridComponent grid, BlockOctreeComponent? serverBlocks,
         double battery, double batteryMax, double hydrogen, double hydrogenMax,
-        double? altitudeAgl = null)
+        double? altitudeAgl = null, bool systemsRequested = true, bool combatRequested = true, bool miningRequested = true)
     {
         if (!ReferenceEquals(grid, _previousGrid))
         {
@@ -101,9 +100,9 @@ internal static class DetailTelemetry
         long now = Environment.TickCount64;
         var simulationGrid = serverBlocks?.Entity.TryGet<CubeGridComponent>();
         var physicsGrid = simulationGrid ?? grid;
-        var flight = ReadFlight(physicsGrid, simulationGrid != null, altitudeAgl);
-        var batteryState = ReadSupply(ref _battery, battery, batteryMax, now);
-        var hydrogenState = ReadSupply(ref _fuel, hydrogen, hydrogenMax, now);
+        var flight = systemsRequested ? ReadFlight(physicsGrid, altitudeAgl) : new(null, null, null, null, "");
+        var batteryState = systemsRequested ? ReadSupply(ref _battery, battery, batteryMax, now) : new(null, "");
+        var hydrogenState = systemsRequested ? ReadSupply(ref _fuel, hydrogen, hydrogenMax, now) : new(null, "");
         var mechanisms = new List<MechanismDetail>();
         var weapons = new List<WeaponDetail>();
         var drills = new List<DrillDetail>();
@@ -124,23 +123,23 @@ internal static class DetailTelemetry
                 var entity = block.Entity;
                 var cell = block.AABB.Min;
                 string id = $"{cell.X},{cell.Y},{cell.Z}";
-                if (entity.TryGet<MagneticBlockComponent>() is { } magnetic)
+                if (systemsRequested && entity.TryGet<MagneticBlockComponent>() is { } magnetic)
                 {
                     string name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
                     mechanisms.Add(new(id, name, "Landing Gear", "", $"{PowerState(block)} · {(magnetic.IsLocked ? "Locked" : magnetic.ReadyToLockEntity != null ? "Ready to lock" : "Unlocked")}"));
                 }
-                if (entity.TryGet<MechanicalBlockComponent>() is { } mechanical)
+                if (systemsRequested && entity.TryGet<MechanicalBlockComponent>() is { } mechanical)
                 {
                     string name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
                     if (ReadMechanism(block, mechanical, id, name) is { } detail)
                         mechanisms.Add(detail);
                 }
-                if (entity.TryGet<ProjectileWeaponBaseComponent>() is { } weapon)
+                if (combatRequested && entity.TryGet<ProjectileWeaponBaseComponent>() is { } weapon)
                 {
                     string name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
                     weapons.Add(ReadWeapon(weapon, id, name, physicsGrid, simulationGrid != null, now, started));
                 }
-                if (entity.TryGet<DrillComponent>() is { } drill)
+                if (miningRequested && entity.TryGet<DrillComponent>() is { } drill)
                 {
                     string name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
                     string action = drill.CurrentAction.ToString();
@@ -249,16 +248,14 @@ internal static class DetailTelemetry
     private static double RoundCount(InventoryComponent inventory, ItemDefinition ammo, int capacity) =>
         (double)inventory.CountItem(ammo) * capacity;
 
-    private static FlightDetail ReadFlight(CubeGridComponent grid, bool authoritative, double? agl)
+    private static FlightDetail ReadFlight(CubeGridComponent grid, double? agl)
     {
         var context = grid.Data;
         var transform = context.GetWorldTransform();
         var inverse = Quaternion.Inverse(transform.Orientation);
         Vector3D? gravityWorld = context.TryGet<GravityEffectData>(out var gravityData)
             ? new Vector3D(gravityData.GravitySum)
-            : (authoritative ? Sessions.Server : Sessions.Client)?.SessionComponents.TryGet<GravitySessionComponent>() is { } gravityProvider
-                ? new Vector3D(gravityProvider.GetGravityAtPoint(grid.DEntity, transform.Position).GravitySum)
-                : null;
+            : null;
         var gravity = gravityWorld is { } g ? Vector3D.Transform(g, inverse) : (Vector3D?)null;
         double? localG = gravity?.Length() / StandardGravity;
         double? mass = context.TryGet<RigidBodyMassProperties>(out var massData) &&

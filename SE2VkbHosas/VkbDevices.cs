@@ -1,13 +1,16 @@
+using System.Diagnostics;
 using SharpDX;
 using SharpDX.DirectInput;
 
 namespace SE2VkbHosas;
 
-internal sealed class VkbDevices(Action<string> log) : IDisposable
+internal sealed class VkbDevices(Action<string> log, bool backgroundDiscovery = false) : IDisposable
 {
     private readonly DirectInput directInput = new();
     private readonly Dictionary<Guid, Device> devices = new();
     private long nextScan;
+    private long nextScanWarning;
+    private Task<(DeviceInstance[] Devices, double Milliseconds)>? discovery;
 
     internal sealed record Device(DeviceInstance Info, Joystick Stick)
     {
@@ -29,10 +32,46 @@ internal sealed class VkbDevices(Action<string> log) : IDisposable
     public IEnumerable<Device> Poll(nint window,IEnumerable<string>? configured = null)
     {
         var now = Environment.TickCount64;
-        if (now >= nextScan)
+        DeviceInstance[]? detected = null;
+        if (backgroundDiscovery)
+        {
+            if (discovery is { IsCompleted: true } completed)
+            {
+                discovery = null;
+                nextScan = now + 2000;
+                if (completed.IsCompletedSuccessfully)
+                {
+                    var result = completed.Result;
+                    detected = result.Devices;
+                    if (result.Milliseconds >= 8 && now >= nextScanWarning)
+                    {
+                        nextScanWarning = now + 10000;
+                        log($"OCS DirectInput background discovery took {result.Milliseconds:F1} ms ({detected.Length} devices).");
+                    }
+                }
+                else if (now >= nextScanWarning)
+                {
+                    nextScanWarning = now + 10000;
+                    log($"OCS DirectInput background discovery failed: {completed.Exception?.GetBaseException().Message}");
+                }
+            }
+            if (discovery == null && now >= nextScan)
+                discovery = Task.Run(() =>
+                {
+                    using var scanner = new DirectInput();
+                    long started = Stopwatch.GetTimestamp();
+                    var attached = scanner.GetDevices(DeviceClass.GameControl, DeviceEnumerationFlags.AttachedOnly).ToArray();
+                    return (attached, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                });
+        }
+        else if (now >= nextScan)
         {
             nextScan = now + 2000;
-            var attached = directInput.GetDevices(DeviceClass.GameControl, DeviceEnumerationFlags.AttachedOnly)
+            detected = directInput.GetDevices(DeviceClass.GameControl, DeviceEnumerationFlags.AttachedOnly).ToArray();
+        }
+        if (detected != null)
+        {
+            var attached = detected
                 .Where(info => configured == null || IsSupported(info.ProductGuid,info.ProductName)
                     || configured.Any(selector => Guid.TryParse(selector,out var id) ? id == info.InstanceGuid
                         : string.Equals(selector.Trim(),info.ProductName.Trim(),StringComparison.OrdinalIgnoreCase)))
@@ -45,9 +84,10 @@ internal sealed class VkbDevices(Action<string> log) : IDisposable
             }
             foreach (var info in attached.Values.Where(info => !devices.ContainsKey(info.InstanceGuid)))
             {
-                var stick = new Joystick(directInput, info.InstanceGuid);
+                Joystick? stick = null;
                 try
                 {
+                    stick = new Joystick(directInput, info.InstanceGuid);
                     stick.SetCooperativeLevel(window, CooperativeLevel.Background | CooperativeLevel.NonExclusive);
                     stick.Properties.Range = new InputRange(0, 65535);
                     stick.Acquire();
@@ -56,7 +96,7 @@ internal sealed class VkbDevices(Action<string> log) : IDisposable
                 }
                 catch (SharpDXException)
                 {
-                    stick.Dispose();
+                    stick?.Dispose();
                 }
             }
         }
@@ -81,6 +121,9 @@ internal sealed class VkbDevices(Action<string> log) : IDisposable
 
     public void Dispose()
     {
+        if (discovery is { } pending)
+            _ = pending.ContinueWith(task => { _ = task.Exception; },
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
         foreach (var device in devices.Values)
             device.Stick.Dispose();
         directInput.Dispose();

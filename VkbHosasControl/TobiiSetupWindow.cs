@@ -190,7 +190,7 @@ internal sealed class TobiiSetupWindow : Window
             var available=hardware.Id!="TrackIR5";
             help.Text=hardware.Help;
             guide.Content=available ? "Open manufacturer setup" : "Get or update TrackIR software";
-            devicePhoto.Source=new BitmapImage(new Uri($"pack://application:,,,/Assets/{hardware.Image}.jpg"));
+            devicePhoto.Source=HardwarePhoto.Load(hardware.Image);
             sourceRow.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             row.Visibility=available && sourceBox.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
             master.IsEnabled=contexts.IsEnabled=deadZone.IsEnabled=listen.IsEnabled=live.IsEnabled=done.IsEnabled=available;

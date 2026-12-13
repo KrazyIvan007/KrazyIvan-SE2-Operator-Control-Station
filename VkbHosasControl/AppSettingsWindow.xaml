@@ -29,6 +29,12 @@
     <Button x:Name="DesktopShortcutButton" Click="DesktopShortcutClick" HorizontalAlignment="Left"
      Margin="0,6,0,5">Add Desktop Shortcut</Button>
     <TextBlock x:Name="DesktopShortcutStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+    <Separator Margin="0,16,0,12"/>
+    <WrapPanel>
+     <Button Click="OpenLogFolderClick" Margin="0,0,8,4">Open Log Folder</Button>
+     <Button Click="OpenLogFoldersClick" Margin="0,0,0,4">Open Log Folders</Button>
+    </WrapPanel>
+    <TextBlock x:Name="LogFolderStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
     <WrapPanel HorizontalAlignment="Right" Margin="0,14,0,0">
      <Button IsCancel="True" Margin="0,0,8,0">Cancel</Button>
      <Button IsDefault="True" Click="SaveClick">Save</Button>

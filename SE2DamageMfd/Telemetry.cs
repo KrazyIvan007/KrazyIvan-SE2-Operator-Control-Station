@@ -17,7 +17,41 @@ internal sealed record ScanResult(double Angle, TargetReport Grid);
 internal sealed record TargetReport(string? Name, double? LengthMeters, bool? Static, double DistanceMeters,
     double? SpeedMetersPerSecond, bool HasSeatedPlayer, string[] PlayerNames);
 internal sealed record Frame(string Status, string Ship, int Blocks, int Damaged, int Missing,
-    string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null, ControlPanelReport? ControlPanel = null);
+    string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null, ControlPanelReport? ControlPanel = null, LandingReport? Landing = null)
+{
+    public CargoManagerReport? CargoManager { get; init; }
+    public string? GridManagementUnavailable { get; init; }
+    public PlayerActivity? Player { get; init; }
+    public PowerStorage? Power { get; init; }
+    public CockpitStreamReport? CockpitStreams { get; init; }
+}
+
+internal sealed record PlayerActivity(string Identity, long Sample, string? Grid, bool? OnFoot,
+    string? Sector, string? Planet, bool? InGravity, string? SaveName, string? WorldType, string? Mission,
+    bool? Alive, PlayerObjective[]? Objectives);
+internal sealed record PlayerObjective(string Id, string State);
+internal sealed record PowerStorage(long Sample, ResourceStorage Battery, ResourceStorage Hydrogen, ResourceStorage Oxygen,
+    GridElectricalPower? Electricity = null);
+internal sealed record GridElectricalPower(double Generation, double BatteryDischarge, double Demand, double Served,
+    double Available, double Spare, string? Unit);
+internal sealed record ResourceStorage(double Stored, double Capacity, double Inflow, double Outflow,
+    string? StorageUnit, string? FlowUnit);
+
+internal sealed record LandingReport(LandingPair? Nearest, LandingPair? Parking, bool Complete);
+internal sealed record CargoManagerReport(Guid World, int ProcessId, string Context, CargoSortGrid[] Grids, CargoSortItem[] Catalog, string? CommandId, string? Status);
+internal sealed record CargoSortGrid(int Id, string Name, bool Enabled, CargoSortContainer[] Containers);
+internal sealed record CargoSortContainer(string Id, string Name, bool Connected, string[] Categories, string[] Items,
+    bool PlayerManaged = false, bool Dump = false, bool All = false, Dictionary<string, decimal>? Quotas = null);
+internal sealed record CargoSortItem(string Id, string Name, string Category);
+internal sealed record LandingPair(string Name, double Distance, double Right, double Up, double Ahead,
+    double Pitch, double Yaw, double Roll, bool Ready, bool Locked)
+{
+    public LandingFace? Face { get; init; }
+    public bool? PrecisionReady { get; init; }
+}
+
+internal sealed record LandingFace(double RightX, double RightY, double RightDepth,
+    double UpX, double UpY, double UpDepth);
 
 internal sealed record BoostThruster(int X, int Y, int Z, string Direction, double? Engaged, bool Firing);
 internal sealed record BoostReport(bool GroupFound, bool Active, BoostThruster[] Thrusters,

@@ -23,11 +23,19 @@ internal static class Installation
         var path = File.Exists(props) ? XDocument.Load(props).Descendants("Game2Dir").FirstOrDefault()?.Value : null;
         if (path != null && File.Exists(Path.Combine(path, "SpaceEngineers2.exe"))) return path;
         var discovery = Path.Combine(plugin, File.Exists(Path.Combine(plugin, "launch.ps1")) ? "find-game.ps1" : Path.Combine("tools", "find-game.ps1"));
-        using var process = Process.Start(PowerShell(discovery, redirect: true))
-            ?? throw new InvalidOperationException("Could not run Steam discovery.");
-        var result = process.StandardOutput.ReadToEnd().Trim().Split('|');
-        process.WaitForExit();
-        return result is ["Steam", var folder, _] ? folder : throw new InvalidOperationException("Space Engineers 2 was not found in Steam.");
+        return Discover(multiplayerPlaytest: false) ?? Discover(multiplayerPlaytest: true)
+            ?? throw new InvalidOperationException("Neither Space Engineers 2 nor its Multiplayer Playtest was found in Steam.");
+
+        string? Discover(bool multiplayerPlaytest)
+        {
+            var info = PowerShell(discovery, redirect: true);
+            if (multiplayerPlaytest) info.ArgumentList.Add("-MultiplayerPlaytest");
+            using var process = Process.Start(info)
+                ?? throw new InvalidOperationException("Could not run Steam discovery.");
+            var result = process.StandardOutput.ReadToEnd().Trim().Split('|');
+            process.WaitForExit();
+            return process.ExitCode == 0 && result is ["Steam", var folder, _] ? folder : null;
+        }
     }
 
     private static ProcessStartInfo PowerShell(string script, bool redirect)
@@ -41,17 +49,26 @@ internal static class Installation
         return info;
     }
 
-    public static async Task Launch()
+    public static async Task Launch(bool multiplayerPlaytest = false)
     {
         var folder = PluginFolder();
         var packaged = File.Exists(Path.Combine(folder, "launch.ps1"));
         var info = PowerShell(Path.Combine(folder, packaged ? "launch.ps1" : "run-game.ps1"), redirect: true);
         info.WorkingDirectory = folder;
-        if (!packaged && File.Exists(Path.Combine(folder, "bin", "Debug", "SE2VkbHosas.dll"))) info.ArgumentList.Add("-NoBuild");
+        if (multiplayerPlaytest) info.ArgumentList.Add("-MultiplayerPlaytest");
+        if (!multiplayerPlaytest && !packaged && File.Exists(Path.Combine(folder, "bin", "Debug", "SE2VkbHosas.dll")))
+            info.ArgumentList.Add("-NoBuild");
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start the SE2 launcher.");
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        if (process.ExitCode != 0) throw new InvalidOperationException((await error + "\n" + await output).Trim());
+        if (process.ExitCode != 0)
+        {
+            var message = (await output).Trim();
+            const string gameNotFound = "GAME NOT FOUND: ";
+            if (message.StartsWith(gameNotFound, StringComparison.Ordinal))
+                throw new InvalidOperationException(message[gameNotFound.Length..]);
+            throw new InvalidOperationException((await error + "\n" + message).Trim());
+        }
     }
 }

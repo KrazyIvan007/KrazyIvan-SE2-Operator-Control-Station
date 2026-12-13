@@ -1,7 +1,11 @@
 using Keen.VRage.DCS.Components;
 using Keen.Game2.Client.GameSystems.CameraSystems;
+#if !SE2_PLAYTEST
+using Keen.Game2.Client.GameSystems.Missions;
+#endif
 using Keen.Game2.Simulation.GameSystems.Colonization;
-using Keen.Game2.Simulation.GameSystems.RangedAffectGenerators.Gravity;
+using Keen.Game2.Simulation.GameSystems.Missions;
+using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.Core.Game.GameSystems.Gravity;
 using Keen.VRage.Voxels.Components;
@@ -51,6 +55,32 @@ internal static class Hooks
     private static readonly DamageTracker Tracker = new();
     private static readonly string Telemetry = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "telemetry.json");
     private static int _publishing;
+    private static long _nextTelemetryWriteWarning;
+    private static long _nextFullFrame;
+    private static long _nextSlowFrameWarning;
+    private static long _nextCockpitWarning;
+    private static bool _damageSampling;
+    private static (CubeGridComponent Grid, BlockOctreeComponent? Storage, string Id)? _landingSource;
+    private static int _landingPublishing;
+    private static long _nextRadarFrame;
+    private static long _nextLandingFrame;
+    private static long _nextRadarSample;
+    private static long _nextMotionOptions;
+    private sealed record MotionOptions(int ProcessId, int Landing, int Discovery, int Radar, bool GroundRadar = false,
+        int GroundRadarKm = 1, string[]? Pages = null, bool GridManagement = false);
+    private static MotionOptions _rates = new(0, 0, 0, 0, Pages: []);
+    private static CubeBlockComponent? _motionSeat;
+    private static LandingReport? _landingMotion;
+    private static long _landingMeasuredAt;
+    private static long _nextGroundRadar;
+    private static long _nextGroundRadarWarning;
+    private static int _groundRadarPublishing;
+    private static readonly GroundRadarTelemetry GroundRadar = new();
+    private static (RadarContact Contact, Vector3D Position, string? Id)[] _groundSignals = [];
+    private static (RadarReport Report, RadarTrack[] Tracks, TargetReport? Target)? _radarMotion;
+    private sealed record RadarTrack(RadarContact Contact, Entity? Entity, Vector3D Anchor);
+    private static readonly string LandingFile = Path.Combine(Path.GetDirectoryName(Telemetry)!, "landing.json");
+    private static readonly string GroundRadarFile = Path.Combine(Path.GetDirectoryName(Telemetry)!, "ground-radar.json");
 
     public static void Declare()
     {
@@ -67,10 +97,166 @@ internal static class Hooks
     private static void Leave(CockpitInputHandlerComponent __instance) =>
         Interlocked.CompareExchange(ref _pilot, null, __instance);
 
-    public static void Tick() => _main?.Run(Update);
-
-    private static void Update()
+    public static void Tick() => _main?.Run(() =>
     {
+        long now = Environment.TickCount64;
+        if (now >= _nextMotionOptions)
+        {
+            _nextMotionOptions = now + 333;
+            _rates = ReadMotionOptions();
+        }
+        if (now >= _nextFullFrame)
+        {
+            _nextFullFrame = now + 1000;
+            long started = Stopwatch.GetTimestamp();
+            Update(out var timing);
+            double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (elapsed >= 10 && now >= _nextSlowFrameWarning)
+            {
+                _nextSlowFrameWarning = now + 10000;
+                string pages = _rates.Pages == null ? "legacy" : string.Join(", ", _rates.Pages);
+                Log.Write($"MFD full telemetry update took {elapsed:F1} ms on the game thread. Visible desktop pages: [{pages}]. " +
+                    $"Cargo sorting {timing.Cargo:F1} ms, player and cockpit requests {timing.Player:F1} ms, " +
+                    $"grid {timing.Grid:F1} ms, GPS {timing.Gps:F1} ms, cockpit display {timing.Cockpit:F1} ms.");
+            }
+        }
+        PublishLanding();
+    });
+
+    private static void PublishLanding()
+    {
+        if (_landingSource is not { } source || ReadOccupiedSeat() is not { } seat || !ReferenceEquals(source.Grid, seat.Grid))
+        {
+            _motionSeat = null;
+            return;
+        }
+        PrepareMotionSeat(seat);
+        long now = Environment.TickCount64;
+        bool canPublishMotion = Volatile.Read(ref _landingPublishing) == 0;
+        bool landingDue = canPublishMotion && _rates.Landing > 0 && now >= _nextLandingFrame;
+        bool radarDue = canPublishMotion && _rates.Radar > 0 && now >= _nextRadarSample;
+        bool groundDue = _rates.GroundRadar && now >= _nextGroundRadar;
+        if (!_rates.GroundRadar) GroundRadar.Reset();
+        bool discoveryDue = (_rates.Radar > 0 || _rates.GroundRadar) && (now >= _nextRadarFrame || _radarMotion == null);
+        if (!landingDue && !radarDue && !discoveryDue && !groundDue) return;
+        if (landingDue)
+        {
+            _nextLandingFrame = NextMotion(now, _nextLandingFrame, Math.Clamp(_rates.Landing, 5, 20));
+            _landingMotion = LandingTelemetry.Capture(source.Storage, seat);
+            _landingMeasuredAt = Environment.TickCount64;
+        }
+        if (discoveryDue)
+        {
+            _nextRadarFrame = NextMotion(now, _nextRadarFrame, Math.Clamp(_rates.Discovery, 1, 5));
+            ReadRadar(source.Grid, seat, ContactTelemetry.LockedTarget(source.Grid), out _, captureTracks: true,
+                simulationGrid: source.Storage);
+        }
+        if (radarDue) _nextRadarSample = NextMotion(now, _nextRadarSample, Math.Clamp(_rates.Radar, 4, 20));
+        var landing = _rates.Landing > 0 ? _landingMotion : null;
+        var radar = radarDue ? SampleRadarMotion(seat) : null;
+        if (groundDue) PublishGroundRadar(seat, source.Id, now);
+        if (!canPublishMotion || (landing == null && radar == null)) return;
+        var captured = DateTimeOffset.UtcNow;
+        var measuredAt = _landingMeasuredAt;
+        var cell = seat.AABB.Min;
+        string seatId = $"{source.Id}/{cell.X},{cell.Y},{cell.Z}";
+        Volatile.Write(ref _landingPublishing, 1);
+        _ = Task.Run(() =>
+        {
+            string staging = LandingFile + "." + Environment.ProcessId + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LandingFile)!);
+                File.WriteAllText(staging, JsonSerializer.Serialize(new
+                {
+                    ProcessId = Environment.ProcessId, CapturedUtc = captured, GridId = source.Id, SeatId = seatId,
+                    LandingMeasuredAt = measuredAt, Landing = landing, Radar = radar
+                }));
+                File.Move(staging, LandingFile, overwrite: true);
+            }
+            catch (IOException) { }
+            catch (Exception ex) { Log.Write($"Landing telemetry output: {ex.Message}"); }
+            finally { Volatile.Write(ref _landingPublishing, 0); }
+        });
+    }
+
+    private static void PublishGroundRadar(CubeBlockComponent seat, string gridId, long now)
+    {
+        if (Volatile.Read(ref _groundRadarPublishing) != 0) return;
+        _nextGroundRadar = NextMotion(now, _nextGroundRadar, 10);
+        try
+        {
+            var transform = seat.Entity.Data.GetWorldTransform();
+            var sample = GroundRadar.Capture(transform.Position,
+                Vector3D.Transform(Vector3D.Forward, transform.Orientation), Vector3D.Transform(Vector3D.Right, transform.Orientation),
+                Math.Clamp(_rates.GroundRadarKm, 1, 10) * 1000,
+                (_radarMotion?.Tracks ?? []).Where(track => track.Contact.Kind == "Ore" || track.Contact.Static == true)
+                .Select(track => (track.Contact, track.Entity?.Data.GetWorldTransform().Position ?? track.Anchor, (string?)null))
+                .Concat(_groundSignals));
+            var captured = DateTimeOffset.UtcNow;
+            Volatile.Write(ref _groundRadarPublishing, 1);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(GroundRadarFile)!);
+                    var staging = GroundRadarFile + "." + Environment.ProcessId + ".tmp";
+                    File.WriteAllText(staging, JsonSerializer.Serialize(new
+                    {
+                        ProcessId = Environment.ProcessId, CapturedUtc = captured, GridId = gridId, GroundRadar = sample
+                    }));
+                    File.Move(staging, GroundRadarFile, overwrite: true);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    LogGroundRadarError(error);
+                }
+                finally { Volatile.Write(ref _groundRadarPublishing, 0); }
+            });
+        }
+        catch (Exception error) { LogGroundRadarError(error); }
+    }
+
+    private static void LogGroundRadarError(Exception error)
+    {
+        long now = Environment.TickCount64;
+        if (now < _nextGroundRadarWarning) return;
+        _nextGroundRadarWarning = now + 10000;
+        Log.Write($"Ground Radar: {error.Message}");
+    }
+
+    private static long NextMotion(long now, long previous, int rate) => Math.Max(now - 49, previous) + 1000 / rate;
+
+    private static MotionOptions ReadMotionOptions()
+    {
+        string path = Path.Combine(Path.GetDirectoryName(LandingFile)!, "motion-options.json");
+        try
+        {
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromSeconds(2) &&
+                JsonSerializer.Deserialize<MotionOptions>(File.ReadAllText(path)) is { } options && options.ProcessId == Environment.ProcessId)
+                return options;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return new(0, 0, 0, 0, Pages: []);
+    }
+
+    private static void PrepareMotionSeat(CubeBlockComponent seat)
+    {
+        if (ReferenceEquals(_motionSeat, seat)) return;
+        _motionSeat = seat;
+        GroundRadar.Reset();
+        _groundSignals = [];
+        _nextGroundRadar = 0;
+        _landingMotion = null;
+        _landingMeasuredAt = 0;
+        _radarMotion = null;
+        _nextLandingFrame = _nextRadarFrame = _nextRadarSample = 0;
+    }
+
+    private static void Update(out (double Cargo, double Player, double Grid, double Gps, double Cockpit) timing)
+    {
+        timing = default;
+        _landingSource = null;
         var pilot = Volatile.Read(ref _pilot);
         var occupiedSeat = ReadOccupiedSeat();
         var cockpit = occupiedSeat ?? (pilot == null ? null : _observedBlock.GetValue(pilot) as CubeBlockComponent);
@@ -90,27 +276,88 @@ internal static class Hooks
         var save = Sessions.Client?.SessionComponents.TryGet<GameSaveInfoSessionComponent>() ??
             Sessions.Server?.SessionComponents.TryGet<GameSaveInfoSessionComponent>();
         var worldId = save?.PersistentID ?? Guid.Empty;
-        Frame frame = (grid == null ? Tracker.Empty("Enter a cockpit") : ReadGrid(grid, cockpit!, worldId, ReferenceEquals(cockpit, occupiedSeat))) with
+        long phaseStarted = Stopwatch.GetTimestamp();
+        try { CargoManager.Tick(worldId); }
+        catch (Exception error) { Log.Write($"Cargo sorting: {error.Message}"); }
+        timing.Cargo = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        phaseStarted = Stopwatch.GetTimestamp();
+        var player = ReadPlayer(occupiedSeat, null, save);
+        var pages = _rates.Pages?.ToHashSet(StringComparer.Ordinal);
+        string? requestedSeat = occupiedSeat == null ? null : SeatKey(occupiedSeat, GridKey(occupiedSeat.Grid, worldId));
+        if (pages != null)
+        {
+            try { pages.UnionWith(CockpitStreams.RequestedPages(requestedSeat, player)); }
+            catch (Exception error) { LogCockpitError(error); }
+        }
+        timing.Player = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        phaseStarted = Stopwatch.GetTimestamp();
+        var gridFrame = grid == null ? Tracker.Empty("Enter a cockpit") :
+            ReadGrid(grid, cockpit!, worldId, ReferenceEquals(cockpit, occupiedSeat), pages);
+        timing.Grid = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        phaseStarted = Stopwatch.GetTimestamp();
+        Frame frame = gridFrame with
         {
             WorldId = worldId == Guid.Empty ? null : worldId.ToString("N"),
+            Player = player,
             Gps = GpsTelemetry.Capture(worldId, Telemetry, cockpit?.Entity.Data.GetWorldTransform())
         };
+        if (occupiedSeat != null && _rates.GroundRadar)
+            _groundSignals = (frame.Gps?.Points ?? []).Where(point => point.Visible)
+                .Select(point => (new RadarContact(0, 0, 0, "", "GPS", point.Name), new Vector3D(point.X, point.Y, point.Z), (string?)point.Id))
+                .Concat((frame.Radio?.Contacts ?? []).Where(contact => contact.Static)
+                    .Select(contact => (new RadarContact(0, 0, 0, "", "Radio", contact.Name, Static: true),
+                        new Vector3D(contact.X, contact.Y, contact.Z), (string?)contact.Id))).ToArray();
+        timing.Gps = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
+        phaseStarted = Stopwatch.GetTimestamp();
+        if (occupiedSeat == null) CockpitStreams.LeaveSeat();
+        else
+        {
+            try { frame = frame with { CockpitStreams = CockpitStreams.Update(frame, occupiedSeat, _landingSource?.Storage, Telemetry) }; }
+            catch (Exception error) { LogCockpitError(error); }
+        }
+        timing.Cockpit = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         if (Interlocked.Exchange(ref _publishing, 1) != 0)
             return;
 
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             string staging = Telemetry + "." + Environment.ProcessId + ".tmp";
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Telemetry)!);
                 File.WriteAllText(staging, JsonSerializer.Serialize(new { ProcessId = Environment.ProcessId, CapturedUtc = DateTimeOffset.UtcNow, Frame = frame }));
-                File.Move(staging, Telemetry, overwrite: true);
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        File.Move(staging, Telemetry, overwrite: true);
+                        break;
+                    }
+                    catch (Exception error) when (attempt < 3 && error is IOException or UnauthorizedAccessException)
+                    {
+                        await Task.Delay(25 * (attempt + 1)).ConfigureAwait(false);
+                    }
+                }
             }
-            catch (IOException) { } // The display may have the previous frame open briefly.
-            catch (Exception ex) { Log.Write($"MFD telemetry output: {ex.Message}"); }
+            catch (Exception ex)
+            {
+                long now = Environment.TickCount64;
+                if (now >= _nextTelemetryWriteWarning)
+                {
+                    _nextTelemetryWriteWarning = now + 10000;
+                    Log.Write($"MFD telemetry output failed for {Telemetry}: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}");
+                }
+            }
             finally { Volatile.Write(ref _publishing, 0); }
         });
+    }
+
+    private static void LogCockpitError(Exception error)
+    {
+        long now = Environment.TickCount64;
+        if (now < _nextCockpitWarning) return;
+        _nextCockpitWarning = now + 10000;
+        Log.Write($"Cockpit display: {error.Message}");
     }
 
     private static CubeBlockComponent? ReadOccupiedSeat()
@@ -126,15 +373,78 @@ internal static class Hooks
         return null;
     }
 
-    private static Frame ReadGrid(CubeGridComponent grid, CubeBlockComponent cockpit, Guid worldId, bool seatOccupied)
+    private static PlayerActivity? ReadPlayer(CubeBlockComponent? seat, RadarReport? radar, GameSaveInfoSessionComponent? save)
     {
-        var blocks = grid.Entity.TryGet<BlockOctreeComponent>();
-        if (blocks == null)
-            return Tracker.Empty("Waiting for grid");
+        var client = Sessions.Client;
+        var players = client?.SessionComponents.TryGet<ClientPlayersSessionComponent>();
+        if (players?.LocalPlayerController is not { } controller || (long)players.LocalPlayerIdentity == 0)
+            return null;
+        Entity? character = null;
+        foreach (var item in controller.IterateControllables())
+            if (item.Entity.TryGet<CharacterComponent>() != null)
+            {
+                character = item.Entity;
+                break;
+            }
+        var position = seat?.Entity.Data.GetWorldTransform().Position ?? character?.Data.GetWorldTransform().Position;
+        var sector = position is { } point
+            ? client!.SessionComponents.TryGet<SectorsSessionComponent>()?.TryGetSectorAt(point)?.Name : null;
+        var mission = client!.SessionComponents.TryGet<MissionSessionComponent>() ??
+            Sessions.Server?.SessionComponents.TryGet<MissionSessionComponent>();
+        string? missionStatus = null;
+        string? saveName = null;
+        PlayerObjective[]? objectives = null;
+#if !SE2_PLAYTEST
+        saveName = save?.SaveName;
+        if (mission is { IsMission: true })
+            missionStatus = mission.IsCompleted ? "Completed" : mission.IsFailed ? "Failed" : mission.IsPlaying ? "In progress" : "Pending";
+        if (client.SessionComponents.TryGet<MissionObjectiveNotificationSessionComponent>() is { } notification)
+            objectives = notification.CurrentObjectives.Values.Where(objective => objective.IsVisible != false)
+                .Take(100).Select(objective => new PlayerObjective(objective.Id, objective.State.ToString())).ToArray();
+#else
+        if (mission != null)
+            missionStatus = mission.IsCompleted ? "Completed" : mission.IsFailed ? "Failed" : mission.IsPlaying ? "In progress" : null;
+#endif
+        var location = position is { } located
+            ? seat?.Grid is { } grid
+                ? ReadAltitude(grid.Data, located)
+                : character != null ? ReadAltitude(character.Data, located) : default
+            : default;
+        return new(((long)players.LocalPlayerIdentity).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Environment.TickCount64, seat?.Grid?.DisplayName.ToString(),
+            seat != null ? false : character != null ? true : null, sector ?? radar?.Sector,
+            location.Planet ?? radar?.Planet, location.InGravity ?? radar?.InGravity, saveName, save?.WorldType, missionStatus,
+            character?.TryGet<CharacterLifeComponent>()?.IsAlive, objectives);
+    }
+
+    private static string? GridKey(CubeGridComponent? grid, Guid worldId) =>
+        grid != null && worldId != Guid.Empty && GridHelper.GetGridId(grid.Data) is >= 0 and var id
+            ? $"{worldId:N}/{id}" : null;
+
+    private static string? SeatKey(CubeBlockComponent seat, string? gridId)
+    {
+        var cell = seat.AABB.Min;
+        return gridId == null ? null : $"{gridId}/{cell.X},{cell.Y},{cell.Z}";
+    }
+
+    private static Frame ReadGrid(CubeGridComponent grid, CubeBlockComponent cockpit, Guid worldId, bool seatOccupied,
+        HashSet<string>? pages)
+    {
+        bool Wants(string page) => pages == null || pages.Contains(page);
+        bool damage = Wants("Damage"), boost = Wants("Boost"), systemsPage = Wants("Systems");
+        bool combat = Wants("Combat"), mining = Wants("Mining"), inventory = Wants("Cargo") || mining;
+        bool ground = Wants("Ground Radar"), radarPage = Wants("Radar");
+        bool radio = Wants("Radio") || radarPage || ground;
+        bool management = _rates.GridManagement || pages == null;
+        bool storageNeeded = inventory || systemsPage || combat || management || radio || Wants("Connected Grids") ||
+            Wants("Landing Assist") || _rates.Landing > 0 || (pages?.Count ?? 0) > 0;
+        if (damage && !_damageSampling) Tracker.Clear();
+        _damageSampling = damage;
 
         var samples = new List<BlockSample>();
         var started = Stopwatch.GetTimestamp();
-        var span = blocks.GetAllCubeBlocks();
+        var span = (damage || boost) && grid.Entity.TryGet<BlockOctreeComponent>() is { } blocks
+            ? blocks.GetAllCubeBlocks() : default;
         for (int i = 0; i < span.Length; i++)
         {
             if ((i & 63) == 0 && (i >= 10000 || Stopwatch.GetElapsedTime(started).TotalMilliseconds > 5))
@@ -149,42 +459,74 @@ internal static class Hooks
         }
 
         float[]? thrust = null;
-        if (grid.Data.TryGet<MaxThrustData>(out var data))
+        if (damage && grid.Data.TryGet<MaxThrustData>(out var data))
         {
             var positive = data.Regular.Positive;
             var negative = data.Regular.Negative;
             thrust = [positive.X, Math.Abs(negative.X), positive.Y, Math.Abs(negative.Y), positive.Z, Math.Abs(negative.Z)];
         }
 
-        var cargo = ReadCargo(grid, out var systems, out var serverBlocks, out var energy);
-        var locked = ContactTelemetry.LockedTarget(grid);
-        var radar = ReadRadar(grid, cockpit, locked, out var target);
-        var details = DetailTelemetry.Capture(grid, serverBlocks, energy.Battery, energy.BatteryMax,
-            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl);
-        int id = GridHelper.GetGridId(grid.Data);
-        string? gridId = worldId != Guid.Empty && id >= 0 ? $"{worldId:N}/{id}" : null;
-        var cell = cockpit.AABB.Min;
-        string? seatId = gridId == null ? null : $"{gridId}/{cell.X},{cell.Y},{cell.Z}";
-        return Tracker.Update(grid.DisplayName.ToString(), samples, thrust, cargo, radar, systems.Concat(ContactTelemetry.FlightStatus(grid, serverBlocks, cockpit)).ToArray()) with
+        var serverBlocks = storageNeeded ? FindServerBlocks(grid) : null;
+        var cargo = ReadCargo(serverBlocks, inventory, systemsPage || management, management,
+            out var systems, out var energy, out var power);
+        RadarReport? radar = null;
+        TargetReport? target = null;
+        if ((radarPage || combat || ground) && seatOccupied)
         {
-            Details = details, GridId = gridId, SeatId = seatId, Target = target, TargetTelemetryAvailable = ContactTelemetry.TargetAvailable(grid),
-            Connected = ConnectedTelemetry.Capture(serverBlocks?.Entity.TryGet<CubeGridComponent>()),
-            ControlPanel = ControlPanelTelemetry.Capture(seatOccupied ? serverBlocks?.Entity.TryGet<CubeGridComponent>() : null, gridId, seatId, Telemetry),
-            Radio = RadioTelemetry.Capture(serverBlocks?.Entity.TryGet<CubeGridComponent>(), cockpit),
-            Boost = Tracker.WithBoostSilhouette(samples, BoostDisplayTelemetry.Read(Telemetry, id)),
+            PrepareMotionSeat(cockpit);
+            if (_radarMotion is not { } radarScan || (_rates.Radar <= 0 && !_rates.GroundRadar))
+            {
+                _nextRadarFrame = Environment.TickCount64 + 333;
+                radar = ReadRadar(grid, cockpit, ContactTelemetry.LockedTarget(grid), out target, captureTracks: true,
+                    simulationGrid: serverBlocks);
+            }
+            else
+            {
+                radar = radarScan.Report;
+                target = radarScan.Target;
+            }
+        }
+        else if (radarPage || combat || ground)
+            radar = ReadRadar(grid, cockpit, ContactTelemetry.LockedTarget(grid), out target, simulationGrid: serverBlocks);
+        var details = systemsPage || combat || mining ? DetailTelemetry.Capture(grid, serverBlocks, energy.Battery, energy.BatteryMax,
+            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl, systemsPage, combat, mining) : null;
+        int id = GridHelper.GetGridId(grid.Data);
+        string? gridId = GridKey(grid, worldId);
+        if (seatOccupied && gridId != null)
+            _landingSource = (grid, serverBlocks, gridId);
+        string? seatId = SeatKey(cockpit, gridId);
+        var systemRows = systemsPage ? systems.Concat(ContactTelemetry.FlightStatus(grid, serverBlocks, cockpit)).ToArray() : [];
+        string ship = grid.DisplayName.ToString();
+        var baseline = damage ? Tracker.Update(ship, samples, thrust, cargo, radar, systemRows)
+            : Tracker.Empty("") with { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows };
+        var serverGrid = serverBlocks?.Entity.TryGet<CubeGridComponent>();
+        return baseline with
+        {
+            Details = details, GridId = gridId, SeatId = seatId, Target = target,
+            TargetTelemetryAvailable = combat && ContactTelemetry.TargetAvailable(grid),
+            Connected = management || Wants("Connected Grids") ? ConnectedTelemetry.Capture(serverGrid) : null,
+            Power = power,
+            ControlPanel = management && seatOccupied ? ControlPanelTelemetry.Capture(serverGrid, gridId, seatId, Telemetry) : null,
+            CargoManager = management && seatOccupied ? ReadCargoManager(serverBlocks, gridId) : null,
+            GridManagementUnavailable = seatOccupied && Sessions.Server == null
+                ? "Grid Management requires access to the server simulation. Use the in-game terminal in this session."
+                : null,
+            Radio = radio ? RadioTelemetry.Capture(serverGrid, cockpit) : null,
+            Boost = boost ? Tracker.WithBoostSilhouette(samples, BoostDisplayTelemetry.Read(Telemetry, id)) : null,
             Seat = cockpit.Definition.LocalizableBlockTypeDisplayName.EvaluateText()
         };
     }
 
-    private static CargoReport ReadCargo(CubeGridComponent grid, out SystemStatus[] systems,
-        out BlockOctreeComponent? serverBlocks, out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy)
+    private static CargoManagerReport? ReadCargoManager(BlockOctreeComponent? blocks, string? gridId)
     {
-        systems = [new("Local systems", "Unavailable", null)];
-        serverBlocks = null;
-        energy = default;
+        try { return CargoManager.Capture(blocks?.Entity.TryGet<CubeGridComponent>(), gridId, Telemetry); }
+        catch (Exception error) { Log.Write($"Cargo manager telemetry: {error.Message}"); return null; }
+    }
+
+    private static BlockOctreeComponent? FindServerBlocks(CubeGridComponent grid)
+    {
         var server = Sessions.Server;
-        if (server == null)
-            return new("Waiting for local simulation", 0, 0, []);
+        if (server == null) return null;
 
         var started = Stopwatch.GetTimestamp();
         var position = grid.Data.GetWorldTransform().Position;
@@ -195,7 +537,7 @@ internal static class Hooks
         foreach (var entity in server.GetEntitiesOfType<CubeGridComponent>())
         {
             if (Stopwatch.GetElapsedTime(started).TotalMilliseconds > 7)
-                return new("Cargo scan exceeds time budget", 0, 0, []);
+                return null;
             if (entity.TryGet<CubeGridComponent>() is not { } candidate)
                 continue;
             if (gridId >= 0)
@@ -212,16 +554,29 @@ internal static class Hooks
             }
         }
 
-        var storage = matching?.Entity.TryGet<BlockOctreeComponent>();
-        if (storage == null)
-            return new("Waiting for the matching ship on the local simulation", 0, 0, []);
+        return matching?.Entity.TryGet<BlockOctreeComponent>();
+    }
 
-        serverBlocks = storage;
-        started = Stopwatch.GetTimestamp();
+    private static CargoReport ReadCargo(BlockOctreeComponent? storage, bool inventoryRequested,
+        bool systemsRequested, bool powerRequested, out SystemStatus[] systems,
+        out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy, out PowerStorage? power)
+    {
+        systems = [new("Local systems", "Unavailable", null)];
+        energy = default;
+        power = null;
+        if (!inventoryRequested && !systemsRequested) return new("", 0, 0, []);
+        if (storage == null)
+            return new(Sessions.Server == null ? "Waiting for local simulation" : "Waiting for the matching ship on the local simulation",
+                0, 0, []);
+
+        var started = Stopwatch.GetTimestamp();
         var containers = new List<ContainerReport>();
         var ore = new Dictionary<ItemDefinition, double>();
         double used = 0, capacity = 0;
-        double battery = 0, batteryMax = 0, fuel = 0, fuelMax = 0;
+        double battery = 0, batteryMax = 0, fuel = 0, fuelMax = 0, oxygen = 0, oxygenMax = 0;
+        ResourceStorage batteryFlow = new(0, 0, 0, 0, null, null);
+        ResourceStorage hydrogenFlow = batteryFlow, oxygenFlow = batteryFlow;
+        var batteryNodes = new HashSet<DEntityContext>();
         int thrusters = 0, workingThrusters = 0, lights = 0, workingLights = 0;
         int doors = 0, openDoors = 0, movingDoors = 0;
         var electrical = Guid.Parse("bcded093-f5c0-4997-af3a-a6fbd853ad66");
@@ -256,20 +611,30 @@ internal static class Hooks
                         case "Closing": movingDoors++; break;
                     }
                 }
-                if (component is ResourceContainerComponent store)
+                if (systemsRequested && component is ResourceContainerComponent store)
                 {
                     if (store.ResourceType.Guid == electrical && IsBattery(block))
                     {
                         battery += (double)store.CurrentChargeValue;
                         batteryMax += (double)store.MaxChargeValue;
+                        batteryFlow = AccumulateFlow(batteryFlow, store);
+                        batteryNodes.Add(store.ResourceEntity);
                     }
                     if (store.ResourceType.Guid == hydrogen && IsHydrogenTank(block))
                     {
                         fuel += (double)store.CurrentChargeValue;
                         fuelMax += (double)store.MaxChargeValue;
+                        hydrogenFlow = AccumulateFlow(hydrogenFlow, store);
+                    }
+                    if (DefinitionKey(block).Contains("oxygentank") && store.ResourceType.Guid != electrical &&
+                        store.ResourceType.Guid != hydrogen)
+                    {
+                        oxygen += (double)store.CurrentChargeValue;
+                        oxygenMax += (double)store.MaxChargeValue;
+                        oxygenFlow = AccumulateFlow(oxygenFlow, store);
                     }
                 }
-                if (component is not InventoryComponent inventory)
+                if (!inventoryRequested || component is not InventoryComponent inventory)
                     continue;
                 if (!classified)
                 {
@@ -317,6 +682,12 @@ internal static class Hooks
         }
 
         energy = (battery, batteryMax, fuel, fuelMax);
+        if (powerRequested) power = new(Environment.TickCount64,
+            batteryFlow with { Stored = battery, Capacity = batteryMax },
+            hydrogenFlow with { Stored = fuel, Capacity = fuelMax },
+            oxygenFlow with { Stored = oxygen, Capacity = oxygenMax },
+            storage.Entity.TryGet<CubeGridComponent>() is { } serverGrid
+                ? ConnectedTelemetry.ReadElectricalPower(serverGrid, batteryNodes, batteryFlow.FlowUnit) : null);
         systems =
         [
             Stored("Battery", battery, batteryMax),
@@ -334,6 +705,18 @@ internal static class Hooks
     private static string DefinitionKey(CubeBlockComponent block) => string.Concat(
         (block.Definition.BlockKind?.Name.ToString() + block.Definition.LocalizableBlockTypeDisplayName.ToString() +
          block.Entity.DebugName).Where(char.IsLetterOrDigit)).ToLowerInvariant();
+
+    private static ResourceStorage AccumulateFlow(ResourceStorage total, ResourceContainerComponent store)
+    {
+        double flow = (double)store.CurrentChargeFlowRate;
+        return total with
+        {
+            Inflow = total.Inflow + Math.Max(0, flow),
+            Outflow = total.Outflow + Math.Max(0, -flow),
+            StorageUnit = store.ResourceType.StorageUnits.ToString(),
+            FlowUnit = store.ResourceType.FlowRateUnits.ToString()
+        };
+    }
 
     private static bool IsBattery(CubeBlockComponent block) => DefinitionKey(block).Contains("battery");
 
@@ -367,9 +750,11 @@ internal static class Hooks
     private static SystemStatus Working(string name, int working, int total) =>
         new(name, total == 0 ? "None fitted" : $"{working} / {total} working", null);
 
-    private static RadarReport? ReadRadar(CubeGridComponent grid, CubeBlockComponent cockpit, Keen.VRage.DCS.Components.Entity? locked, out TargetReport? target)
+    private static RadarReport? ReadRadar(CubeGridComponent grid, CubeBlockComponent cockpit, Entity? locked,
+        out TargetReport? target, bool captureTracks = false, BlockOctreeComponent? simulationGrid = null)
     {
-        const double range = 5000;
+        const double range = 20_000;
+        const double targetScanRange = 5_000;
         target = null;
         var client = Sessions.Client;
         if (client == null)
@@ -390,10 +775,10 @@ internal static class Hooks
         var crosshairCandidates = new List<ScanCandidate>();
         var forwardCandidates = new List<ScanCandidate>();
         var directCrosshair = view is { } cameraRay
-            ? DirectScan(physics, ownShip, cameraRay.Position, cameraRay.Direction, range)
+            ? DirectScan(physics, ownShip, cameraRay.Position, cameraRay.Direction, targetScanRange)
             : null;
-        var directForward = DirectScan(physics, ownShip, transform.Position, shipForward, range);
-        var contacts = new List<(double Distance, RadarContact Contact)>();
+        var directForward = DirectScan(physics, ownShip, transform.Position, shipForward, targetScanRange);
+        var contacts = new List<(double Distance, RadarTrack Track)>();
         TargetReport? lockedData = null;
         if (locked != null)
         {
@@ -417,7 +802,8 @@ internal static class Hooks
             if (!double.IsFinite(distance) || distance > range * range)
                 continue;
 
-            if (!ownShip.Contains(entity) && distance > 0 && (directForward == null || directCrosshair == null))
+            if (!ownShip.Contains(entity) && distance > 0 && distance <= targetScanRange * targetScanRange &&
+                (directForward == null || directCrosshair == null))
             {
                 var center = entity.Data.TryGet<BoundingBoxData>(out var bounds)
                     ? WorldTransform.Transform((Vector3D)bounds.BoundingBox.Center, entityTransform)
@@ -456,13 +842,15 @@ internal static class Hooks
             var local = Vector3D.Transform(delta, inverse);
             var details = lockedHere && lockedData != null ? lockedData :
                 ContactTelemetry.Describe(entity, Math.Sqrt(distance), started, 3.5);
-            contacts.Add((distance, new(local.X / range, local.Z / range, local.Y / range, relation,
+            contacts.Add((distance, new(new(local.X / range, local.Z / range, local.Y / range, relation,
                 Name: details.Name, LengthMeters: details.LengthMeters, Static: details.Static,
-                LockedTarget: lockedHere, HasSeatedPlayer: details.HasSeatedPlayer, PlayerNames: details.PlayerNames)));
+                LockedTarget: lockedHere, HasSeatedPlayer: details.HasSeatedPlayer, PlayerNames: details.PlayerNames), entity, default)));
         }
 
-        var gridContacts = contacts.OrderByDescending(contact => contact.Contact.LockedTarget).ThenBy(contact => contact.Distance).Take(64).Select(contact => contact.Contact);
-        var oreContacts = new List<(double Distance, RadarContact Contact)>();
+        var gridContacts = contacts.OrderByDescending(contact => contact.Track.Contact.LockedTarget)
+            .ThenByDescending(contact => contact.Track.Contact.Relation == "Hostile")
+            .ThenBy(contact => contact.Distance).Take(64).Select(contact => contact.Track);
+        var oreContacts = new List<(double Distance, RadarTrack Track)>();
         var seenDeposits = new HashSet<Vector3D>();
         started = Stopwatch.GetTimestamp();
         foreach (var entity in client.GetEntitiesOfType<OreDetectorLocalHUDComponent>())
@@ -476,20 +864,49 @@ internal static class Hooks
                 double distance = delta.LengthSquared();
                 if (distance > range * range || !seenDeposits.Add(marker.Position)) continue;
                 var local = Vector3D.Transform(delta, inverse);
-                oreContacts.Add((distance, new(local.X / range, local.Z / range, local.Y / range, "", "Ore")));
+                oreContacts.Add((distance, new(new(local.X / range, local.Z / range, local.Y / range, "", "Ore"), null, marker.Position)));
             }
         }
-        var nearestOre = oreContacts.OrderBy(contact => contact.Distance).Take(64).Select(contact => contact.Contact);
-        var (altitude, inGravity, planet) = ReadAltitude(grid, transform.Position);
+        var tracks = gridContacts.Concat(oreContacts.OrderBy(contact => contact.Distance).Take(64).Select(contact => contact.Track)).ToArray();
+        var (altitude, inGravity, planet) = ReadAltitude(grid.Data, transform.Position, simulationGrid?.Entity.Data);
         var sector = client.SessionComponents.TryGet<SectorsSessionComponent>()?.TryGetSectorAt(transform.Position);
         var crosshair = directCrosshair ?? (view is { } renderedView
             ? VisibleScan(crosshairCandidates, physics, ownShip, renderedView.Position) : null);
         var forward = directForward ?? VisibleScan(forwardCandidates, physics, ownShip, transform.Position);
-        return new(range, new(transform.Position.X, transform.Position.Y, transform.Position.Z),
-            gridContacts.Concat(nearestOre).ToArray(), altitude, inGravity, Sector: sector?.Name, Planet: planet, PlanetKnown: planet != null || inGravity == false,
+        var report = new RadarReport(range, new(transform.Position.X, transform.Position.Y, transform.Position.Z),
+            tracks.Select(track => track.Contact).ToArray(), altitude, inGravity, Sector: sector?.Name, Planet: planet, PlanetKnown: planet != null || inGravity == false,
             CombatScan: new(view != null, DescribeScan(crosshair), DescribeScan(forward)),
             Right: Axis(transform.Orientation.GetRight()), Backward: Axis(-transform.Orientation.GetForward()),
             Up: Axis(transform.Orientation.GetUp()));
+        if (captureTracks) _radarMotion = (report, tracks, target);
+        return report;
+    }
+
+    private static RadarReport? SampleRadarMotion(CubeBlockComponent seat)
+    {
+        if (_radarMotion is not { } scan) return null;
+        var pose = seat.Entity.Data.GetWorldTransform();
+        var inverse = Quaternion.Inverse(pose.Orientation);
+        double range = scan.Report.Range;
+        var contacts = new List<RadarContact>(scan.Tracks.Length);
+        foreach (var track in scan.Tracks)
+        {
+            var position = track.Anchor;
+            if (track.Entity is { } entity)
+            {
+                if (entity.TryGet<CubeGridComponent>() == null) continue;
+                position = entity.Data.GetWorldTransform().Position;
+            }
+            var offset = Vector3D.Transform(position - pose.Position, inverse);
+            double distance = offset.LengthSquared();
+            if (!double.IsFinite(distance) || distance > range * range) continue;
+            contacts.Add(track.Contact with { X = offset.X / range, Y = offset.Z / range, Z = offset.Y / range });
+        }
+        return scan.Report with
+        {
+            Contacts = contacts.ToArray(), CombatScan = null, WorldPosition = Axis(pose.Position),
+            Right = Axis(pose.Orientation.GetRight()), Backward = Axis(-pose.Orientation.GetForward()), Up = Axis(pose.Orientation.GetUp())
+        };
     }
 
     private static WorldPosition Axis(Vector3D direction) => new(direction.X, direction.Y, direction.Z);
@@ -585,19 +1002,20 @@ internal static class Hooks
             if (!ReferenceEquals(entity, locked)) yield return entity;
     }
 
-    private static (double? Altitude, bool? InGravity, string? Planet) ReadAltitude(CubeGridComponent grid, Vector3D position)
+    private static (double? Altitude, bool? InGravity, string? Planet) ReadAltitude(DEntityContext data,
+        Vector3D position, DEntityContext? simulationData = null)
     {
-        Vector3D? gravity = grid.Data.TryGet<GravityEffectData>(out var effect)
-            ? new Vector3D(effect.GravitySum)
-            : Sessions.Server?.SessionComponents.TryGet<GravitySessionComponent>() is { } gravitySystem
-                ? new Vector3D(gravitySystem.GetGravityAtPoint(grid.DEntity, position).GravitySum) : null;
-        if (gravity == null) return (null, null, null);
-        double strength = gravity.Value.Length();
+        // A grid can exist without the gravity-probe data required by GetGravityAtPoint.
+        if (!data.TryGet<GravityEffectData>(out var effect) &&
+            (simulationData is not { } authoritative || !authoritative.TryGet<GravityEffectData>(out effect)))
+            return (null, null, null);
+        var gravity = new Vector3D(effect.GravitySum);
+        double strength = gravity.Length();
         if (!double.IsFinite(strength)) return (null, null, null);
         if (strength < .01) return (null, false, null);
         var client = Sessions.Client;
         if (client == null) return (null, true, null);
-        var down = gravity.Value / strength;
+        var down = gravity / strength;
         VoxelPlanetComponent? nearest = null;
         double closest = double.PositiveInfinity;
         var started = Stopwatch.GetTimestamp();

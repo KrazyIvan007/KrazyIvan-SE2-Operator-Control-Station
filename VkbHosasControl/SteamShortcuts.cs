@@ -7,7 +7,7 @@ namespace VkbHosasControl;
 
 internal static class SteamShortcuts
 {
-    private const string AppName = "KrazyIvan's SE2 Controls";
+    private const string AppName = App.ProductName;
     internal sealed record Account(string Label,string ConfigFile);
 
     public static Account[] Accounts()

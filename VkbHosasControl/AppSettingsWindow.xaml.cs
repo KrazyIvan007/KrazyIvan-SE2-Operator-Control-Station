@@ -2,11 +2,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Diagnostics;
+using System.ComponentModel;
 
 namespace VkbHosasControl;
 
 public partial class AppSettingsWindow : Window
 {
+    private static readonly string[] GameLogFolders = ["VkbHosas", "DamageMfd", "SE2OCS"];
     private readonly Action<int> preview;
     internal sealed record TextOption(int Value,string Label);
 
@@ -86,6 +89,53 @@ public partial class AppSettingsWindow : Window
         {
             DesktopShortcutStatus.Text = error.Message;
         }
+    }
+
+    private void OpenLogFolderClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var root = Path.GetDirectoryName(Profile.Root)!;
+            var latest = GameLogFolders
+                .Select(component => new DirectoryInfo(Path.Combine(root, component)))
+                .Where(folder => folder.Exists)
+                .SelectMany(folder => folder.EnumerateFiles(folder.Name + "_*.log"))
+                .MaxBy(log => log.LastWriteTimeUtc);
+            var folderPath = latest?.DirectoryName ?? Profile.Root;
+            Directory.CreateDirectory(folderPath);
+            Process.Start(new ProcessStartInfo(folderPath) { UseShellExecute = true });
+            LogFolderStatus.Text = latest == null
+                ? "No game logs were found. Run Space Engineers 2 with OCS to generate them."
+                : $"Opened the folder containing {latest.Name}.";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            LogFolderStatus.Text = "Could not open the log folder. " + error.Message;
+        }
+    }
+
+    private void OpenLogFoldersClick(object sender, RoutedEventArgs e)
+    {
+        var root = Path.GetDirectoryName(Profile.Root)!;
+        var folders = GameLogFolders.Select(name => (Name: name, Path: Path.Combine(root, name))).Append(
+            ("Desktop crash logs", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SE2 Controls", "Crash Logs")));
+        var menu = new ContextMenu { PlacementTarget = (Button)sender };
+        foreach (var (name, path) in folders)
+        {
+            if (!Directory.Exists(path)) continue;
+            var item = new MenuItem { Header = name };
+            item.Click += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+                {
+                    LogFolderStatus.Text = "Could not open the log folder. " + error.Message;
+                }
+            };
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count == 0) LogFolderStatus.Text = "No OCS log folders were found.";
+        else menu.IsOpen = true;
     }
 
     private void SaveClick(object sender,RoutedEventArgs e) => DialogResult = true;

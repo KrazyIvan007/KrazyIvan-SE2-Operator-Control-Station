@@ -98,3 +98,4 @@ internal static class ControlPanelToolbars
         (new(id, label, capability), () => BlockToolbarServerComponent.TryGetDetailModelProperty(typeof(T), name) is { } property
             ? new DetailModelSetToolbarAction(property, value) : null);
 }
+

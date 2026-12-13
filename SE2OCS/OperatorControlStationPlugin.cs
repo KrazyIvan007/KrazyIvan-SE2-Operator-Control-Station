@@ -15,14 +15,18 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
     private readonly Timer timer;
     private int queued;
     private bool installed;
+    private bool ownsInput;
+    private bool ownsTelemetry;
+    private long nextInputPump;
     private volatile bool disposed;
 
     public OperatorControlStationPlugin(PluginHost host)
     {
         // The game also constructs plugins in its bootstrap process, before the engine is available.
         Log.Init("SE2OCS");
+        SE2VkbHosas.EnvironmentDiagnostics.Write(Log.Write);
         Log.Write("Combined controller and telemetry plugin loaded.");
-        timer = new Timer(_ => QueueUpdate(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
+        timer = new Timer(_ => QueueUpdate(), null, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(50));
     }
 
     private void QueueUpdate()
@@ -51,13 +55,24 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
             if (!installed)
             {
                 installed = true;
-                Run("Install game hooks", () => Feature.InstallAll(new HarmonyLib.Harmony("se2.ocs")));
+                ownsInput = PluginModuleGate.TryClaim(PluginModuleGate.Input, "combined OCS");
+                ownsTelemetry = PluginModuleGate.TryClaim(PluginModuleGate.Telemetry, "combined OCS");
+                if (ownsInput || ownsTelemetry)
+                    Run("Install game hooks", () => Feature.InstallAll(new HarmonyLib.Harmony("se2.ocs"),
+                        type => (ownsInput && type.Namespace == typeof(InputHooks).Namespace) ||
+                                (ownsTelemetry && type.Namespace == typeof(TelemetryHooks).Namespace)));
                 _ = Task.Run(() => Run("Start OCS desktop app", StartDesktopApp));
             }
 
-            Run("Refresh game sessions", Sessions.Refresh);
-            Run("Controller input", InputHooks.Tick);
-            Run("Flight telemetry", TelemetryHooks.Tick);
+            if (!ownsInput && !ownsTelemetry) return;
+            long now = Environment.TickCount64;
+            if (now >= nextInputPump)
+            {
+                nextInputPump = now + 1000;
+                Run("Refresh game sessions", Sessions.Refresh);
+                if (ownsInput) Run("Controller input", InputHooks.Tick);
+            }
+            if (ownsTelemetry) Run("Flight telemetry", TelemetryHooks.Tick);
         }
         finally { Interlocked.Exchange(ref queued, 0); }
     }
@@ -77,32 +92,49 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
 
         try
         {
-            var instances = Process.GetProcessesByName(processName);
-            try
+            var executable = FindDesktop();
+#if SE2PL_DESKTOP_SETUP
+            Version? installedVersion = executable == null ? null : DesktopSetup.ReadDesktopVersion(executable);
+            if (executable == null)
             {
-                if (instances.Any(process => process.SessionId == currentProcess.SessionId)) return;
+                if (IsRunning() || !DesktopSetup.Offer(null)) return;
+                executable = FindDesktop();
             }
-            finally
+            else if (installedVersion is { } desktopVersion && DesktopSetup.NeedsUpdate(desktopVersion))
             {
-                foreach (var process in instances) process.Dispose();
+                if (!DesktopSetup.Offer(installedVersion)) return;
+                executable = FindDesktop();
             }
+            if (executable != null && DesktopSetup.NeedsUpdate(DesktopSetup.ReadDesktopVersion(executable))) return;
+#endif
+            if (executable == null || IsRunning()) return;
 
-            using var installation = Registry.CurrentUser.OpenSubKey(uninstallKey);
-            var folder = installation?.GetValue("InstallLocation") as string;
-            if (string.IsNullOrWhiteSpace(folder))
-                folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Programs", "KrazyIvan", "SE2 Controls");
-            var executable = Path.Combine(folder, processName + ".exe");
-            if (!Path.IsPathFullyQualified(executable) || !File.Exists(executable))
-            {
-                Log.Write("OCS desktop app was not found. Install it or open your portable copy manually.");
-                return;
-            }
-
-            using var desktop = Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = folder });
+            using var desktop = Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = Path.GetDirectoryName(executable)! });
             Log.Write("Started the installed OCS desktop app.");
         }
         finally { launchLock.ReleaseMutex(); }
+
+        static string? FindDesktop()
+        {
+            using var installation = Registry.CurrentUser.OpenSubKey(uninstallKey);
+            var registered = installation?.GetValue("InstallLocation") as string;
+            var defaultFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "KrazyIvan", "SE2 Controls");
+            foreach (var folder in new[] { registered, defaultFolder })
+            {
+                if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder)) continue;
+                var candidate = Path.Combine(folder, processName + ".exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+
+        bool IsRunning()
+        {
+            var instances = Process.GetProcessesByName(processName);
+            try { return instances.Any(process => process.SessionId == currentProcess.SessionId); }
+            finally { foreach (var process in instances) process.Dispose(); }
+        }
     }
 
     private static void Run(string operation, Action action)
@@ -116,7 +148,7 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
         if (disposed) return;
         disposed = true;
         timer.Dispose();
-        try { InputHooks.Close(); }
+        try { if (ownsInput) InputHooks.Close(); }
         finally { Log.Close(); }
     }
 }

@@ -1,5 +1,94 @@
 # Patch Notes
 
+## 1.5.0
+
+### Highlighted fixes
+
+- **Recurring gameplay stutter fixed.** Controller discovery now runs off the game thread. A Windows 10 tester confirmed that this resolved the recurring stutter reproduced on v1.4.30.
+- **Flight MFD telemetry now keeps working in zero gravity.** OCS continues sending ship data when SE2 provides no gravity probe reading. Gravity and altitude show as unavailable until readings are available.
+
+- **Multiplayer Playtest support.** One OCS installer supports regular Space Engineers 2 and Keen’s separate Multiplayer Playtest. Choose the edition from OCS and use the same saved profiles and hardware setup for both.
+
+### Other changes
+
+- Log which telemetry operations take the most time during a slow update.
+- Ground Radar shows denser nearby terrain, widens coverage at higher detection settings, and checks for smaller possible cave or tunnel openings near the ship.
+
+- Review Bindings lists actions assigned to multiple inputs in the current OCS profile, including the controller or keyboard input and press type.
+- Open the latest game log folder from App Settings and open the saved profile or configured backup folder from Profile Manager.
+
+- Setup offers an optional Clean Install that replaces the app, sets aside its workspace and telemetry cache, and retains saved profiles and active bindings.
+- Plugin logs record the Windows build and registered display-driver versions.
+- Stream to Cockpit explains unavailable telemetry, unsupported sessions, and missing LCDs instead of leaving an inactive picker.
+
+- Record slow MFD telemetry passes and controller enumeration separately to diagnose periodic game stutter.
+- Pause page-specific MFD telemetry when no visible MFD or active cockpit display needs it. Grid Management and background tracking continue to receive their data.
+- Ground Radar uses elevation contours, a subdued heatmap, and a high-contrast ship marker to make terrain relief easier to read.
+- Ground Radar adds a saved 1–10 km detection range, smooth camera motion, and a crossfade to the no-topography warning.
+- Ground Radar flags possible cave or tunnel entrances when terrain probes find a clear path with rock above and below.
+
+- Retry briefly when Windows blocks a telemetry file replacement and log details if the write still fails.
+- Ground Radar previews a 3D elevation heatmap within 1 km of planetary terrain, with ground contacts from Radar. Sampling pauses when the page is closed.
+
+- Stream to Cockpit sends text readouts to an in-game LCD in single-player. Assign Next or Previous Cockpit Page to cycle its feed. Seat assignments resume after reloading the save.
+- Long cockpit LCD readouts scroll automatically and independently on each screen.
+- The combined SE2PL plugin opens OCS and can offer to install or update it from the official GitHub release.
+- Fixed hardware photo loading and preserved access to input bindings when a photo is unavailable.
+- Grid Management adds native sorter item filters and turret target categories, plus resource storage and wind turbine readouts.
+
+- Power Management shows whole-grid electrical generation, battery discharge, demand, power served, and spare capacity.
+
+- Manage native GPS groups, move or ungroup markers, and show or hide group markers together. Matching groups retain related markers labeled **Outside of Filter**.
+- GPS Info shows the sector, known creation date, last recorded visit within 5 km, and whether OCS confirmed a share.
+
+- **Send to Players** shares eligible GPS points through SE2’s native faction GPS list during the Multiplayer Play Test.
+
+- OCS checks GitHub for updates at startup and highlights the release link when a newer version is available.
+
+- Player Management records save activity and shows the native world type and current mission status when available.
+- Power Management shows battery and gas storage, flow and time-to-empty estimates, and docked grid ownership and transfers.
+
+### Home and Keybindings
+
+- One OCS installer launches regular SE2 or Steam Multiplayer Play Test with the matching plugin and shared profiles.
+
+- Added a Home dashboard for launch, grid management, MFD setup, hardware, and head tracking. Keybindings has a dedicated screen with profiles, imports, and Save Changes.
+- The Operator’s Manual includes the new Home screen and the project roadmap.
+
+### Landing Assist
+
+- Added a docking MFD with a perspective view of the target connector, separation distance, and pitch, yaw, and roll cues in the pilot seat's flight axes.
+- The optional yellow **[LOCKABLE]** cue uses SE2's parking and connector state. Precise alignment merges the crosshairs in green with **Ready to Lock**.
+- Save a 10–100 m detection range, optional **Parking Connector** name filter, colors, and stream rate per grid.
+- Added a bindable Landing Thrust Limit Assist switch. It applies to maneuvering thrust near eligible connectors. The default is 5%, adjustable from 1–100%. Automatic gravity support and Boost Thrusters retain their normal behavior.
+
+### Grid Management
+
+- Added timed warhead controls. Grid Management explains when it cannot access the server simulation in a joined playtest session.
+
+- Control Panel adds direct control velocity, motor response, and damping for pistons, hinges, and rotors, plus both piston recovery velocity settings.
+- Fixed projectile weapons with a native shooting toggle now offer continuous shooting in the Control Panel.
+- Control Panel adds LCD font size, padding, and image interval, sound block loop delay, and projectile weapon reload.
+- Control Panel adds Off, Mine, and Dig for drills and a Tool active toggle for welders and grinders.
+
+- Added Grid Cargo Manager for current and connected grids. Assign containers by category or item, rename containers, and enable or disable sorting per grid. The game plugin saves rules with the world and can sort while the seat is empty or the OCS desktop app is closed.
+- Sorting uses dedicated cargo containers as sources and destinations. Connectors can carry items, while reactor fuel, gas tanks, and cockpit inventories are excluded from OCS sorting.
+- Cargo discovery can resume on the next update when a large connected grid exceeds the scan budget.
+- **All** accepts overflow as normal storage. **None** keeps a container empty as space and conveyor routes allow, including when offloading a docked mining ship. **Player Managed** reserves a container for manual transfers. In-game sorters take priority.
+- Per-item quotas let assigned containers replenish to a target without pulling more than needed. Normal production can still pull from eligible storage. Cargo assignments and quotas save automatically and show confirmation after SE2 reports them.
+- Control Panel remembers the search and category filters per grid, and Grid Cargo Manager remembers its grid, container, and expanded categories. Each tab has a **Reset View to Default** button that preserves equipment settings, group membership, and cargo rules.
+- Expanded terminal controls for ore detectors, antennas, respawn points, timers, pistons, hinges and rotors, mechanical heads, cockpit speed limits, gravity generators, sound blocks, and LCDs.
+- A failed equipment snapshot no longer loses the record of a handled Control Panel command.
+
+### Displays and controls
+
+- Radar independently adjusts new-contact discovery and position updates, with defaults of three searches and 15 position updates per second. Landing Assist has its own adjustable feed, defaulting to 10 updates per second.
+- Radar reaches 20 km, with 10 km and 20 km zoom levels. Detected hostile contacts always appear within the selected range.
+- OCS restores previously open desktop windows with their saved positions and sizes. Desktop windows use themed title bars, and the MFDs use slim cockpit scrollbars.
+- OCS third-person zoom bindings apply a slower camera rate. Light dropdown fields and lists use black text.
+- Whole-hat third-person orbit preserves camera zoom and avoids recentering during rapid hat movements.
+- Added shared module ownership to prevent overlapping hooks when the combined and standalone OCS plugins are loaded together.
+
 ## 1.4.6 · December 12, 2026 · Binding import shortcut
 
 - Open **Import Star Citizen / Elite Dangerous Bindings** directly from the main window beside **Add Custom Hardware**. The same importer is also available through Profile Manager.

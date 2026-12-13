@@ -5,7 +5,7 @@
 #   run-game.ps1 -NoBuild   deploy + launch the last build
 # Game folder: the retail Steam install - this machine's Game2Dir.local.props, else found through
 # Steam by tools\find-game.ps1 (then remembered in Game2Dir.local.props).
-param([switch]$NoBuild, [switch]$NoLaunch)
+param([switch]$NoBuild, [switch]$NoLaunch, [switch]$MultiplayerPlaytest)
 $ErrorActionPreference = "Stop"
 
 $repo = $PSScriptRoot
@@ -22,13 +22,14 @@ $localProps = Join-Path $repo "Game2Dir.local.props"
 
 function Resolve-GameDir {
     # 1. this machine's remembered path, 2. find it through Steam.
-    if (Test-Path $localProps) {
+    if (!$MultiplayerPlaytest -and (Test-Path $localProps)) {
         $m = [regex]::Match((Get-Content $localProps -Raw), '<Game2Dir>([^<]+)</Game2Dir>')
         if ($m.Success -and (Test-Path (Join-Path $m.Groups[1].Value "Game2.Simulation.dll"))) { return $m.Groups[1].Value }
     }
-    $line = & (Join-Path $repo "tools\find-game.ps1") | Select-Object -First 1
+    $line = & (Join-Path $repo "tools\find-game.ps1") -MultiplayerPlaytest:$MultiplayerPlaytest | Select-Object -First 1
     if ($line -notmatch '^Steam\|') { throw "$line" }
     $dir = ($line -split '\|')[1]
+    if ($MultiplayerPlaytest) { return $dir }
     $xml = "<Project><PropertyGroup><Game2Dir>$dir</Game2Dir></PropertyGroup></Project>"
     [IO.File]::WriteAllText($localProps, $xml, [Text.UTF8Encoding]::new($false))
     Write-Host "Found Space Engineers 2 at $dir (saved to Game2Dir.local.props)"
@@ -71,4 +72,5 @@ Write-Host "Launching: $gameExe"
 # Quote the argument: a path with spaces is otherwise split by the OS argument parser.
 $steamExe = (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -Name SteamExe -ErrorAction SilentlyContinue).SteamExe
 if (!$steamExe -or !(Test-Path -LiteralPath $steamExe)) { throw "The Steam client executable could not be located." }
-Start-Process -FilePath $steamExe -ArgumentList "-applaunch 1133870 `"$pluginArgument`""
+$appId = if ($MultiplayerPlaytest) { "5568860" } else { "1133870" }
+Start-Process -FilePath $steamExe -ArgumentList "-applaunch $appId `"$pluginArgument`""

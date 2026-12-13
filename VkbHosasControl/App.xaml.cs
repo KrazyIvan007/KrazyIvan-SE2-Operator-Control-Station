@@ -9,8 +9,11 @@ namespace VkbHosasControl;
 
 public partial class App : Application
 {
+    internal const string ProductName = "KrazyIvan's SE2 Controls";
+
     private void Start(object sender, StartupEventArgs e)
     {
+        OcsWindowChrome.Register();
         if (e.Args.FirstOrDefault()!="--check")
         {
             DispatcherUnhandledException+=(_,failure)=>CrashLog.Record(failure.Exception);
@@ -35,13 +38,15 @@ public partial class App : Application
                 window.Left = -3000;
                 window.Top = 20;
                 window.Show();
-                void Render(string path)
+                void Render(string path, bool includeChrome = false)
                 {
                     window.UpdateLayout();
                     var content = (FrameworkElement)window.Content;
-                    var bitmap = new RenderTargetBitmap((int)Math.Max(1350,content.ActualWidth+44),
-                        (int)Math.Max(900,content.ActualHeight+44),96,96,PixelFormats.Pbgra32);
-                    bitmap.Render((Visual)window.Content);
+                    var visual = includeChrome ? window : content;
+                    var width = includeChrome ? (int)Math.Ceiling(window.ActualWidth) : (int)Math.Max(1350, content.ActualWidth + 44);
+                    var height = includeChrome ? (int)Math.Ceiling(window.ActualHeight) : (int)Math.Max(900, content.ActualHeight + 44);
+                    var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(visual);
                     var png = new PngBitmapEncoder();
                     png.Frames.Add(BitmapFrame.Create(bitmap));
                     using var stream = File.Create(path);
@@ -51,7 +56,33 @@ public partial class App : Application
                 MfdCoordinator.CheckWindowIsolation(screenshot);
                 MfdDisplayRadar.CheckContactTypes();
                 MfdDisplayRadar.CheckNavigationLayers();
-                Render(screenshot);
+                window.VerifyDashboardLayout();
+                var installedVersion = Version.Parse(typeof(App).Assembly.GetName().Version!.ToString(3));
+                window.ApplyReleaseVersion(new Version(installedVersion.Major, installedVersion.Minor, installedVersion.Build + 1));
+                if (!Equals(window.ReleaseStatusButton.Content, "OCS Update Available") ||
+                    window.ReleaseStatusButton.FontWeight != FontWeights.Bold ||
+                    window.ReleaseStatusButton.Foreground is not SolidColorBrush updateBrush ||
+                    updateBrush.Color != Color.FromRgb(255, 177, 91) || !window.ReleaseStatusButton.IsEnabled)
+                    throw new InvalidDataException("The update button did not show the available release correctly.");
+                window.ApplyReleaseVersion(installedVersion);
+                if (!Equals(window.ReleaseStatusButton.Content, "Current Version Installed") ||
+                    window.ReleaseStatusButton.FontWeight == FontWeights.Bold ||
+                    window.ReleaseStatusButton.Foreground is not SolidColorBrush currentBrush ||
+                    currentBrush.Color != Color.FromRgb(120, 229, 173) || !window.ReleaseStatusButton.IsEnabled)
+                    throw new InvalidDataException("The update button did not reset to the current-version style.");
+                window.ApplyReleaseVersion(new Version(0, 0, 0));
+                if (!Equals(window.ReleaseStatusButton.Content, "Newer Version than Released") ||
+                    window.ReleaseStatusButton.Foreground is not SolidColorBrush previewBrush ||
+                    previewBrush.Color != Color.FromRgb(255, 222, 113) || !window.ReleaseStatusButton.IsEnabled)
+                    throw new InvalidDataException("The update button did not indicate a build ahead of the public release.");
+                var activeProfileLabel = window.DashboardProfile.Text;
+                var status = window.Status.Text;
+                window.DashboardProfile.Text = "Example HOSAS profile";
+                window.Status.Text = "Profile loaded.";
+                Render(screenshot, includeChrome: true);
+                window.DashboardProfile.Text = activeProfileLabel;
+                window.Status.Text = status;
+                window.ShowKeybindings(true);
                 var wizard = new CustomHardwareWizard("Example controller",
                     [new(new("", "Axis", "X"), "Steering"), new(new("", "Axis", "Y"), "Throttle"),
                      new(new("", "Button", "1"), "Lights"), new(new("", "Hat", "1"), "View hat")])
@@ -169,7 +200,7 @@ public partial class App : Application
                 controls.Close();
                 window.Check();
                 var profileManager = new ProfileManagerWindow(() => [],() => null,() => "Active profile",
-                    (_,_) => 0,(_,_) => { },_ => { },() => { },_ => { },() => Profile.Library);
+                    (_,_) => 0,(_,_) => { },_ => { },() => { },_ => { },() => Profile.Library,() => Profile.Library);
                 profileManager.Measure(new Size(790,450));
                 profileManager.Arrange(new Rect(0,0,790,450));
                 BindingSearch.Check();
@@ -248,6 +279,7 @@ public partial class App : Application
                 return;
             }
             MainWindow = window;
+            window.Loaded += window.CheckReleaseAtStartup;
             window.Show();
             window.ShowProfileCompatibilityNote();
         }
@@ -264,7 +296,7 @@ public partial class App : Application
             {
                 var log=CrashLog.Record(ex);
                 var message=log==null ? ex.Message : $"{ex.Message}\n\nCrash log: {log}";
-                MessageBox.Show(message,"KrazyIvan's SE2 Controls");
+                MessageBox.Show(message, ProductName);
             }
             Shutdown(1);
         }

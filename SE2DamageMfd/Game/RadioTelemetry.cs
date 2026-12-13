@@ -3,9 +3,11 @@ using Keen.Game2.Simulation.GameSystems.Antennas;
 using Keen.Game2.Simulation.GameSystems.GridId;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.VRage.Core.Game.Data;
 using Keen.VRage.DCS.Accessors;
 using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Physics.Data;
 using SE2Core;
 
 namespace SE2DamageMfd.Game;
@@ -71,7 +73,8 @@ internal static class RadioTelemetry
 
             var local = Vector3D.Transform(delta, inverse);
             contacts.Add(new RadioContact(id, name, broadcast.Position.X, broadcast.Position.Y,
-                broadcast.Position.Z, distance, local.X, local.Z, local.Y));
+                broadcast.Position.Z, distance, local.X, local.Z, local.Y,
+                grid.Entity.TryGet<GridPhysicsComponent>() is { } physics && physics.GridMotionType == BodyArgs.Motion.Static));
         }
 
         return new RadioReport(true, contacts.OrderBy(contact => contact.DistanceMeters)
@@ -80,5 +83,5 @@ internal static class RadioTelemetry
 }
 
 internal sealed record RadioContact(string Id, string Name, double X, double Y, double Z,
-    double DistanceMeters, double RadarX, double RadarY, double RadarZ);
+    double DistanceMeters, double RadarX, double RadarY, double RadarZ, bool Static = false);
 internal sealed record RadioReport(bool AntennaEnabled, RadioContact[] Contacts);

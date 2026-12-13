@@ -10,11 +10,19 @@ internal sealed partial class MfdCoordinator : IDisposable
 {
     private readonly MfdDisplayWindow?[] windows = new MfdDisplayWindow?[4];
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly DispatcherTimer landingTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly string telemetryPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "telemetry.json");
+    private readonly string landingPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "landing.json");
+    private readonly string groundRadarPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "ground-radar.json");
+    private readonly string motionOptionsPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "motion-options.json");
+    internal int RadarDiscoveryRate { get; set; } = 3;
+    internal int RadarTrackingRate { get; set; } = 15;
     internal MfdDisplaySettings[] Settings { get; private set; } = CreateDefaults();
     internal IReadOnlyDictionary<string,string>? Palette { get; private set; }
     internal MfdNavigation Navigation { get; }
     internal MfdBoostPreferences BoostPreferences { get; } = new();
+    internal Dictionary<string, LandingSettings> LandingSettingsByGrid { get; set; } = new(StringComparer.Ordinal);
+    internal string? LandingGrid { get; set; }
     internal event Action? BoostPreferencesChanged;
     internal event Action? Changed;
     internal event Action<string, string>? SeatDetected;
@@ -24,6 +32,8 @@ internal sealed partial class MfdCoordinator : IDisposable
         Navigation = new MfdNavigation(telemetryPath);
         timer.Tick += (_, _) => Refresh();
         timer.Start();
+        landingTimer.Tick += (_, _) => RefreshLanding();
+        landingTimer.Start();
     }
 
     private static MfdDisplaySettings[] CreateDefaults() =>
@@ -111,12 +121,32 @@ internal sealed partial class MfdCoordinator : IDisposable
             case "AlwaysOnTop": Topmost(index, !Settings[index].AlwaysOnTop); break;
             case "NextPage": window?.NextPage(1); break;
             case "PreviousPage": window?.NextPage(-1); break;
+            case "NextCockpitPage": CycleCockpitPage(index + 1, 1); break;
+            case "PreviousCockpitPage": CycleCockpitPage(index + 1, -1); break;
             case "ZoomIn": window?.ChangeRadarZoom(-1); break;
             case "ZoomOut": window?.ChangeRadarZoom(1); break;
             case "CycleTargetReadout": window?.CycleTargetReadout(); break;
             case "NarrowTargetScan": window?.ChangeTargetAngle(-5); break;
             case "WidenTargetScan": window?.ChangeTargetAngle(5); break;
+            case "ToggleLandingThrustLimit":
+                if (activeLandingGrid != null)
+                {
+                    var landing = LandingForGrid(activeLandingGrid);
+                    landing.ThrustLimitEnabled = !landing.ThrustLimitEnabled;
+                    LandingColorsChanged();
+                }
+                break;
         }
+    }
+
+    private void CycleCockpitPage(int slot, int direction)
+    {
+        var (frame, status) = ReadTelemetry();
+        if (status != "Connected") return;
+        string context = MfdDisplayWindow.String(MfdDisplayWindow.Member(frame, "CockpitStreams"), "Context");
+        if (context.Length == 0) return;
+        try { Navigation.SendCockpitStream(context, null, null, slot, direction); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private void Open(int index)
@@ -124,8 +154,11 @@ internal sealed partial class MfdCoordinator : IDisposable
         if (windows[index] != null) return;
         var window = new MfdDisplayWindow(index + 1, Settings[index], () =>
         {
-            if (windows[index] != null) Changed?.Invoke();
-        }, () => Palette, Navigation, BoostPreferences, () => BoostPreferencesChanged?.Invoke());
+            if (windows[index] != null) LandingColorsChanged();
+        }, () => Palette, Navigation, BoostPreferences, () => BoostPreferencesChanged?.Invoke())
+        {
+            LandingPreferences = LandingForGrid
+        };
         windows[index] = window;
         window.Closed += (_, _) =>
         {
@@ -152,6 +185,17 @@ internal sealed partial class MfdCoordinator : IDisposable
     private void Refresh()
     {
         var (frame, status) = ReadTelemetry();
+        RefreshPlayerManagement(status == "Connected" ? frame : null);
+        if (status == "Connected" && frame is { } current &&
+            current.TryGetProperty("Gps", out var gps) && gps.ValueKind == JsonValueKind.Object)
+            Navigation.History.Observe(gps);
+        activeLandingGrid = null;
+        if (frame is { } active && active.TryGetProperty("GridId", out var gridId) &&
+            gridId.ValueKind == JsonValueKind.String && gridId.GetString() is { Length: > 0 } grid)
+        {
+            LandingGrid = grid;
+            if (status == "Connected") activeLandingGrid = grid;
+        }
         if (frame is { } snapshot && snapshot.TryGetProperty("SeatId", out var id) &&
             id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 } seatId)
         {
@@ -160,8 +204,124 @@ internal sealed partial class MfdCoordinator : IDisposable
             SeatDetected?.Invoke(seatId, name);
         }
         foreach (var window in windows)
-            window?.Refresh(frame, status);
+            if (window?.ActiveTelemetryPage != null) window.Refresh(frame, status);
+        WriteMotionOptions();
         controlPanel?.Refresh(frame, status);
+    }
+
+    private string? activeLandingGrid;
+
+    private void WriteMotionOptions()
+    {
+        if (lastLive is not { } live) return;
+        var pages = windows.Select(window => window?.ActiveTelemetryPage).OfType<string>().Distinct().ToArray();
+        var landing = pages.Contains("Landing Assist");
+        var radar = pages.Contains("Radar");
+        int groundRadarKm = windows.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
+            .Select(w => w!.GroundRadarRangeKm).DefaultIfEmpty(0).Max();
+        var grid = activeLandingGrid;
+        var settings = grid == null ? null : LandingForGrid(grid);
+        try
+        {
+            string staging = motionOptionsPath + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(staging, JsonSerializer.Serialize(new
+            {
+                ProcessId = live.ProcessId,
+                Landing = settings != null && (landing || settings.ThrustLimitEnabled) ? Math.Clamp(settings.StreamRate, 5, 20) : 0,
+                GridId = grid,
+                LandingThrustLimitEnabled = settings?.ThrustLimitEnabled == true,
+                LandingThrustLimitPercent = Math.Clamp(settings?.ThrustLimitPercent ?? 5, 1, 100),
+                LandingRange = settings?.DetectionRange ?? 50,
+                LandingNamedOnly = settings?.NamedOnly == true,
+                Discovery = radar || groundRadarKm > 0 ? Math.Clamp(RadarDiscoveryRate, 1, 5) : 0,
+                Radar = radar ? Math.Clamp(RadarTrackingRate, 4, 20) : 0,
+                GroundRadar = groundRadarKm > 0,
+                GroundRadarKm = groundRadarKm,
+                Pages = pages,
+                GridManagement = controlPanel is { IsVisible: true, WindowState: not WindowState.Minimized }
+            }));
+            File.Move(staging, motionOptionsPath, overwrite: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    internal LandingSettings LandingForGrid(string grid)
+    {
+        if (!LandingSettingsByGrid.TryGetValue(grid, out var settings) || settings == null)
+            LandingSettingsByGrid[grid] = settings = new();
+        return settings;
+    }
+
+    internal void LandingColorsChanged()
+    {
+        WriteMotionOptions();
+        Changed?.Invoke();
+    }
+
+    private void RefreshLanding()
+    {
+        if (windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar")) RefreshGroundRadar();
+        if (!windows.Any(window => window?.ActiveTelemetryPage is "Landing Assist" or "Radar")) return;
+        JsonElement? sample = null;
+        JsonElement? radar = null;
+        string? grid = null;
+        DateTimeOffset captured = default;
+        if (lastLive is { } live)
+        {
+            try
+            {
+                using var stream = File.Open(landingPath,
+                    FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var document = JsonDocument.Parse(stream);
+                var root = document.RootElement;
+                captured = root.GetProperty("CapturedUtc").GetDateTimeOffset();
+                var age = DateTimeOffset.UtcNow - captured;
+                if (root.GetProperty("ProcessId").GetInt32() == live.ProcessId && age >= TimeSpan.Zero && age < TimeSpan.FromMilliseconds(350))
+                {
+                    grid = root.GetProperty("GridId").GetString();
+                    if (root.GetProperty("Landing") is { ValueKind: JsonValueKind.Object } landing)
+                        sample = landing.Clone();
+                    if (root.GetProperty("Radar") is { ValueKind: JsonValueKind.Object } radarFrame)
+                        radar = radarFrame.Clone();
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+                InvalidOperationException or KeyNotFoundException or FormatException) { }
+        }
+        foreach (var window in windows)
+        {
+            if (window?.ActiveTelemetryPage == "Landing Assist") window.RefreshLanding(grid, sample);
+            if (window?.ActiveTelemetryPage == "Radar") window.RefreshRadarMotion(grid, radar, captured);
+        }
+    }
+
+    private void RefreshGroundRadar()
+    {
+        JsonElement? sample = null;
+        string? grid = null;
+        DateTimeOffset captured = default;
+        if (lastLive is { } live)
+        {
+            try
+            {
+                using var stream = File.Open(groundRadarPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var document = JsonDocument.Parse(stream);
+                var root = document.RootElement;
+                captured = root.GetProperty("CapturedUtc").GetDateTimeOffset();
+                var age = DateTimeOffset.UtcNow - captured;
+                if (root.GetProperty("ProcessId").GetInt32() == live.ProcessId && age >= TimeSpan.Zero &&
+                    age < TimeSpan.FromMilliseconds(450))
+                {
+                    grid = root.GetProperty("GridId").GetString();
+                    sample = root.GetProperty("GroundRadar").Clone();
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+                InvalidOperationException or KeyNotFoundException or FormatException) { }
+        }
+        foreach (var window in windows)
+            if (window?.ActiveTelemetryPage == "Ground Radar") window.RefreshGroundRadar(grid, sample, captured);
     }
 
     private (int ProcessId, DateTimeOffset Captured, JsonElement Frame, string Status)? lastLive;
@@ -326,7 +486,11 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     public void Dispose()
     {
+        Navigation.History.Save();
+        playerHistory.Save();
+        playerWindow?.Close();
         timer.Stop();
+        landingTimer.Stop();
         CloseWindows();
     }
 }

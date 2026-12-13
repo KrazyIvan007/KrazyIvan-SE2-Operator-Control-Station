@@ -148,10 +148,10 @@ internal sealed class Feature
     // ---------------------------------------------------------------- install
 
     /// <summary>Declare, check and patch every feature. Call once, from the pump, after VRageCore.HasValue.</summary>
-    public static void InstallAll(Harmony harmony)
+    public static void InstallAll(Harmony harmony, Func<Type, bool>? include = null)
     {
         _harmony = harmony;
-        DeclareAndCheck();
+        DeclareAndCheck(include);
 
         // In definition order, so a dependency is applied (or has failed) before what depends on it.
         foreach (var f in Defined)
@@ -177,11 +177,12 @@ internal sealed class Feature
     }
 
     /// <summary>Runs every [FeatureDeclarations] Declare() and resolves all requirements. No patching.</summary>
-    internal static void DeclareAndCheck()
+    internal static void DeclareAndCheck(Func<Type, bool>? include = null)
     {
         if (Defined.Count == 0)
         {
-            foreach (var t in typeof(Feature).Assembly.GetTypes().Where(t => t.GetCustomAttribute<FeatureDeclarationsAttribute>() != null))
+            foreach (var t in typeof(Feature).Assembly.GetTypes().Where(t =>
+                (include?.Invoke(t) ?? true) && t.GetCustomAttribute<FeatureDeclarationsAttribute>() != null))
             {
                 var declare = t.GetMethod("Declare", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
                 if (declare == null) { Log.Write($"{t.Name} has [FeatureDeclarations] but no static Declare()"); continue; }

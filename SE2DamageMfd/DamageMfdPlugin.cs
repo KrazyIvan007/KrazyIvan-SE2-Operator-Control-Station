@@ -23,6 +23,7 @@ public class DamageMfdPlugin : IPlugin, IDisposable
 {
     private readonly Timer _timer;
     private bool _installed;
+    private bool _ownsTelemetry;
     private int _tickQueued;
 
     private volatile bool _disposed;
@@ -34,7 +35,7 @@ public class DamageMfdPlugin : IPlugin, IDisposable
         // bind ports or touch game/Avalonia types here.
         Log.Init("DamageMfd");
         Log.Write("Plugin loaded.");
-        _timer = new Timer(_ => Pump(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
+        _timer = new Timer(_ => Pump(), null, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(50));
     }
 
     private void Pump()
@@ -44,15 +45,6 @@ public class DamageMfdPlugin : IPlugin, IDisposable
             // Only the process that brings up the engine gets past this check.
             if (!_disposed && VRageCore.HasValue)
             {
-                if (!_installed)
-                {
-                    _installed = true;
-                    // Declares every feature, checks all its game hooks/members exist, then patches
-                    // only the features that are complete. Logs one ON/OFF line per feature.
-                    try { Feature.InstallAll(new HarmonyLib.Harmony("se2.DamageMfd".ToLowerInvariant())); }
-                    catch (Exception ex) { Log.Write($"Install failed: {ex}"); }
-                }
-
                 // Game state is only safe to touch on the engine thread: queue a poll there.
                 if (Interlocked.CompareExchange(ref _tickQueued, 1, 0) == 0)
                 {
@@ -61,6 +53,17 @@ public class DamageMfdPlugin : IPlugin, IDisposable
                         Interlocked.Exchange(ref _tickQueued, 0);
                         if (_disposed)
                             return;
+                        if (!_installed)
+                        {
+                            _installed = true;
+                            _ownsTelemetry = PluginModuleGate.TryClaim(PluginModuleGate.Telemetry, "standalone telemetry");
+                            if (_ownsTelemetry)
+                            {
+                                try { Feature.InstallAll(new HarmonyLib.Harmony("se2.damagemfd")); }
+                                catch (Exception ex) { _ownsTelemetry = false; Log.Write($"Install failed: {ex}"); }
+                            }
+                        }
+                        if (!_ownsTelemetry) return;
                         try { Sessions.Refresh(); }
                         catch (Exception ex) { Log.Write($"Session refresh failed: {ex.Message}"); }
                         global::SE2DamageMfd.Game.Hooks.Tick();

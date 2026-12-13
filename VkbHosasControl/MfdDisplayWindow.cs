@@ -27,6 +27,7 @@ internal sealed class MfdDisplaySettings
     public int RadarZoom { get; set; } = 5000;
     public bool RadarShowGps { get; set; } = true;
     public bool RadarShowRadio { get; set; } = true;
+    public int GroundRadarRangeKm { get; set; } = 1;
     public string TargetReadout { get; set; } = "Crosshair";
     public int TargetAngle { get; set; } = 30;
     public RadarContactKinds RadarContacts { get; set; } = RadarContactKinds.All;
@@ -38,8 +39,8 @@ internal sealed class MfdDisplaySettings
 
 internal sealed partial class MfdDisplayWindow : Window
 {
-    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar", "Combat", "Mining", "Connected Grids", "Radio", "GPS", "Boost"];
-    internal static readonly int[] RadarRanges = [100, 250, 500, 1000, 2000, 5000];
+    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar", "Ground Radar", "Combat", "Mining", "Connected Grids", "Radio", "GPS", "Boost", "Landing Assist"];
+    internal static readonly int[] RadarRanges = [100, 250, 500, 1000, 2000, 5000, 10000, 20000];
     internal static readonly Brush Ink = ColorBrush("#E0F1F9");
     internal static readonly Brush Muted = ColorBrush("#91ADBF");
     internal static readonly Brush Accent = ColorBrush("#6CD7EE");
@@ -51,6 +52,7 @@ internal sealed partial class MfdDisplayWindow : Window
     private static readonly Brush Intact = ColorBrush("#55788E");
 
     private readonly MfdDisplaySettings settings;
+    private readonly int cockpitSlot;
     private readonly Action changed;
     private readonly ContentControl pageContent = new();
     private readonly DockPanel pageLayout = new() { LastChildFill = true };
@@ -79,11 +81,17 @@ internal sealed partial class MfdDisplayWindow : Window
     private JsonElement? frame;
     private string connection = "";
     private string? lastPageKey;
+    internal string? ActiveTelemetryPage => IsVisible && WindowState != WindowState.Minimized ? settings.Page : null;
 
     public MfdDisplayWindow(int number,MfdDisplaySettings settings,Action changed,Func<IReadOnlyDictionary<string,string>?>? readPalette = null, MfdNavigation? navigation = null,
         MfdBoostPreferences? boostPreferences = null, Action? saveBoostPreferences = null)
     {
+        Resources.MergedDictionaries.Add(new ResourceDictionary
+        {
+            Source = new Uri("/KrazyIvan.SE2Controls;component/MfdScrollbars.xaml", UriKind.Relative)
+        });
         this.settings = settings;
+        cockpitSlot = number;
         this.changed = changed;
         this.navigation = navigation;
         this.boostPreferences = boostPreferences;
@@ -138,6 +146,9 @@ internal sealed partial class MfdDisplayWindow : Window
         header.Children.Add(title);
         DockPanel.SetDock(header,Dock.Top);
         layout.Children.Add(header);
+        var streamControls = BuildCockpitStreamControls();
+        DockPanel.SetDock(streamControls, Dock.Top);
+        layout.Children.Add(streamControls);
 
         foreach (var page in Pages)
         {
@@ -492,6 +503,7 @@ internal sealed partial class MfdDisplayWindow : Window
 
     private void DrawPage()
     {
+        RefreshCockpitStreamControls();
         foreach (var (name,button) in pageButtons)
         {
             button.Background=name==settings.Page ? Line : Surface;
@@ -502,6 +514,20 @@ internal sealed partial class MfdDisplayWindow : Window
         {
             radar.Stop();
             DrawBoost(frame);
+            return;
+        }
+
+        if (settings.Page == "Landing Assist")
+        {
+            radar.Stop();
+            DrawLanding();
+            return;
+        }
+        if (settings.Page == "Ground Radar")
+        {
+            radar.Stop();
+            var content = GroundRadarContent();
+            if (!ReferenceEquals(pageContent.Content, content)) pageContent.Content = content;
             return;
         }
 
@@ -532,7 +558,7 @@ internal sealed partial class MfdDisplayWindow : Window
         {
             if (!ReferenceEquals(pageContent.Content,radar)) pageContent.Content=radar;
             lastPageKey=null;
-            radar.Update(frame, navigation?.Selected(NavigationWorld(frame)));
+            radar.Update(frame, navigation?.Selected(NavigationWorld(frame)), RadarMotionForFrame());
             radar.Start();
             return;
         }

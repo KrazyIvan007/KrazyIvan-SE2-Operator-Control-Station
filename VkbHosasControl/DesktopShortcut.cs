@@ -5,7 +5,7 @@ namespace VkbHosasControl;
 
 internal sealed class DesktopShortcut
 {
-    private const string Name = "KrazyIvan's SE2 Controls";
+    private const string Name = App.ProductName;
     internal enum State { Missing, Registered, NameInUse }
 
     internal static DesktopShortcut ForCurrentUser()

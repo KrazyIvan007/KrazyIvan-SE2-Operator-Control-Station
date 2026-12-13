@@ -23,6 +23,7 @@ public class VkbHosasPlugin : IPlugin, IDisposable
 {
     private readonly Timer _timer;
     private bool _installed;
+    private bool _ownsInput;
     private int _tickQueued;
     private volatile bool _disposed;
 
@@ -32,6 +33,7 @@ public class VkbHosasPlugin : IPlugin, IDisposable
         // a bootstrapper process too, long before the engine or Avalonia exist. Never patch,
         // bind ports or touch game/Avalonia types here.
         Log.Init("VkbHosas");
+        EnvironmentDiagnostics.Write(Log.Write);
         Log.Write("Plugin loaded.");
         _timer = new Timer(_ => Pump(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
     }
@@ -43,15 +45,6 @@ public class VkbHosasPlugin : IPlugin, IDisposable
             // Only the process that brings up the engine gets past this check.
             if (!_disposed && VRageCore.HasValue)
             {
-                if (!_installed)
-                {
-                    _installed = true;
-                    // Declares every feature, checks all its game hooks/members exist, then patches
-                    // only the features that are complete. Logs one ON/OFF line per feature.
-                    try { Feature.InstallAll(new HarmonyLib.Harmony("se2.VkbHosas".ToLowerInvariant())); }
-                    catch (Exception ex) { Log.Write($"Install failed: {ex}"); }
-                }
-
                 // Game state is only safe to touch on the engine thread: queue a 1 Hz tick there.
                 if (Interlocked.CompareExchange(ref _tickQueued, 1, 0) == 0)
                 {
@@ -60,6 +53,17 @@ public class VkbHosasPlugin : IPlugin, IDisposable
                         Interlocked.Exchange(ref _tickQueued, 0);
                         if (_disposed)
                             return;
+                        if (!_installed)
+                        {
+                            _installed = true;
+                            _ownsInput = PluginModuleGate.TryClaim(PluginModuleGate.Input, "standalone input");
+                            if (_ownsInput)
+                            {
+                                try { Feature.InstallAll(new HarmonyLib.Harmony("se2.vkbhosas")); }
+                                catch (Exception ex) { _ownsInput = false; Log.Write($"Install failed: {ex}"); }
+                            }
+                        }
+                        if (!_ownsInput) return;
                         try { Sessions.Refresh(); }
                         catch (Exception ex) { Log.Write($"Session refresh failed: {ex.Message}"); }
                         global::SE2VkbHosas.Game.Hooks.Tick();
@@ -78,7 +82,7 @@ public class VkbHosasPlugin : IPlugin, IDisposable
     {
         _disposed = true;
         _timer.Dispose();
-        Game.Hooks.Close();
+        if (_ownsInput) Game.Hooks.Close();
         Log.Close();
     }
 }

@@ -37,10 +37,16 @@ public partial class MainWindow
         }
         mfdProfile = profile;
         mfdLayoutPending = false;
+        GridManagementView? gridView = null;
+        try { gridView = profile.Data["GridManagementView"]?.Deserialize<GridManagementView>(); }
+        catch (JsonException) { }
+        mfd.RestoreGridView(gridView);
         Dictionary<string,string>? colors = null;
         try { colors = profile.Data["MfdRadarPalette"]?.Deserialize<Dictionary<string,string>>(); }
         catch (JsonException) { }
         mfd.SetPalette(colors, save: false);
+        mfd.RadarDiscoveryRate = ReadRate("MfdRadarDiscoveryRate", 3, 1, 5);
+        mfd.RadarTrackingRate = ReadRate("MfdRadarTrackingRate", 15, 4, 20);
         Dictionary<string, HashSet<string>>? frequencies = null;
         try { frequencies = profile.Data["MfdRadioFrequencies"]?.Deserialize<Dictionary<string, HashSet<string>>>(); }
         catch (JsonException) { }
@@ -49,6 +55,9 @@ public partial class MainWindow
         try { gpsSectors = profile.Data["MfdGpsSectors"]?.Deserialize<Dictionary<string, HashSet<string>>>(); }
         catch (JsonException) { }
         mfd.Navigation.GpsSectors = gpsSectors ?? new(StringComparer.Ordinal);
+        try { mfd.LandingSettingsByGrid = profile.Data["MfdLandingByGrid"]?.Deserialize<Dictionary<string, LandingSettings>>() ?? new(StringComparer.Ordinal); }
+        catch (JsonException) { mfd.LandingSettingsByGrid = new(StringComparer.Ordinal); }
+        mfd.LandingGrid = null;
         mfd.BoostPreferences.Enabled = ReadProfileFlag("EnableBoostThrusters");
         currentMfdSeat = ReadLayoutString("MfdLastSeat");
         currentMfdSeatName = ReadLayoutString("MfdLastSeatName") ?? "";
@@ -58,6 +67,9 @@ public partial class MainWindow
 
     private bool ReadProfileFlag(string key) =>
         profile.Data[key] is JsonValue value && value.TryGetValue<bool>(out var enabled) && enabled;
+
+    private int ReadRate(string key, int fallback, int min, int max) =>
+        profile.Data[key] is JsonValue value && value.TryGetValue<int>(out int rate) ? Math.Clamp(rate, min, max) : fallback;
 
     private string? ReadLayoutString(string key) =>
         profile.Data[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
@@ -78,7 +90,13 @@ public partial class MainWindow
     {
         var settings = ReadMfdLayout(profile, currentMfdSeat);
         restoringMfds = true;
-        try { mfd?.Restore(settings); }
+        try
+        {
+            if (mfd == null) return;
+            if (currentMfdSeat?.LastIndexOf('/') is > 0 and var separator)
+                mfd.LandingGrid = currentMfdSeat[..separator];
+            mfd.Restore(settings);
+        }
         finally { restoringMfds = false; }
     }
 
@@ -87,8 +105,12 @@ public partial class MainWindow
         if (mfd == null || restoringMfds) return;
         WriteMfdLayout(profile, currentMfdSeat, currentMfdSeatName, mfd.Settings);
         profile.Data["MfdRadarPalette"] = JsonSerializer.SerializeToNode(mfd.Palette);
+        profile.Data["MfdRadarDiscoveryRate"] = mfd.RadarDiscoveryRate;
+        profile.Data["MfdRadarTrackingRate"] = mfd.RadarTrackingRate;
         profile.Data["MfdRadioFrequencies"] = JsonSerializer.SerializeToNode(mfd.Navigation.Frequencies);
         profile.Data["MfdGpsSectors"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsSectors);
+        profile.Data["MfdLandingByGrid"] = JsonSerializer.SerializeToNode(mfd.LandingSettingsByGrid);
+        profile.Data["GridManagementView"] = JsonSerializer.SerializeToNode(mfd.GridView);
         profile.Data["EnableBoostThrusters"] = mfd.BoostPreferences.Enabled;
         profile.Data.Remove("BoostSpaceBrake");
         mfdLayoutPending = true;
@@ -154,7 +176,7 @@ public partial class MainWindow
     {
         mfdSaveTimer?.Stop();
         if (!mfdLayoutPending || !ReferenceEquals(profile, mfdProfile)) return;
-        string[] fields = ["MfdDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName", "MfdRadarPalette", "MfdRadioFrequencies", "MfdGpsSectors", "EnableBoostThrusters"];
+        string[] fields = ["MfdDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName", "MfdRadarPalette", "MfdRadarDiscoveryRate", "MfdRadarTrackingRate", "MfdRadioFrequencies", "MfdGpsSectors", "MfdLandingByGrid", "GridManagementView", "EnableBoostThrusters"];
         try
         {
             string? savedPath = selectedProfilePath;
@@ -286,12 +308,18 @@ public partial class MainWindow
             coordinator.Changed -= RefreshChecks;
             mfdSetup = null;
         };
-        var bindings = new Button { Content = "MFD bindings", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 0) };
+        var optionsRow = new WrapPanel { Margin = new Thickness(0, 14, 0, 0) };
+        var bindings = new Button { Content = "MFD Bindings", Margin = new Thickness(0, 0, 8, 0) };
         bindings.Click += (_, _) => OpenMfdBindings(setup);
-        layout.Children.Add(bindings);
-        var colors = new Button { Content = "Radar contact colors…", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        optionsRow.Children.Add(bindings);
+        var colors = new Button { Content = "Radar Options", Margin = new Thickness(0, 0, 8, 0) };
         colors.Click += (_, _) => EditRadarColors(setup, coordinator);
-        layout.Children.Add(colors);
+        optionsRow.Children.Add(colors);
+        var landingColors = new Button { Content = "Landing Assist MFD Options" };
+        landingColors.Click += (_, _) => EditLandingColors(setup, coordinator);
+        optionsRow.Children.Add(landingColors);
+        layout.Children.Add(optionsRow);
+        TrackWorkspaceWindow(MfdSetupPlacement, setup);
         setup.Show();
     }
 }

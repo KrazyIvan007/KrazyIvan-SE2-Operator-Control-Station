@@ -8,6 +8,7 @@ using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Conveyors;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Resources;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
@@ -28,6 +29,8 @@ internal static class ConnectedTelemetry
     private const string Unavailable = "N/A";
     private static readonly FieldInfo? ResourceNodes = typeof(ResourceDistributorComponent)
         .GetField("_parentToResourceNode", BindingFlags.NonPublic | BindingFlags.Instance);
+    private static readonly FieldInfo? ResourceDefinitions = typeof(ResourceDistributorComponent)
+        .GetField("_resources", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly StringId Electricity = StringId.Get("ResourceElectricity");
     private static readonly StringId GasHydrogen = StringId.Get("ResourceHydrogen");
     private static readonly StringId GasOxygen = StringId.Get("ResourceOxygen");
@@ -201,6 +204,45 @@ internal static class ConnectedTelemetry
             }
         }
         return true;
+    }
+
+    internal static GridElectricalPower? ReadElectricalPower(CubeGridComponent grid, HashSet<DEntityContext> batteries, string? unit)
+    {
+        var distributor = grid.Entity.TryGet<ResourceDistributorComponent>();
+        if (distributor == null ||
+            ResourceNodes?.GetValue(distributor) is not HashSetDictionary<DEntity, DEntity> index)
+            return null;
+
+        long started = Stopwatch.GetTimestamp();
+        double generation = 0, batteryDischarge = 0, demand = 0, served = 0, available = 0;
+        bool hasElectricalNodes = false;
+        foreach (var (_, entities) in index)
+        {
+            foreach (var entity in entities)
+            {
+                if (Expired(started)) return null;
+                var node = new DEntityContext(grid.Entity.Scene, entity);
+                if (!node.TryGet<ResourceNode>(out var resource)) return null;
+                if (resource.ResourceType != Electricity) continue;
+
+                hasElectricalNodes = true;
+                bool battery = batteries.Contains(node);
+                double amount = node.TryGet<ResourceFlow>(out var flow) ? (double)flow.CurrentFlow : 0;
+                double input = Math.Max(0, amount);
+                double output = Math.Max(0, -amount);
+                // An auto-mode battery can offer both charging and discharging capacity.
+                demand += battery ? input : (double)resource.MaxResourcesIn;
+                available += (double)resource.MaxResourcesOut;
+                served += input;
+                if (battery) batteryDischarge += output;
+                else generation += output;
+            }
+        }
+        if (unit == null && hasElectricalNodes &&
+            ResourceDefinitions?.GetValue(distributor) is ResourceTypeDefinitionPostprocessor definitions)
+            unit = definitions.GetResource(Electricity)?.FlowRateUnits.ToString();
+        return new(generation, batteryDischarge, demand, served, available,
+            Math.Max(0, available - demand), unit);
     }
 
     private static string Direction(double ours, double theirs)

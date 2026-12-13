@@ -52,3 +52,4 @@ internal static class ProfileWarningWindow
         dialog.ShowDialog();
     }
 }
+

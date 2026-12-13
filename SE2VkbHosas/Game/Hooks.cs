@@ -33,6 +33,8 @@ internal static class Hooks
     private static HosasSettings? settings;
     private static bool armed;
     private static bool boostReady;
+    private static readonly LandingThrustLimit landingThrust = new();
+    private static float appliedLandingLimit = 1;
 
     private static DateTime settingsWriteTime;
     private static long nextSettingsCheck;
@@ -78,6 +80,8 @@ internal static class Hooks
         armed = false;
         boostReady = false;
         current = default;
+        appliedLandingLimit = 1;
+        landingThrust.Read(null);
         held.Clear();
     }
 
@@ -105,7 +109,7 @@ internal static class Hooks
         RefreshSettings();
         if (settings == null)
             return;
-        hardware ??= new VkbDevices(Log.Write);
+        hardware ??= new VkbDevices(Log.Write, backgroundDiscovery: true);
         var devices = hardware.Poll(windows.WindowHandle,settings.Devices.Values);
         var focused=windows.Window.IsActive && !windows.Window.ShowCursor;
         if (!windows.Window.IsActive) pressBindings.Reset();
@@ -177,7 +181,8 @@ internal static class Hooks
 
         var previous = current;
         current = next;
-        if (previous != current || current != default)
+        float landingLimit = ReadLandingLimit(seat);
+        if (previous != current || current != default || landingLimit != appliedLandingLimit)
             update.Invoke(seat, null);
 
         var native = (MovementInputs)movement.GetValue(seat)!;
@@ -257,16 +262,23 @@ internal static class Hooks
 
     private static float Mix(float original, float additional) => Math.Clamp(original + additional, 0f, 1f);
 
+    private static float ReadLandingLimit(CockpitInputHandlerComponent seat) =>
+        landingThrust.Read(!rover && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true }
+            ? observedBlock.GetValue(seat) as CubeBlockComponent : null);
+
     private static void AddTranslation(CockpitInputHandlerComponent __instance,
         out MovementInputs? __state)
     {
         __state = null;
         var axes = current;
-        if (!ReferenceEquals(cockpit, __instance) || axes == default)
+        if (!ReferenceEquals(cockpit, __instance))
             return;
+        float limit = appliedLandingLimit = ReadLandingLimit(__instance);
+        if (axes == default && limit >= 1) return;
         var input = (MovementInputs)movement.GetValue(__instance)!;
         __state = input;
         AddLinear(ref input, axes);
+        if (limit < 1) LandingThrustLimit.ClampTranslation(ref input, limit);
         movement.SetValue(__instance, input);
     }
 

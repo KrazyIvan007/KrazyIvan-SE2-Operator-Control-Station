@@ -36,7 +36,7 @@ internal sealed class MfdDisplayRadar : DockPanel
     public MfdDisplayRadar(Action<int> zoom,int initialRange, RadarContactKinds visible = RadarContactKinds.All, Action<RadarContactKinds>? saveFilters = null, RadarContactKinds details = 0, Action<RadarContactKinds>? saveDetails = null, Func<IReadOnlyDictionary<string,string>?>? readPalette = null,
         bool showRadio = true, bool showGps = true, Action<bool, bool>? saveNavigationFilters = null)
     {
-        visibleKinds = visible;
+        visibleKinds = visible | RadarContactKinds.Hostile;
         this.showRadio = showRadio;
         this.showGps = showGps;
         surface.DetailKinds = details & ~RadarContactKinds.Ore;
@@ -63,18 +63,29 @@ internal sealed class MfdDisplayRadar : DockPanel
         var filters = new WrapPanel { Margin = new Thickness(7, 0, 7, 3) };
         foreach (var kind in new[] { RadarContactKinds.Friendly, RadarContactKinds.Neutral, RadarContactKinds.Hostile, RadarContactKinds.Ore })
         {
-            var check = new CheckBox
-            {
-                Content = kind.ToString(), IsChecked = visibleKinds.HasFlag(kind), Foreground = Ink,
-                Margin = new Thickness(0, 0, 10, 3), ToolTip = $"Show or hide {kind.ToString().ToLowerInvariant()} contacts on this MFD"
-            };
-            check.Click += (_, _) =>
-            {
-                SetVisibility(check.IsChecked == true ? visibleKinds | kind : visibleKinds & ~kind);
-                saveFilters?.Invoke(visibleKinds);
-            };
             var column = new StackPanel();
-            column.Children.Add(check);
+            if (kind == RadarContactKinds.Hostile)
+            {
+                column.Children.Add(new TextBlock
+                {
+                    Text = "Hostile (always on)", Foreground = Ink, Margin = new Thickness(0, 0, 10, 3),
+                    ToolTip = "Hostile contacts are always shown within the selected range."
+                });
+            }
+            else
+            {
+                var check = new CheckBox
+                {
+                    Content = kind.ToString(), IsChecked = visibleKinds.HasFlag(kind), Foreground = Ink,
+                    Margin = new Thickness(0, 0, 10, 3), ToolTip = $"Show or hide {kind.ToString().ToLowerInvariant()} contacts on this MFD"
+                };
+                check.Click += (_, _) =>
+                {
+                    SetVisibility(check.IsChecked == true ? visibleKinds | kind : visibleKinds & ~kind);
+                    saveFilters?.Invoke(visibleKinds);
+                };
+                column.Children.Add(check);
+            }
             if (kind != RadarContactKinds.Ore)
             {
                 var detail = new CheckBox
@@ -144,15 +155,19 @@ internal sealed class MfdDisplayRadar : DockPanel
         FilterContacts();
     }
 
-    public void Update(JsonElement? frame, IReadOnlySet<string>? selected = null)
+    private JsonElement? lastRadarOverride;
+
+    public void Update(JsonElement? frame, IReadOnlySet<string>? selected = null, JsonElement? radarOverride = null)
     {
-        if (Nullable.Equals(lastFrame,frame) && (selected == null ? lastSelected.Count == 0 : lastSelected.SetEquals(selected))) return;
+        if (Nullable.Equals(lastFrame,frame) && Nullable.Equals(lastRadarOverride,radarOverride) &&
+            (selected == null ? lastSelected.Count == 0 : lastSelected.SetEquals(selected))) return;
         lastFrame=frame;
+        lastRadarOverride=radarOverride;
         lastSelected.Clear();
         if (selected != null) lastSelected.UnionWith(selected);
         range.Text=Distance(surface.Range);
-        var radar=Member(frame,"Radar");
-        double sourceRange=OptionalNumber(radar,"Range") is >0 and var reportedRange ? reportedRange : RadarRanges[^1];
+        var radar=radarOverride ?? Member(frame,"Radar");
+        double sourceRange=OptionalNumber(radar,"Range") is >0 and var reportedRange ? reportedRange : 5000;
         var found=new List<Contact>();
         foreach (var item in Items(Member(radar,"Contacts")))
         {
@@ -244,12 +259,24 @@ internal sealed class MfdDisplayRadar : DockPanel
             """);
         radar.SetVisibility(0);
         radar.Update(targets.RootElement);
-        if (radar.surface.Contacts.Length != 2 || radar.surface.Contacts[0].MarkerColor != "LockedPlayer" ||
+        if (radar.surface.Contacts.Length != 3 || radar.surface.Contacts[0].MarkerColor != "LockedPlayer" ||
             radar.surface.Contacts[0].Caption != "Locked ship · Large-Sh · Crewmate" ||
             radar.surface.Contacts[1].MarkerColor != "Locked" || radar.contacts[2].MarkerColor != "Player" ||
             !radar.location.Text.Contains("Planet: None",StringComparison.Ordinal) ||
             !radar.coordinates.Text.Contains("Above Ground Level: (none)",StringComparison.Ordinal))
             throw new System.IO.InvalidDataException("Radar target overrides, player marker styles, or location captions were incorrect.");
+        using var longRange = JsonDocument.Parse("""
+            {"Radar":{"Range":20000,"Contacts":[
+              {"X":0.95,"Y":0,"Z":0,"Relation":"Hostile"},
+              {"X":1.01,"Y":0,"Z":0,"Relation":"Hostile"},
+              {"X":0.01,"Y":0,"Z":0,"Relation":"Friendly"}
+            ]}}
+            """);
+        var olderProfile = new MfdDisplayRadar(_ => { }, 20000, visible: 0);
+        olderProfile.Update(longRange.RootElement);
+        if (olderProfile.surface.Contacts is not [var hostile] || hostile.Kind != RadarContactKinds.Hostile ||
+            Math.Abs(hostile.DistanceSquared - 19_000d * 19_000) > 1)
+            throw new System.IO.InvalidDataException("Hostiles inside 20 km must remain visible with contact filters off.");
     }
 
     internal static void CheckNavigationLayers()
@@ -288,7 +315,7 @@ internal sealed class MfdDisplayRadar : DockPanel
     }
     private void SetVisibility(RadarContactKinds kinds)
     {
-        visibleKinds = kinds;
+        visibleKinds = kinds | RadarContactKinds.Hostile;
         FilterContacts();
     }
 

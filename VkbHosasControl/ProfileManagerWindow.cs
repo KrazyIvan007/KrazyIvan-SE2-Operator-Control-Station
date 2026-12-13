@@ -23,7 +23,7 @@ internal sealed class ProfileManagerWindow : Window
 
     public ProfileManagerWindow(Func<IEnumerable<string>> paths,Func<string?> active,Func<string> editingName,
         Func<Window,string[],int> delete, Action<Window,string> renameProfile,Action<Window> openApplied,
-        Action apply,Action<Window> setFolder,Func<string> backupFolder,Action<Window>? importBindings=null,
+        Action apply,Action<Window> setFolder,Func<string> profileFolder,Func<string> backupFolder,Action<Window>? importBindings=null,
         Action<Window,string>? matchControllers=null)
     {
         this.paths=paths;
@@ -65,7 +65,9 @@ internal sealed class ProfileManagerWindow : Window
         var applied = new WrapPanel { Margin=new Thickness(0,8,0,0) };
         applied.Children.Add(ActionButton("Save active profile",apply));
         applied.Children.Add(ActionButton("Open applied profile",() => openApplied(this)));
-        applied.Children.Add(ActionButton("Backup folder",() => setFolder(this)));
+        applied.Children.Add(ActionButton("Choose Backup Folder",() => setFolder(this)));
+        applied.Children.Add(ActionButton("Open Profile Folder",() => OpenFolder(profileFolder())));
+        applied.Children.Add(ActionButton("Open Backup Profile Folder",() => OpenFolder(backupFolder())));
         applied.Children.Add(new Button { Content="Close",IsCancel=true,Margin=new Thickness(0,0,8,5) });
         body.Children.Add(applied);
         body.Children.Add(status);
@@ -114,8 +116,14 @@ internal sealed class ProfileManagerWindow : Window
     {
         try { action(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
-            or System.Text.Json.JsonException or InvalidDataException) { status.Text=error.Message; }
+            or System.Text.Json.JsonException or InvalidDataException or System.ComponentModel.Win32Exception) { status.Text=error.Message; }
         Reload();
+    }
+
+    private static void OpenFolder(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
     }
 
     private void SetChecks(bool value)

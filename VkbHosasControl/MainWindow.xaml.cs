@@ -1,6 +1,8 @@
 using Microsoft.Win32;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,16 +22,61 @@ namespace VkbHosasControl;
 
 public partial class MainWindow : Window
 {
+    private const string ReleasesPage = "https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases";
+    private static readonly SolidColorBrush UpdateOrange = new(Color.FromRgb(255, 177, 91));
+    private static readonly SolidColorBrush CurrentGreen = new(Color.FromRgb(120, 229, 173));
+    private static readonly SolidColorBrush PreviewYellow = new(Color.FromRgb(255, 222, 113));
+
     private void CheckUpdatesClick(object sender, RoutedEventArgs e) => Try(() =>
     {
-        const string releasesPage = "https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases";
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(releasesPage) { UseShellExecute = true });
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReleasesPage) { UseShellExecute = true });
     });
+
+    internal async void CheckReleaseAtStartup(object sender, RoutedEventArgs e)
+    {
+        Loaded -= CheckReleaseAtStartup;
+        try
+        {
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("SE2OCS-UpdateCheck/1");
+            using var response = await client.GetAsync(
+                "https://api.github.com/repos/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases/latest");
+            if (!response.IsSuccessStatusCode) return;
+            using var release = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            if (release.RootElement.ValueKind == JsonValueKind.Object &&
+                release.RootElement.TryGetProperty("tag_name", out var tag) &&
+                tag.ValueKind == JsonValueKind.String &&
+                Version.TryParse(tag.GetString()?.TrimStart('v', 'V'), out var latest) && IsLoaded)
+                ApplyReleaseVersion(latest);
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            // Keep the manual link usable if GitHub is unreachable or returns an unexpected response.
+        }
+    }
+
+    internal void ApplyReleaseVersion(Version latest)
+    {
+        var installed = Version.Parse(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
+        bool update = latest > installed;
+        ReleaseStatusButton.Content = update ? "OCS Update Available" :
+            latest == installed ? "Current Version Installed" : "Newer Version than Released";
+        if (update)
+        {
+            ReleaseStatusButton.Foreground = UpdateOrange;
+            ReleaseStatusButton.FontWeight = FontWeights.Bold;
+        }
+        else
+        {
+            ReleaseStatusButton.Foreground = latest == installed ? CurrentGreen : PreviewYellow;
+            ReleaseStatusButton.ClearValue(Control.FontWeightProperty);
+        }
+    }
 
     private void AboutClick(object sender,RoutedEventArgs e)
     {
         var body = new StackPanel { Margin=new Thickness(22) };
-        body.Children.Add(Text("KrazyIvan’s SE2 Controls",27,"Accent"));
+        body.Children.Add(Text(App.ProductName,27,"Accent"));
         string[] details =
         [
             $"Version {VersionLabel.Text.TrimStart('v')}",
@@ -67,15 +114,8 @@ public partial class MainWindow : Window
         AppTextSize.Set(percent);
         var factor = AppTextSize.Factor;
         Application.Current.Resources["ToolTipFontSize"] = 12d * factor;
-        foreach (var element in new FrameworkElement[]{ProfileStrip,HardwareStrip,Inspector,StatusStrip})
+        foreach (var element in new FrameworkElement[]{DashboardSidebar,DashboardPage,KeybindingsPage,StatusStrip})
             AppTextSize.Scale(element);
-        PatchLabel.FontSize = ManualLabel.FontSize = SettingsLabel.FontSize = 13 * factor;
-        MfdLabel.FontSize = 15 * factor;
-        ControlPanelLabel.FontSize = 15 * factor;
-        InputTestLabel.FontSize = 15 * factor;
-        InputTestSubtitle.FontSize = 11 * factor;
-        NativeBindingsLabel.FontSize = 13 * factor;
-        LaunchActions.Width = 344 + 92 * Math.Max(0,factor-1);
         ControlTitle.FontSize = 22 / factor;
         InspectorColumn.Width = new GridLength(250 + 200 * Math.Max(0,factor-1));
         AppTextSize.Grow(this,1380 + 350 * (factor-1),920 + 160 * (factor-1));
@@ -99,6 +139,7 @@ public partial class MainWindow : Window
         var window = new Se2BindingsWindow { Owner = this };
         bindingsWindow = window;
         window.Closed += (_,_) => bindingsWindow = null;
+        TrackWorkspaceWindow(BindingsPlacement, window);
         window.Show();
     }
 
@@ -126,11 +167,15 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        SizeChanged += (_,_) => LaunchEngineer.Width = Math.Clamp((ActualWidth-1050)*.59,0,188);
+        ShowKeybindings(false);
+        var dashboardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        dashboardTimer.Tick += (_, _) => UpdateDashboardGameStatus();
+        Loaded += (_, _) => { UpdateDashboardGameStatus(); dashboardTimer.Start(); };
+        Closed += (_, _) => dashboardTimer.Stop();
         SearchBindings(SinglePress);
         SearchBindings(DoublePress);
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
-        preferences = File.Exists(Preferences) ? JsonNode.Parse(File.ReadAllText(Preferences)) as JsonObject ?? new() : new();
+        preferences = CleanInstallPreferences.Open(Profile.Root, Preferences);
         DiagramScroll.SizeChanged += (_,_) => UpdateDiagramSize();
         ApplyTextSize(preferences["TextSizePercent"] is JsonValue textSize && textSize.TryGetValue<int>(out var percent) ? percent : 100);
         selectedProfilePath=LastProfilePath;
@@ -140,7 +185,11 @@ public partial class MainWindow : Window
         inputTestTimer.Tick += (_, _) => PollInputTest();
         Closed += (_, _) => inputTestTimer.Stop();
         Closed += (_, _) => { timer.Stop(); hardware?.Dispose(); };
-        Closing += (_, e) => e.Cancel = !CanDiscard();
+        Closing += (_, e) =>
+        {
+            e.Cancel = !CanDiscard();
+            if (!e.Cancel) SaveWorkspaceOnExit();
+        };
         updating = true;
         Device.ItemsSource = DeviceNames;
         Device.SelectedIndex = 0;
@@ -150,6 +199,7 @@ public partial class MainWindow : Window
         Try(GameActions.Scan);
         RefreshLibrary();
         RefreshViews();
+        InitializeWorkspaceWindows();
         SetStatus($"{ProfileDisplayName(selectedProfilePath)} loaded. {GameActions.Available.Count} action definitions found in SE2 {GameActions.Build}.");
     }
 
@@ -166,7 +216,43 @@ public partial class MainWindow : Window
         File.WriteAllText(Preferences, preferences.ToJsonString());
     }
 
-    private void SetStatus(string message) => Status.Text = message;
+    private void SetStatus(string message)
+    {
+        Status.Text = message;
+        DashboardProfile.Text = ProfileDisplayName(selectedProfilePath);
+        DashboardSave.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void HomeClick(object sender, RoutedEventArgs e) => ShowKeybindings(false);
+    private void KeybindingsClick(object sender, RoutedEventArgs e) => ShowKeybindings(true);
+
+    internal void ShowKeybindings(bool show)
+    {
+        DashboardPage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        KeybindingsPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        var selected = (Brush)new BrushConverter().ConvertFromString("#315476")!;
+        (show ? HomeNav : BindingsNav).ClearValue(BackgroundProperty);
+        (show ? BindingsNav : HomeNav).Background = selected;
+    }
+
+    internal void VerifyDashboardLayout()
+    {
+        UpdateLayout();
+        var columns = DashboardGrid.ColumnDefinitions;
+        var rows = DashboardGrid.RowDefinitions;
+        if (Math.Abs(columns[0].ActualWidth - columns[2].ActualWidth) > 1 ||
+            new[] { rows[1].ActualHeight, rows[3].ActualHeight, rows[5].ActualHeight }
+                .Any(height => Math.Abs(height - columns[1].ActualWidth) > 1))
+            throw new InvalidOperationException("Dashboard columns or gutters are misaligned.");
+    }
+
+    private void UpdateDashboardGameStatus()
+    {
+        if (!DashboardPage.IsVisible) return;
+        var processes = System.Diagnostics.Process.GetProcessesByName("SpaceEngineers2");
+        DashboardGame.Text = processes.Length == 0 ? "Not running" : "Running";
+        foreach (var process in processes) process.Dispose();
+    }
     private void Change(string message) { dirty = true; SetStatus(message + "  Use Save Changes to apply."); }
     private bool CanDiscard(Window? owner = null)
     {
@@ -193,6 +279,7 @@ public partial class MainWindow : Window
     private void RememberActiveProfile()
     {
         preferences["LastActiveProfile"]=selectedProfilePath;
+        preferences["LastActiveProfileUsedUtc"]=DateTimeOffset.UtcNow.ToString("O");
         SavePreferences();
     }
 
@@ -383,12 +470,15 @@ public partial class MainWindow : Window
         IEnumerable<string> Paths() => selectedProfilePath is { } path ? LibraryFiles().Append(path) : LibraryFiles();
         var manager = new ProfileManagerWindow(Paths,() => LastProfilePath,() => ProfileDisplayName(selectedProfilePath),
             DeleteProfiles,(owner,path) => NameProfile(owner,true,SamePath(path,Profile.Active) ? null : path),
-            owner => Load(Profile.Active,true,owner),Apply,SetFolder,() => BackupFolder,
+            owner => Load(Profile.Active,true,owner),Apply,SetFolder,() => NamedProfiles,() => BackupFolder,
             ImportBindings,
             (owner, path) => Load(path, SamePath(path, Profile.Active), owner, matchControllers: true)) { Owner = this };
         manager.ShowDialog();
         RefreshLibrary();
     });
+
+    private void ReviewBindingsClick(object sender, RoutedEventArgs e) =>
+        Try(() => BindingReview.Show(profile, this));
 
     private void ImportBindingsClick(object sender,RoutedEventArgs e) => Try(() =>
     {
@@ -493,12 +583,34 @@ public partial class MainWindow : Window
             notes.Activate();
             return;
         }
-        new PatchNotesWindow { Owner = this }.Show();
+        var window = new PatchNotesWindow { Owner = this };
+        TrackWorkspaceWindow(NotesPlacement, window);
+        window.Show();
     });
-    private async void LaunchClick(object sender, RoutedEventArgs e) => await LaunchGame(useSe2Pl: false);
+    private async void LaunchClick(object sender, RoutedEventArgs e)
+    {
+        var choices = new StackPanel { Margin = new Thickness(18) };
+        var dialog = new Window
+        {
+            Title = "Launch Space Engineers 2", Owner = this, Content = choices,
+            Width = 370, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)FindResource("Shell"), Foreground = (Brush)FindResource("Text")
+        };
+        bool playtest = false;
+        var singlePlayer = new Button { Content = "Launch Single Player", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
+        var multiplayer = new Button { Content = "Launch Multiplayer Play Test", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
+        singlePlayer.Click += (_, _) => dialog.DialogResult = true;
+        multiplayer.Click += (_, _) => { playtest = true; dialog.DialogResult = true; };
+        choices.Children.Add(singlePlayer);
+        choices.Children.Add(multiplayer);
+        choices.Children.Add(new Button { Content = "Cancel", IsCancel = true, MinHeight = 34 });
+        AppTextSize.FitDialog(dialog, choices, 312);
+        if (dialog.ShowDialog() == true) await LaunchGame(useSe2Pl: false, multiplayerPlaytest: playtest);
+    }
     private async void LaunchThroughSe2PlClick(object sender, RoutedEventArgs e) => await LaunchGame(useSe2Pl: true);
 
-    private async Task LaunchGame(bool useSe2Pl)
+    private async Task LaunchGame(bool useSe2Pl, bool multiplayerPlaytest = false)
     {
         LaunchButton.IsEnabled = Se2PlLaunchButton.IsEnabled = false;
         try
@@ -510,7 +622,7 @@ public partial class MainWindow : Window
                 return;
             }
             var request = useSe2Pl ? Se2PlLaunch.Prepare() : null;
-            if (!useSe2Pl && Se2PlLaunch.IsConfigured())
+            if (!useSe2Pl && !multiplayerPlaytest && Se2PlLaunch.IsConfigured())
             {
                 SetStatus("Steam is set to use SE2PL. Choose Launch through SE2PL to use the loader's plugins.");
                 return;
@@ -525,8 +637,9 @@ public partial class MainWindow : Window
             }
             else
             {
-                await Installation.Launch();
-                SetStatus("Space Engineers 2 started with the bundled SE2OCS plugins.");
+                await Installation.Launch(multiplayerPlaytest);
+                SetStatus(multiplayerPlaytest ? "Launch requested for Space Engineers 2 Playtest with the bundled SE2OCS plugins."
+                    : "Launch requested for Space Engineers 2 with the bundled SE2OCS plugins.");
             }
         }
         catch (Exception ex) { SetStatus(ex.Message); }
@@ -841,8 +954,20 @@ public partial class MainWindow : Window
                 return;
             }
         }
-        else asset = view.Photo.StartsWith("schematic:",StringComparison.Ordinal)
-            ? HardwareSchematics.Draw(view) : new BitmapImage(new Uri($"pack://application:,,,/Assets/{view.Photo}.jpg"));
+        else
+        {
+            try
+            {
+                asset = view.Photo.StartsWith("schematic:", StringComparison.Ordinal)
+                    ? HardwareSchematics.Draw(view) : HardwarePhoto.Load(view.Photo);
+            }
+            catch (IOException)
+            {
+                AddCallout.IsEnabled = false;
+                DrawWindowsInputs(view);
+                return;
+            }
+        }
         if (!view.ShowCustom) AddCallout.IsEnabled = false;
         var image = new Image { Source = asset, Width = PhotoWidth, Height = PhotoHeight, Stretch = Stretch.Fill,
             Cursor = adding ? Cursors.Cross : Cursors.Arrow };
@@ -1341,7 +1466,8 @@ public partial class MainWindow : Window
     private void AddPointClick(object sender,RoutedEventArgs e) { adding = !adding; Render(); SetStatus(adding ? "Click the control location on the photo." : "Callout placement cancelled."); }
     private string? PromptName()
     {
-        var dialog = new Window { Title="Name the control",Owner=this,Width=330,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+        var dialog = new Window { Title="Name the control",Owner=this,Width=330,SizeToContent=SizeToContent.Height,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner, Background=Background, Foreground=Foreground };
         var panel = new StackPanel { Margin=new Thickness(13) };
         var field = new TextBox { Margin=new Thickness(0,0,0,8) };
         var accept = new Button { Content="Add callout",IsDefault=true,Foreground=Brushes.White };
@@ -1597,7 +1723,7 @@ public partial class MainWindow : Window
                 if (HardwareSchematics.Draw(model).Width <= 0) throw new InvalidDataException($"Could not draw {model.Device}.");
                 continue;
             }
-            var asset = new BitmapImage(new Uri($"pack://application:,,,/Assets/{model.Photo}.jpg"));
+            var asset = HardwarePhoto.Load(model.Photo);
             if (asset.PixelWidth == 0) throw new InvalidDataException($"Could not load {model.Photo}.");
         }
         var probe = new WindowInteropHelper(this).Handle;
@@ -1712,6 +1838,13 @@ public partial class MainWindow : Window
             sample.Assign(keyboard,null,"ParkingBrake");
             sample.Save(file);
             if (Profile.Open(file).Assignments(keyboard) is not ["ParkingBrake"]) throw new InvalidOperationException("Keyboard binding did not round-trip.");
+            var review = BindingReview.Report(Profile.Open(file));
+            if (!review.Contains("ParkingBrake", StringComparison.Ordinal) ||
+                !review.Contains("Axis RY", StringComparison.Ordinal) ||
+                !review.Contains("Keyboard · K", StringComparison.Ordinal) ||
+                review.Contains("TobiiRecenter", StringComparison.Ordinal) ||
+                BindingReview.Report(Profile.Blank()) != "No duplicate action assignments found.")
+                throw new InvalidDataException("Binding review must show shared actions and their inputs.");
             var axis = new InputId("right","Axis","X");
             sample.SetAxisReverse(axis,null,true);
             sample.Assign(axis,null,"Steering");
