@@ -4,12 +4,12 @@ A Windows control station for Space Engineers 2. Configure controllers and use f
 
 ## Download and install
 
-Install the OCS Windows x64 desktop app from [GitHub Releases](https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases). Both launch buttons are on the same Home screen and use the same OCS profiles.
+Download the appropriate setup from [GitHub Releases](https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases). Both installers install the same OCS desktop app with both launch buttons.
 
-- **Launch Space Engineers 2** starts regular SE2 or Keen's separately installed Multiplayer Playtest directly through Steam. First extract the optional Standalone plugin pack into `%LOCALAPPDATA%\KrazyIvan\SE2OCS`. Keep its `Standalone` folder intact. Direct launch supplies the selected plugin arguments for that session. Remove any SE2PL wrapper from Steam Launch Options for the selected edition before direct launch.
-- **Launch through SE2PL** opens [SE2 Plugin Loader](https://se2pl.dev/download). Select the game edition and enable the corresponding SE2 Operator Control Station catalog plugin. SE2PL installs and updates the plugin for that route.
+- **Standalone Setup** installs the desktop app and the game plugins for direct launch. In OCS, click **Launch Space Engineers 2** and choose regular SE2 or the separately installed Multiplayer Playtest.
+- **SE2PL Setup** installs the desktop app and its Windows runtime. Install and enable **SE2 Operator Control Station** in [SE2 Plugin Loader](https://se2pl.dev/download), select the game edition, and launch in the loader. SE2PL installs and updates the game plugins for this route.
 
-Close OCS and SE2 before updating the desktop app or replacing the optional plugin pack.
+The launch routes share OCS profiles. Direct launch requires removing any SE2PL Steam launch wrapper for the selected game edition.
 
 ## Features
 

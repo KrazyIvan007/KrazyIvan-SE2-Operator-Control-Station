@@ -591,7 +591,9 @@ public partial class MainWindow : Window
     {
         if (!Installation.HasStandaloneLauncher)
         {
-            SetStatus("Direct launch needs the optional Standalone plugin pack from GitHub. See the Operator's Manual for setup.");
+            const string message = "Install OCS with the Standalone Setup from GitHub to launch Space Engineers 2 directly. If you use SE2 Plugin Loader, choose Launch through SE2PL on Home.";
+            SetStatus(message);
+            MessageBox.Show(this, message, "Direct launch setup", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var choices = new StackPanel { Margin = new Thickness(18) };
