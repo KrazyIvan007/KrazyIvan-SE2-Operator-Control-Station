@@ -13,29 +13,31 @@ internal sealed partial class MfdDisplayWindow
     private readonly GroundRadarView groundRadar = new();
     private DockPanel? groundRadarContent;
     internal bool ShowingGroundRadar => settings.Page == "Ground Radar" && IsVisible;
-    internal int GroundRadarRangeKm => Math.Clamp(settings.GroundRadarRangeKm, 1, 10);
+    internal int GroundRadarRangeMeters => settings.GroundRadarRangeMeters == 500 ? 500
+        : Math.Clamp(settings.GroundRadarRangeMeters / 1000 ?? settings.GroundRadarRangeKm, 1, 10) * 1000;
 
     private UIElement GroundRadarContent()
     {
         if (groundRadarContent != null) return groundRadarContent;
         var range = new ComboBox
         {
-            ItemsSource = Enumerable.Range(1, 10).Select(value => $"{value} km"),
-            SelectedIndex = GroundRadarRangeKm - 1, MinWidth = 65,
+            ItemsSource = new[] { "500 m" }.Concat(Enumerable.Range(1, 10).Select(value => $"{value} km")),
+            SelectedIndex = GroundRadarRangeMeters / 1000, MinWidth = 65,
             Foreground = Brushes.Black, Background = Brushes.White
         };
         range.SelectionChanged += (_, _) =>
         {
             if (range.SelectedIndex < 0) return;
-            settings.GroundRadarRangeKm = range.SelectedIndex + 1;
-            groundRadar.AltitudeLimit = GroundRadarRangeKm * 1000;
+            settings.GroundRadarRangeKm = Math.Max(1, range.SelectedIndex);
+            settings.GroundRadarRangeMeters = range.SelectedIndex == 0 ? 500 : range.SelectedIndex * 1000;
+            groundRadar.AltitudeLimit = GroundRadarRangeMeters;
             changed();
         };
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         toolbar.Children.Add(new TextBlock { Text = "Detection range", VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0), Foreground = Ink });
         toolbar.Children.Add(range);
-        groundRadar.AltitudeLimit = GroundRadarRangeKm * 1000;
+        groundRadar.AltitudeLimit = GroundRadarRangeMeters;
         DockPanel.SetDock(toolbar, Dock.Top);
         groundRadarContent = new DockPanel();
         groundRadarContent.Children.Add(toolbar);
@@ -56,9 +58,10 @@ internal sealed partial class MfdDisplayWindow
 internal sealed class GroundRadarView : FrameworkElement
 {
     internal sealed record Target(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id);
+    internal sealed record StaticShape(Vertex[] Corners, Vertex[] Connectors);
     internal sealed record Snapshot(double? Altitude, int Size, double Range, double?[] Heights,
         Target[] Contacts, double ShipX, double ShipY, double Heading = 0, double Pitch = 0,
-        double Roll = 0, double GroundElevation = 0, long PatchId = 0);
+        double Roll = 0, double GroundElevation = 0, long PatchId = 0, StaticShape[]? StaticGrids = null);
 
     private static readonly Brush[] Palette =
     [
@@ -70,7 +73,10 @@ internal sealed class GroundRadarView : FrameworkElement
     private static readonly Pen ShipOutline = Line("#09131F", 2);
     private static readonly Pen OpeningLeader = Line("#FF7D87", 1.1);
     private static readonly Pen MarkerOutline = new(Brushes.Black, 1.5);
-    private readonly record struct Vertex(double X, double Y, double Elevation);
+    private static readonly Brush StaticFill = Paint("#BBDDC7");
+    private static readonly Pen StaticEdge = Line("#E3FFEC", 1);
+    private static readonly Pen ConnectorRing = Line("#62FF93", 1.6);
+    internal readonly record struct Vertex(double X, double Y, double Elevation);
     private readonly record struct Pose(double X, double Y, double Altitude, double Heading, double Pitch, double Roll);
     private Snapshot? snapshot;
     private Snapshot? latest;
@@ -78,6 +84,7 @@ internal sealed class GroundRadarView : FrameworkElement
     private double terrainOpacity;
     private bool terrainExpected, animating;
     private long lastRender;
+    private long lastPulseRender;
     private DateTimeOffset timestamp;
     private RadarContactKinds kinds;
     private bool gps;
@@ -172,15 +179,18 @@ internal sealed class GroundRadarView : FrameworkElement
             Math.Abs(next.Altitude - targetPose.Altitude) > .25 || Math.Abs(headingError) > .001 ||
             Math.Abs(next.Pitch - targetPose.Pitch) + Math.Abs(next.Roll - targetPose.Roll) > .001;
         pose = settling ? next : targetPose;
-        if (snapshot != null || previousOpacity != terrainOpacity) InvalidateVisual();
-        if ((!settling || snapshot == null) && Math.Abs(terrainOpacity - fade) < .001) StopAnimation();
+        bool pulsing = terrainExpected && snapshot?.StaticGrids?.Any(grid => grid.Connectors.Length > 0) == true;
+        bool pulseDue = pulsing && Stopwatch.GetElapsedTime(lastPulseRender, now).TotalMilliseconds >= 50;
+        if (pulseDue) lastPulseRender = now;
+        if (settling || previousOpacity != terrainOpacity || pulseDue) InvalidateVisual();
+        if (!pulsing && (!settling || snapshot == null) && Math.Abs(terrainOpacity - fade) < .001) StopAnimation();
     }
 
     protected override void OnRender(DrawingContext drawing)
     {
         base.OnRender(drawing);
         drawing.DrawRectangle(MfdDisplayWindow.Surface, null, new Rect(RenderSize));
-        DrawText(drawing, "Ground Radar", new WpfPoint(10, 8), MfdDisplayWindow.Accent);
+        DrawText(drawing, "Topo Radar", new WpfPoint(10, 8), MfdDisplayWindow.Accent);
         if (snapshot is not { } data || terrainOpacity <= 0)
         {
             DrawStatus(drawing, 1);
@@ -240,6 +250,24 @@ internal sealed class GroundRadarView : FrameworkElement
                 _ => target.Relation == "Hostile" ? MfdDisplayWindow.Red : Brushes.White
             };
             drawing.DrawEllipse(brush, MarkerOutline, point, 4, 4);
+        }
+        double pulse = Environment.TickCount64 % 1600 / 1600d;
+        foreach (var grid in data.StaticGrids ?? [])
+        {
+            foreach (int[] face in BoxFaces)
+            {
+                var p = face.Select(i => Project(grid.Corners[i])).ToArray();
+                drawing.DrawGeometry(StaticFill, StaticEdge, Triangle(p[0], p[1], p[2]));
+                drawing.DrawGeometry(StaticFill, StaticEdge, Triangle(p[0], p[2], p[3]));
+            }
+            foreach (var connector in grid.Connectors)
+            {
+                var point = Project(connector);
+                drawing.DrawEllipse(ConnectorRing.Brush, MarkerOutline, point, 2.5, 2.5);
+                drawing.PushOpacity(1 - pulse * .85);
+                drawing.DrawEllipse(null, ConnectorRing, point, 5 + pulse * 9, 5 + pulse * 9);
+                drawing.Pop();
+            }
         }
         var ship = Project(new(pose.X, pose.Y, data.GroundElevation));
         drawing.DrawGeometry(Brushes.Gold, ShipOutline, Triangle(ship + new Vector(0, -10),
@@ -307,6 +335,9 @@ internal sealed class GroundRadarView : FrameworkElement
         }
         return shape;
     }
+
+    private static readonly int[][] BoxFaces =
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
 
     private bool Visible(Target target)
     {

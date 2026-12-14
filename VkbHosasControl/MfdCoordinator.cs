@@ -217,8 +217,8 @@ internal sealed partial class MfdCoordinator : IDisposable
         var pages = windows.Select(window => window?.ActiveTelemetryPage).OfType<string>().Distinct().ToArray();
         var landing = pages.Contains("Landing Assist");
         var radar = pages.Contains("Radar");
-        int groundRadarKm = windows.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
-            .Select(w => w!.GroundRadarRangeKm).DefaultIfEmpty(0).Max();
+        int groundRadarMeters = windows.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
+            .Select(w => w!.GroundRadarRangeMeters).DefaultIfEmpty(0).Max();
         var grid = activeLandingGrid;
         var settings = grid == null ? null : LandingForGrid(grid);
         try
@@ -233,10 +233,11 @@ internal sealed partial class MfdCoordinator : IDisposable
                 LandingThrustLimitPercent = Math.Clamp(settings?.ThrustLimitPercent ?? 5, 1, 100),
                 LandingRange = settings?.DetectionRange ?? 50,
                 LandingNamedOnly = settings?.NamedOnly == true,
-                Discovery = radar || groundRadarKm > 0 ? Math.Clamp(RadarDiscoveryRate, 1, 5) : 0,
+                Discovery = radar || groundRadarMeters > 0 ? Math.Clamp(RadarDiscoveryRate, 1, 5) : 0,
                 Radar = radar ? Math.Clamp(RadarTrackingRate, 4, 20) : 0,
-                GroundRadar = groundRadarKm > 0,
-                GroundRadarKm = groundRadarKm,
+                GroundRadar = groundRadarMeters > 0,
+                GroundRadarKm = Math.Max(1, groundRadarMeters / 1000),
+                GroundRadarMeters = groundRadarMeters,
                 Pages = pages,
                 GridManagement = controlPanel is { IsVisible: true, WindowState: not WindowState.Minimized }
             }));

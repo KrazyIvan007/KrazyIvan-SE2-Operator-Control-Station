@@ -287,7 +287,7 @@ finish(y)
 
 y=header(2,"Install or update","Set up the app, keep your profiles, and choose how to launch SE2.","install")
 y=block(y,"Install from Setup",[
-    "Install Space Engineers 2 through Steam and install SE2 Plugin Loader. Download and run the OCS Windows x64 installer from GitHub, then open OCS from Start. The desktop installer includes the required Windows runtime.",
+    "Install Space Engineers 2 through Steam. Download the preferred Windows x64 OCS installer from GitHub and open OCS from Start. The SE2PL edition also requires SE2 Plugin Loader.",
 ])
 y=block(y,"Update and back up profiles",[
     "Close the app and SE2 before updating. Run the newer Setup file over the same installation. When Setup finds profiles, keep the backup option checked and choose a destination or use the Documents default. Setup creates a dated subfolder with your saved profiles. Open a backup with <b>Load Saved Profile</b>.",
@@ -302,7 +302,9 @@ y=block(y,"Saved profile warning",[
     "If a profile cannot load, choose <b>Show compatibility details</b> to see the file path and the reason. SE2OCS preserves the affected file.",
 ])
 
-y=block(y,"Launch through SE2PL",[
+y=block(y,"Choose an installer and launch route",[
+    "The Standalone installer adds <b>Launch Space Engineers 2</b> to Home and supports direct launch with bundled plugins. If Steam has a SE2PL wrapper for that edition, remove it before direct launch.",
+
     "In OCS, use <b>Open SE2 Plugin Loader</b>. Choose regular SE2 or the separately installed Multiplayer Playtest in the loader, enable SE2 Operator Control Station for that edition, and launch. The loader installs and updates the plugin.",
 ])
 finish(y)
@@ -572,7 +574,7 @@ y=block(y,"All · Normal cargo storage",[
     "All works like standard storage. OCS can push overflow into it and does not pull items into it. Normal conveyor pulls still work. In-game sorter filters and direction take priority over OCS routing.",
 ])
 finish(y)
-y=header(18,"Bindings and Ground Radar","Import a control scheme or view terrain under your ship.","import-bindings")
+y=header(18,"Bindings and Topo Radar","Import a control scheme or view terrain under your ship.","import-bindings")
 y=block(y,"Import bindings from another game",[
     "Beside <b>Add Custom Hardware</b>, click <b>Import Star Citizen / Elite Dangerous Bindings</b>. Choose a saved scheme, match the devices to OCS hardware slots, and create a profile. Use <b>Imported inputs</b> on each slot to detect controls, then save. Set up keyboard, mouse, and modifier combinations separately.",
 ])
@@ -584,10 +586,10 @@ y=block(y,"Clean Install",[
 y=block(y,"Detecting switch positions",[
     "To learn a toggle or lever detent, start in a different position and move to the labeled position. A VIRPIL OFF center needs a virtual button from the manufacturer's toggle decoding before Windows can detect it.",
 ])
-y=block(y,"Ground Radar",[
-    "Open <b>Ground Radar</b> and select a detection range from 1 to 10 km. Higher settings cover more terrain. The 3D view overlays elevation contours on the heatmap and follows ship motion between updates. Above the selected range, the map fades into <b>[No Topography Detected]</b>.",
-    "Ground Radar shares the Radar contact filters and excludes moving grids. Terrain sampling pauses while no desktop MFD shows the page.",
-    "A red <b>Possible cave / tunnel</b> marker identifies a candidate opening based on terrain and voxel probes. These markers are hints for visual inspection.",
+y=block(y,"Topo Radar",[
+    "Open <b>Topo Radar</b> and select <b>500 m</b> or a range from 1 to 10 km. Higher settings cover more planetary terrain. The map fades into <b>[No Topography Detected]</b> above the selected altitude.",
+    "Pale-green shapes show the bounds of static grids and ships docked directly to them. Within 500 m of the static grid, pulsing green rings mark its connectors.",
+    "A red <b>Possible cave / tunnel</b> marker identifies a candidate terrain opening. Terrain sampling pauses when no desktop MFD shows the page.",
 ])
 
 finish(y)

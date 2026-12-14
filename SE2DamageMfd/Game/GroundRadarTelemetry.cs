@@ -9,7 +9,7 @@ namespace SE2DamageMfd.Game;
 internal sealed record GroundTarget(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id = null);
 internal sealed record GroundRadarReport(double? Altitude, int Size, double Range, double?[] Heights,
     GroundTarget[] Contacts, double ShipX = 0, double ShipY = 0, double Heading = 0, double Pitch = 0,
-    double Roll = 0, double GroundElevation = 0, long PatchId = 0);
+    double Roll = 0, double GroundElevation = 0, long PatchId = 0, GroundStaticShape[]? StaticGrids = null);
 
 internal sealed class GroundRadarTelemetry
 {
@@ -24,6 +24,7 @@ internal sealed class GroundRadarTelemetry
     private long patchId;
     private TerrainPatch? previous;
     private readonly GroundOpeningScan openings = new();
+    private readonly GroundStaticGrids staticGrids = new();
     private bool openingScanSeeded;
     private sealed record TerrainPatch(Vector3D Center, Vector3D Right, Vector3D Forward, double Elevation, double Range,
         double?[] Heights, long Id);
@@ -34,11 +35,12 @@ internal sealed class GroundRadarTelemetry
         heights = [];
         previous = null;
         openings.Reset();
+        staticGrids.Reset();
         openingScanSeeded = false;
     }
 
     internal GroundRadarReport Capture(Vector3D position, Vector3D nose, Vector3D wing, double altitudeLimit,
-        IEnumerable<(RadarContact Contact, Vector3D Position, string? Id)> contacts)
+        IEnumerable<(RadarContact Contact, Vector3D Position, string? Id)> contacts, int ownGridId)
     {
         var client = Sessions.Client;
         VoxelPlanetComponent? nearest = null;
@@ -70,7 +72,7 @@ internal sealed class GroundRadarTelemetry
         if (Surface(position) is not { } subpoint) return Empty();
         double altitude = Vector3D.Dot(position - subpoint, localUp);
         if (!double.IsFinite(altitude) || altitude < -5 || altitude > altitudeLimit) return Empty();
-        double requestedRange = BaseRange * Math.Sqrt(Math.Clamp(altitudeLimit / 1000, 1, 10));
+        double requestedRange = BaseRange * Math.Sqrt(Math.Clamp(altitudeLimit / 1000, .5, 10));
         Vector3D ahead = nose - localUp * Vector3D.Dot(nose, localUp);
         if (ahead.LengthSquared() < .001)
         {
@@ -127,6 +129,14 @@ internal sealed class GroundRadarTelemetry
                 openings.Advance(nearest, up, DetailedSurface, subpoint, right, forward);
         }
         var display = previous ?? new(center, right, forward, elevationCenter, range, heights, patchId);
+        GroundStaticPoint Project(Vector3D world)
+        {
+            var offset = world - display.Center;
+            return new(Vector3D.Dot(offset, display.Right) / display.Range,
+                Vector3D.Dot(offset, display.Forward) / display.Range,
+                (world - transform.Position).Length() - display.Elevation);
+        }
+        var structures = staticGrids.Capture(position, display.Center, display.Range, ownGridId, Project);
         var targets = new List<GroundTarget>();
         foreach (var (contact, world, id) in contacts)
         {
@@ -157,7 +167,7 @@ internal sealed class GroundRadarTelemetry
         double roll = Math.Asin(Math.Clamp(Vector3D.Dot(wing, localUp), -1, 1));
         return new(Math.Max(0, altitude), Size, display.Range, (double?[])display.Heights.Clone(), targets.ToArray(),
             Vector3D.Dot(ship, display.Right) / display.Range, Vector3D.Dot(ship, display.Forward) / display.Range,
-            heading, pitch, roll, (subpoint - transform.Position).Length() - display.Elevation, display.Id);
+            heading, pitch, roll, (subpoint - transform.Position).Length() - display.Elevation, display.Id, structures);
     }
 
     private GroundRadarReport Empty()

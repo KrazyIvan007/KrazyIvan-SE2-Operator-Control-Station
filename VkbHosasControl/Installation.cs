@@ -49,4 +49,29 @@ internal static class Installation
         return info;
     }
 
+#if OCS_STANDALONE
+    public static async Task LaunchStandalone(bool multiplayerPlaytest = false)
+    {
+        var folder = PluginFolder();
+        if (Se2PlLaunch.HasSteamWrapper(multiplayerPlaytest ? "5568860" : Se2PlLaunch.GameId))
+            throw new InvalidOperationException("Remove the SE2PL wrapper from this edition’s Steam Launch Options before launching standalone.");
+        var script = Path.Combine(folder, "launch-standalone.ps1");
+        if (!File.Exists(script)) throw new FileNotFoundException("Reinstall the OCS Standalone edition.", script);
+        var info = PowerShell(script, redirect: true);
+        info.WorkingDirectory = folder;
+        if (multiplayerPlaytest) info.ArgumentList.Add("-MultiplayerPlaytest");
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start the SE2 launcher.");
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0)
+        {
+            var message = (await output).Trim();
+            const string gameNotFound = "GAME NOT FOUND: ";
+            if (message.StartsWith(gameNotFound, StringComparison.Ordinal))
+                throw new InvalidOperationException(message[gameNotFound.Length..]);
+            throw new InvalidOperationException((await error + "\n" + message).Trim());
+        }
+    }
+#endif
 }

@@ -28,6 +28,7 @@ internal sealed class MfdDisplaySettings
     public bool RadarShowGps { get; set; } = true;
     public bool RadarShowRadio { get; set; } = true;
     public int GroundRadarRangeKm { get; set; } = 1;
+    public int? GroundRadarRangeMeters { get; set; }
     public string TargetReadout { get; set; } = "Crosshair";
     public int TargetAngle { get; set; } = 30;
     public RadarContactKinds RadarContacts { get; set; } = RadarContactKinds.All;
@@ -152,11 +153,12 @@ internal sealed partial class MfdDisplayWindow : Window
 
         foreach (var page in Pages)
         {
-            var button=Button(page,$"Show {page} page",(_,_)=>SetPage(page));
-            System.Windows.Automation.AutomationProperties.SetName(button, page);
+            var pageTitle = PageTitle(page);
+            var button=Button(pageTitle,$"Show {pageTitle} page",(_,_)=>SetPage(page));
+            System.Windows.Automation.AutomationProperties.SetName(button, pageTitle);
             button.Padding=new Thickness(2,3,2,3);
             button.FontSize=11;
-            button.Content = new TextBlock { Text = page, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
+            button.Content = new TextBlock { Text = pageTitle, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
             pageButtons.Add(page,button);
         }
 
@@ -286,12 +288,15 @@ internal sealed partial class MfdDisplayWindow : Window
             bool side = target != horizontalButtons;
             button.MinHeight = side ? 22 : 0;
             button.Margin = side ? new Thickness(0, 0, 0, 1) : new Thickness(1);
-            ((TextBlock)button.Content).Text = Pages[i] == "Connected Grids" ? "Docked" : Pages[i];
-            button.ToolTip = Pages[i];
+            ((TextBlock)button.Content).Text = Pages[i] == "Connected Grids" ? "Docked" : PageTitle(Pages[i]);
+            button.ToolTip = PageTitle(Pages[i]);
             target.Children.Add(button);
         }
         RevealCurrentTab();
     }
+
+    // Keep the saved page and telemetry key stable across versions.
+    private static string PageTitle(string page) => page == "Ground Radar" ? "Topo Radar" : page;
 
     internal bool HasPageButtonsAt(MfdPageButtonPosition position) => position switch
     {

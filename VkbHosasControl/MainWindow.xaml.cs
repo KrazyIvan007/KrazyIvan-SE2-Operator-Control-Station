@@ -167,6 +167,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+#if OCS_STANDALONE
+        LaunchButton.Content = "Launch Space Engineers 2";
+#endif
         ShowKeybindings(false);
         var dashboardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         dashboardTimer.Tick += (_, _) => UpdateDashboardGameStatus();
@@ -587,6 +590,38 @@ public partial class MainWindow : Window
         TrackWorkspaceWindow(NotesPlacement, window);
         window.Show();
     });
+#if OCS_STANDALONE
+    private async void LaunchClick(object sender, RoutedEventArgs e)
+    {
+        var choices = new StackPanel { Margin = new Thickness(18) };
+        var dialog = new Window
+        {
+            Title = "Launch Space Engineers 2", Owner = this, Content = choices,
+            Width = 370, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = (Brush)FindResource("Shell"), Foreground = (Brush)FindResource("Text")
+        };
+        bool playtest = false;
+        var singlePlayer = new Button { Content = "Launch Single Player", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
+        var multiplayer = new Button { Content = "Launch Multiplayer Play Test", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
+        singlePlayer.Click += (_, _) => dialog.DialogResult = true;
+        multiplayer.Click += (_, _) => { playtest = true; dialog.DialogResult = true; };
+        choices.Children.Add(singlePlayer);
+        choices.Children.Add(multiplayer);
+        choices.Children.Add(new Button { Content = "Cancel", IsCancel = true, MinHeight = 34 });
+        AppTextSize.FitDialog(dialog, choices, 312);
+        if (dialog.ShowDialog() != true) return;
+        LaunchButton.IsEnabled = false;
+        try
+        {
+            Apply();
+            await Installation.LaunchStandalone(playtest);
+            SetStatus("Standalone launch requested.");
+        }
+        catch (Exception error) { SetStatus(error.Message); }
+        finally { LaunchButton.IsEnabled = true; }
+    }
+#else
     private void LaunchClick(object sender, RoutedEventArgs e) => Try(() =>
     {
         Apply();
@@ -595,6 +630,7 @@ public partial class MainWindow : Window
         SetStatus("Choose regular SE2 or Multiplayer Playtest and launch with SE2OCS enabled in the loader.");
     });
 
+#endif
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!updating && VehicleMode.SelectedItem is string mode) { profile.VehicleMode = mode; Change("Cockpit mode changed."); }

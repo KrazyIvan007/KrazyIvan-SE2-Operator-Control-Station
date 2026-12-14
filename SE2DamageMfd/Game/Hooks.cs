@@ -67,7 +67,7 @@ internal static class Hooks
     private static long _nextRadarSample;
     private static long _nextMotionOptions;
     private sealed record MotionOptions(int ProcessId, int Landing, int Discovery, int Radar, bool GroundRadar = false,
-        int GroundRadarKm = 1, string[]? Pages = null, bool GridManagement = false);
+        int GroundRadarKm = 1, string[]? Pages = null, bool GridManagement = false, int? GroundRadarMeters = null);
     private static MotionOptions _rates = new(0, 0, 0, 0, Pages: []);
     private static CubeBlockComponent? _motionSeat;
     private static LandingReport? _landingMotion;
@@ -189,10 +189,10 @@ internal static class Hooks
             var transform = seat.Entity.Data.GetWorldTransform();
             var sample = GroundRadar.Capture(transform.Position,
                 Vector3D.Transform(Vector3D.Forward, transform.Orientation), Vector3D.Transform(Vector3D.Right, transform.Orientation),
-                Math.Clamp(_rates.GroundRadarKm, 1, 10) * 1000,
+                Math.Clamp(_rates.GroundRadarMeters ?? _rates.GroundRadarKm * 1000, 500, 10000),
                 (_radarMotion?.Tracks ?? []).Where(track => track.Contact.Kind == "Ore" || track.Contact.Static == true)
                 .Select(track => (track.Contact, track.Entity?.Data.GetWorldTransform().Position ?? track.Anchor, (string?)null))
-                .Concat(_groundSignals));
+                .Concat(_groundSignals), GridHelper.GetGridId(seat.Grid.Data));
             var captured = DateTimeOffset.UtcNow;
             Volatile.Write(ref _groundRadarPublishing, 1);
             _ = Task.Run(() =>

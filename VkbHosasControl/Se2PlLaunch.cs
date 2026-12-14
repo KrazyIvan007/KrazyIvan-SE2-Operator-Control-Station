@@ -20,7 +20,7 @@ internal static partial class Se2PlLaunch
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WrapperCommand();
 
-    internal static string? ReadLaunchOptions(string vdf)
+    internal static string? ReadLaunchOptions(string vdf, string appId = GameId)
     {
         var objects = new List<string>();
         string? key = null;
@@ -45,7 +45,8 @@ internal static partial class Se2PlLaunch
             }
             if (objects.Count == LaunchOptionsPath.Length - 1 &&
                 key.Equals(LaunchOptionsPath[^1], StringComparison.OrdinalIgnoreCase) &&
-                objects.SequenceEqual(LaunchOptionsPath.Take(objects.Count), StringComparer.OrdinalIgnoreCase))
+                objects.Take(objects.Count - 1).SequenceEqual(LaunchOptionsPath.Take(objects.Count - 1), StringComparer.OrdinalIgnoreCase) &&
+                objects[^1].Equals(appId, StringComparison.OrdinalIgnoreCase))
                 return value.Replace("\\\"", "\"").Replace("\\\\", "\\");
             key = null;
         }
@@ -83,7 +84,7 @@ internal static partial class Se2PlLaunch
         return new[] { registered, standard }.FirstOrDefault(File.Exists);
     }
 
-    private static string? GetAccountLaunchOptions(string steamExe)
+    private static string? GetAccountLaunchOptions(string steamExe, string appId = GameId)
     {
         string userData = Path.Combine(Path.GetDirectoryName(steamExe)!, "userdata");
         if (!Directory.Exists(userData)) return null;
@@ -101,8 +102,17 @@ internal static partial class Se2PlLaunch
         if (file == null || !File.Exists(file)) return null;
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
-        return ReadLaunchOptions(reader.ReadToEnd());
+        return ReadLaunchOptions(reader.ReadToEnd(), appId);
     }
+
+#if OCS_STANDALONE
+    internal static bool HasSteamWrapper(string appId)
+    {
+        try { return GetSteamExecutable() is { } steam && WrapperPath(GetAccountLaunchOptions(steam, appId)) != null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return false; }
+    }
+#endif
 
     internal static ProcessStartInfo Prepare()
     {

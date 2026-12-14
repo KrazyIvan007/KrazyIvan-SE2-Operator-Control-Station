@@ -1,5 +1,12 @@
 # Patch Notes
 
+## 1.5.3
+
+- Restored direct game launch and bundled game plugins in the separate Standalone installer. The SE2PL installer continues to use loader-managed plugins.
+
+- Renamed Ground Radar to Topo Radar and added a 500 m detection setting. Saved page selections carry forward.
+- Topo Radar overlays static grids and directly docked ships in pale green. Static-grid connectors pulse green within 500 m of the grid.
+
 ## 1.5.1
 
 - **Download and install the OCS desktop app from GitHub.** Enable SE2 Operator Control Station in SE2 Plugin Loader and launch the game there. SE2PL installs and updates the plugin. Select regular SE2 or the separately installed Multiplayer Playtest to use the matching plugin build.
