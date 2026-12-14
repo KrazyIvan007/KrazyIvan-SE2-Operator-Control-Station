@@ -287,7 +287,7 @@ finish(y)
 
 y=header(2,"Install or update","Set up the app, keep your profiles, and choose how to launch SE2.","install")
 y=block(y,"Install from Setup",[
-    "Install Space Engineers 2 through Steam. Download the preferred Windows x64 OCS installer from GitHub and open OCS from Start. The SE2PL edition also requires SE2 Plugin Loader.",
+    "Install Space Engineers 2 through Steam. Download the OCS Windows x64 installer from GitHub and open OCS from Start. Both launch options appear on Home.",
 ])
 y=block(y,"Update and back up profiles",[
     "Close the app and SE2 before updating. Run the newer Setup file over the same installation. When Setup finds profiles, keep the backup option checked and choose a destination or use the Documents default. Setup creates a dated subfolder with your saved profiles. Open a backup with <b>Load Saved Profile</b>.",
@@ -303,9 +303,9 @@ y=block(y,"Saved profile warning",[
 ])
 
 y=block(y,"Choose an installer and launch route",[
-    "The Standalone installer adds <b>Launch Space Engineers 2</b> to Home and supports direct launch with bundled plugins. If Steam has a SE2PL wrapper for that edition, remove it before direct launch.",
+    "For direct launch, download the optional Standalone plugin pack from GitHub and extract it to <b>%LOCALAPPDATA%\\KrazyIvan\\SE2OCS</b>. Keep the extracted <b>Standalone</b> folder intact. Choose <b>Launch Space Engineers 2</b> in OCS. Remove any SE2PL wrapper from Steam Launch Options for the selected edition.",
 
-    "In OCS, use <b>Open SE2 Plugin Loader</b>. Choose regular SE2 or the separately installed Multiplayer Playtest in the loader, enable SE2 Operator Control Station for that edition, and launch. The loader installs and updates the plugin.",
+    "Choose <b>Launch through SE2PL</b> to open the loader. Select regular SE2 or the separately installed Multiplayer Playtest, enable the catalog plugin, and launch. SE2PL installs and updates its own plugin.",
 ])
 finish(y)
 
@@ -446,7 +446,7 @@ if capture.exists():
     page.drawImage(screenshot, 48, y-height, width=width, height=height, preserveAspectRatio=True, anchor="c")
     y -= height + 17
 y=block(y,"From Home",[
-    "Choose <b>Open SE2 Plugin Loader</b>, select a game edition in the loader, enable SE2OCS, and launch. Both editions use the same OCS profiles.",
+    "Choose <b>Launch Space Engineers 2</b> for direct launch after installing the optional plugin pack, or <b>Launch through SE2PL</b> to open the loader. Both routes use the same OCS profiles.",
 ])
 y=block(y,"Edit and save a profile",[
     "Open <b>Keybindings</b> to map controllers, import bindings, and manage profiles. Choose <b>Save Changes</b> there or use the sidebar button that appears when profile edits are pending.",

@@ -4,7 +4,6 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
-    <DefineConstants Condition="'$(OcsStandalone)' == 'true'">$(DefineConstants);OCS_STANDALONE</DefineConstants>
     <ApplicationIcon>Assets\ControlStation.ico</ApplicationIcon>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

@@ -1,8 +1,8 @@
 # Patch Notes
 
-## 1.5.3
+## 1.5.4
 
-- Restored direct game launch and bundled game plugins in the separate Standalone installer. The SE2PL installer continues to use loader-managed plugins.
+- One OCS app offers direct SE2 launch and launch through SE2PL from the Home dashboard. Direct launch uses an optional Standalone plugin pack. SE2PL users install game plugins through the loader.
 
 - Renamed Ground Radar to Topo Radar and added a 500 m detection setting. Saved page selections carry forward.
 - Topo Radar overlays static grids and directly docked ships in pale green. Static-grid connectors pulse green within 500 m of the grid.

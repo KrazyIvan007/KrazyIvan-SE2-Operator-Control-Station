@@ -167,9 +167,6 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-#if OCS_STANDALONE
-        LaunchButton.Content = "Launch Space Engineers 2";
-#endif
         ShowKeybindings(false);
         var dashboardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         dashboardTimer.Tick += (_, _) => UpdateDashboardGameStatus();
@@ -590,9 +587,13 @@ public partial class MainWindow : Window
         TrackWorkspaceWindow(NotesPlacement, window);
         window.Show();
     });
-#if OCS_STANDALONE
     private async void LaunchClick(object sender, RoutedEventArgs e)
     {
+        if (!Installation.HasStandaloneLauncher)
+        {
+            SetStatus("Direct launch needs the optional Standalone plugin pack from GitHub. See the Operator's Manual for setup.");
+            return;
+        }
         var choices = new StackPanel { Margin = new Thickness(18) };
         var dialog = new Window
         {
@@ -621,8 +622,7 @@ public partial class MainWindow : Window
         catch (Exception error) { SetStatus(error.Message); }
         finally { LaunchButton.IsEnabled = true; }
     }
-#else
-    private void LaunchClick(object sender, RoutedEventArgs e) => Try(() =>
+    private void LaunchThroughSe2PlClick(object sender, RoutedEventArgs e) => Try(() =>
     {
         Apply();
         using var loader = System.Diagnostics.Process.Start(Se2PlLaunch.Prepare())
@@ -630,7 +630,6 @@ public partial class MainWindow : Window
         SetStatus("Choose regular SE2 or Multiplayer Playtest and launch with SE2OCS enabled in the loader.");
     });
 
-#endif
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!updating && VehicleMode.SelectedItem is string mode) { profile.VehicleMode = mode; Change("Cockpit mode changed."); }

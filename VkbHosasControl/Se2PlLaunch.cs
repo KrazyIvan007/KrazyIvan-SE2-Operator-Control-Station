@@ -105,14 +105,12 @@ internal static partial class Se2PlLaunch
         return ReadLaunchOptions(reader.ReadToEnd(), appId);
     }
 
-#if OCS_STANDALONE
     internal static bool HasSteamWrapper(string appId)
     {
         try { return GetSteamExecutable() is { } steam && WrapperPath(GetAccountLaunchOptions(steam, appId)) != null; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { return false; }
     }
-#endif
 
     internal static ProcessStartInfo Prepare()
     {
