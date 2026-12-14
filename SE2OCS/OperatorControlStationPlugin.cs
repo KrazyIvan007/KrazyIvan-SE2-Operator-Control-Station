@@ -93,21 +93,13 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
         try
         {
             var executable = FindDesktop();
-#if SE2PL_DESKTOP_SETUP
-            Version? installedVersion = executable == null ? null : DesktopSetup.ReadDesktopVersion(executable);
             if (executable == null)
             {
-                if (IsRunning() || !DesktopSetup.Offer(null)) return;
-                executable = FindDesktop();
+                if (!IsRunning())
+                    Log.Write("Install the OCS desktop app from https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases");
+                return;
             }
-            else if (installedVersion is { } desktopVersion && DesktopSetup.NeedsUpdate(desktopVersion))
-            {
-                if (!DesktopSetup.Offer(installedVersion)) return;
-                executable = FindDesktop();
-            }
-            if (executable != null && DesktopSetup.NeedsUpdate(DesktopSetup.ReadDesktopVersion(executable))) return;
-#endif
-            if (executable == null || IsRunning()) return;
+            if (IsRunning()) return;
 
             using var desktop = Process.Start(new ProcessStartInfo(executable) { WorkingDirectory = Path.GetDirectoryName(executable)! });
             Log.Write("Started the installed OCS desktop app.");

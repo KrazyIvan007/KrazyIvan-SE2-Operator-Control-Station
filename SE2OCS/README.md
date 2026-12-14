@@ -1,25 +1,12 @@
-# Combined SE2OCS plugin
+# SE2OCS on SE2 Plugin Loader
 
-`SE2OCS.dll` exposes one Space Engineers 2 plugin entry point. It compiles the controller and telemetry modules from their existing source directories. It uses the same profile, local telemetry, and desktop Control Panel commands as the standalone plugins.
+Download and install the OCS desktop installer from the [official GitHub Releases page](https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases). The desktop app is required for bindings, MFDs, and Grid Management.
 
-## Build
+In SE2PL, enable **SE2 Operator Control Station** and launch the selected game edition. SE2PL builds, installs, and updates both plugin variants. The desktop installer contains the app and its Windows runtime.
 
-From the source root, build with the .NET SDK and the Steam game's DLLs:
+| Game edition | Catalog build | Project path | Main DLL |
+| --- | --- | --- | --- |
+| Regular SE2 | Standard | `SE2OCS/SE2OCS.csproj` | `SE2OCS.dll` |
+| Multiplayer Playtest | Build for SE2 Playtest Beta | `SE2OCS.Playtest/SE2OCS.Playtest.csproj` | `SE2OCS.dll` |
 
-```powershell
-dotnet build SE2OCS/SE2OCS.csproj -c Release "-p:Game2Dir=C:\path\to\SpaceEngineers2\Game2"
-```
-
-The project also accepts the `SE2Bin` MSBuild property. Keep `0Harmony.dll` beside the built `SE2OCS.dll`. The game supplies its own assemblies.
-
-## Local test
-
-In SE2PL, enable the combined plugin and disable the standalone `SE2VkbHosas` and `SE2DamageMfd` entries. Launch through SE2PL. If launching from the OCS desktop app, use **Launch through SE2PL**.
-
-Add only `SE2OCS.dll` from the combined package to the loader. Leave `0Harmony.dll` in the same folder as a dependency. The combined plugin opens the installed desktop app once the game initializes. An already open app stays in use. Start a portable copy manually.
-
-Use the same saved controller profile. In a local single-player save, confirm that controller input works, the desktop app receives MFD telemetry, and a Control Panel edit appears in-game. The combined plugin writes its log under `%APPDATA%\SpaceEngineers2\SE2OCS`.
-
-## Catalog submission
-
-Use `SE2OCS/SE2OCS.csproj` as the project path at the reviewed GitHub commit. The plugin package uses one game entry point and includes Harmony as its dependency. The Windows desktop app is distributed separately for the MFDs, Control Panel, and profile editor.
+Submit both versions to the same listing with the same full GitHub commit SHA. The Playtest project explicitly enables the Playtest adapter. The plugin can open an installed OCS app and records the GitHub Releases link if the desktop app is absent.

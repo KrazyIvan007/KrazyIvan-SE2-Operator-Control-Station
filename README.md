@@ -1,17 +1,14 @@
 # KrazyIvan's SE2 Operator Control Station
 
-A Windows control station for **Space Engineers 2**. Configure dual sticks, HOTAS, pedals, wheels, panels, and gamepads for piloting ships and driving vehicles. Save your setup as a profile and launch SE2 with the included input and flight telemetry plugins.
+A Windows control station for Space Engineers 2. Configure controllers and use flight MFDs and Grid Management.
 
 ## Download and install
 
-**Requirements:** 64-bit Windows and the Steam edition of Space Engineers 2. The installer includes the .NET desktop runtime, the SE2 input and flight telemetry plugins, and the Operator's Manual.
+1. Install [SE2 Plugin Loader](https://se2pl.dev/download) and Space Engineers 2 through Steam. Install Keen's separate Multiplayer Playtest in Steam to use that edition.
+2. Download and install the OCS Windows x64 installer from [GitHub Releases](https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases). It includes the desktop app and its Windows runtime.
+3. In SE2PL, select the game edition, enable **SE2 Operator Control Station**, and launch. SE2PL manages the game plugin. You can open the loader from the OCS Home dashboard.
 
-1. Open the **Releases** tab and download the latest **Windows x64 Setup EXE** or **Windows x64 Release ZIP**. If you choose the ZIP, extract it and run the included Setup EXE. The ZIP also contains the Operator's Manual.
-2. Open **KrazyIvan's SE2 Controls** from Start. Setup also offers a desktop shortcut.
-3. Open **Hardware setup**, choose the model for each slot, and click **Identify** while moving a control on that device.
-4. Assign your axes, buttons, and hats. Click **Save Changes**, then **Launch Space Engineers 2**. If Steam is configured to launch SE2 through SE2PL, choose **Launch through SE2PL** in OCS. In SE2PL, enable the single combined SE2OCS listing. It can start the installed desktop app or offer to install or update it from GitHub.
-
-For an update, close the app and game, then run the newer installer over the existing installation. Setup can back up existing profiles to a folder you choose. To uninstall, use **Windows Settings → Apps → Installed apps**. Profiles and backups stay in place.
+Both editions share OCS profiles. To update the desktop app, close OCS and SE2 and run the newer GitHub installer. Profiles and backups are preserved.
 
 ## Features
 
@@ -32,7 +29,7 @@ The inspector exposes live settings for supported equipment, including power, ba
 
 SE2OCS v1.5.0 was built against regular SE2 4.1.1.97 and the separate Multiplayer Playtest 4.2.0.1559. Existing profiles remain compatible. If a profile cannot be loaded, select **Show compatibility details** for the file path and the reason.
 
-The Mining MFD shows ore mass by type and bulk cargo fill above the drills. A plain click on a selected Grid Equipment row deselects it. The combined SE2PL test plugin opens the installed desktop app when the game starts.
+The Mining MFD shows ore mass by type and bulk cargo fill above the drills. A plain click on a selected Grid Equipment row deselects it. The SE2PL plugin opens the installed desktop app when the game starts.
 
 ## Flight MFDs
 
@@ -49,7 +46,7 @@ Choose **Flight MFDs** below the Operator's Manual to open up to four floating d
 - **GPS** edits the active single-player save's waypoints. Search by name or sector, and use the sector checkboxes to narrow the list. The active profile remembers your selections per world. Use **Show All in Game** and **Hide All in Game** to change personal waypoint visibility in the current save. Active waypoints appear as light-gray octagons on Radar.
 - **Boost** uses the exact ship group **Boost Thrusters**. Enable the panel's reserve control, then hold the **Boost** binding while commanding translation. Reserve thrust follows throttle or stick position in the commanded direction. The grouped reserves stay off until used while Boost is enabled.
 
-Use **MFD bindings** to assign shortcuts for each display using the keyboard, a controller button, or a combination of controller buttons. Review any conflicts, then select **Save Changes**. Start SE2 using **Launch Space Engineers 2** to load both plugins, and enter a cockpit to see the live feed.
+Use **MFD bindings** to assign shortcuts for each display using the keyboard, a controller button, or a combination of controller buttons. Review any conflicts, then select **Save Changes**. Launch from SE2PL with SE2OCS enabled, and enter a cockpit to see the live feed.
 
 ## Import controller bindings from another game
 

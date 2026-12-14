@@ -68,8 +68,7 @@
     </Grid.RowDefinitions>
     <TextBlock Text="Operator Control Station" FontSize="30" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
     <StackPanel Grid.Column="2">
-     <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="17" FontWeight="SemiBold" MinHeight="44" Background="#14548D" BorderBrush="#75C7FA">Launch Space Engineers 2</Button>
-     <Button x:Name="Se2PlLaunchButton" Click="LaunchThroughSe2PlClick" Margin="0,6,0,0">Launch through SE2PL</Button>
+     <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="17" FontWeight="SemiBold" MinHeight="44" Background="#14548D" BorderBrush="#75C7FA">Open SE2 Plugin Loader</Button>
     </StackPanel>
     <Border Grid.Row="2" CornerRadius="5" BorderBrush="#597D9D" BorderThickness="1" Padding="12,9" Background="#102337">
      <DockPanel><TextBlock DockPanel.Dock="Left" Text="Active profile" Foreground="#C4D9EB" Margin="0,0,12,0"/>

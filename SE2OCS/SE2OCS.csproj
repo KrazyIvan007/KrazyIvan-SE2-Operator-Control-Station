@@ -2,9 +2,7 @@
   <Import Project="../OcsVersion.props" />
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
-    <Se2PlDesktopSetup Condition="'$(Se2PlDesktopSetup)' == '' and '$(Se2Playtest)' != 'true'">true</Se2PlDesktopSetup>
     <DefineConstants Condition="'$(Se2Playtest)' == 'true'">$(DefineConstants);SE2_PLAYTEST</DefineConstants>
-    <DefineConstants Condition="'$(Se2PlDesktopSetup)' == 'true'">$(DefineConstants);SE2PL_DESKTOP_SETUP</DefineConstants>
     <PlaytestCoreExclusions Condition="'$(Se2Playtest)' == 'true'">../SE2VkbHosas/SE2Core/Sessions.cs</PlaytestCoreExclusions>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

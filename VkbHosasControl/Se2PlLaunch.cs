@@ -104,38 +104,24 @@ internal static partial class Se2PlLaunch
         return ReadLaunchOptions(reader.ReadToEnd());
     }
 
-    internal static bool IsConfigured()
-    {
-        // Leave the existing bundled launch available when there is no Steam account configuration to inspect.
-        try
-        {
-            return GetSteamExecutable() is { } steam && WrapperPath(GetAccountLaunchOptions(steam)) != null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return false;
-        }
-    }
-
     internal static ProcessStartInfo Prepare()
     {
-        string steam = GetSteamExecutable() ?? throw new InvalidOperationException("The Steam client could not be located.");
-        string? options = GetAccountLaunchOptions(steam);
-        string? loader = WrapperPath(options);
-        if (loader == null || !File.Exists(loader))
-            throw new InvalidOperationException("Open Steam and sign in. In SE2's Steam Launch Options, enable the SE2PL wrapper, then try again.");
-        if (options!.Contains("SE2VkbHosas.dll", StringComparison.OrdinalIgnoreCase) ||
-            options.Contains("SE2DamageMfd.dll", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Remove the SE2OCS DLL paths from Steam Launch Options and enable those plugins in SE2PL.");
-        return SteamRequest(steam);
-    }
+        string? configured = null;
+        try
+        {
+            if (GetSteamExecutable() is { } steam) configured = WrapperPath(GetAccountLaunchOptions(steam));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
 
-    internal static ProcessStartInfo SteamRequest(string steam)
-    {
-        var request = new ProcessStartInfo(steam) { UseShellExecute = false };
-        request.ArgumentList.Add("-applaunch");
-        request.ArgumentList.Add(GameId);
-        return request;
+        string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            "yellow51", "SE2PL", "SE2PluginLoader.exe");
+        string? loader = new[] { configured, standard }.FirstOrDefault(File.Exists);
+        if (loader != null)
+            return new ProcessStartInfo(loader)
+            {
+                UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(loader)!
+            };
+        throw new InvalidOperationException("Open SE2 Plugin Loader from Start if installed elsewhere, or install it from se2pl.dev/download.");
     }
 }
 

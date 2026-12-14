@@ -49,26 +49,4 @@ internal static class Installation
         return info;
     }
 
-    public static async Task Launch(bool multiplayerPlaytest = false)
-    {
-        var folder = PluginFolder();
-        var packaged = File.Exists(Path.Combine(folder, "launch.ps1"));
-        var info = PowerShell(Path.Combine(folder, packaged ? "launch.ps1" : "run-game.ps1"), redirect: true);
-        info.WorkingDirectory = folder;
-        if (multiplayerPlaytest) info.ArgumentList.Add("-MultiplayerPlaytest");
-        if (!multiplayerPlaytest && !packaged && File.Exists(Path.Combine(folder, "bin", "Debug", "SE2VkbHosas.dll")))
-            info.ArgumentList.Add("-NoBuild");
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start the SE2 launcher.");
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0)
-        {
-            var message = (await output).Trim();
-            const string gameNotFound = "GAME NOT FOUND: ";
-            if (message.StartsWith(gameNotFound, StringComparison.Ordinal))
-                throw new InvalidOperationException(message[gameNotFound.Length..]);
-            throw new InvalidOperationException((await error + "\n" + message).Trim());
-        }
-    }
 }

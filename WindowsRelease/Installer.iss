@@ -1,11 +1,11 @@
 #ifndef ReleaseVersion
-  #define ReleaseVersion "1.5.0"
+  #define ReleaseVersion "1.5.1"
 #endif
 #ifndef PayloadDir
-  #define PayloadDir "..\..\work\1.5.0-payload"
+  #define PayloadDir "..\..\work\1.5.1-payload"
 #endif
 #ifndef ReleaseDir
-  #define ReleaseDir "..\..\work\1.5.0-release"
+  #define ReleaseDir "..\..\work\1.5.1-release"
 #endif
   #define ProductName "KrazyIvan's SE2 Controls"
   #define SetupId "D4596136-E9E8-4AF1-95A8-0B4CB7EA2016"
@@ -37,6 +37,12 @@ OutputBaseFilename={#SetupPrefix}-{#ReleaseVersion}-Windows-x64-Setup
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
+
+[InstallDelete]
+Type: files; Name: "{app}\SE2VkbHosas\SE2VkbHosas.dll"
+Type: files; Name: "{app}\SE2VkbHosas\SE2DamageMfd.dll"
+Type: files; Name: "{app}\SE2VkbHosas\Playtest\SE2OCS.dll"
+Type: files; Name: "{app}\SE2PL\SE2OCS.dll"
 
 [Icons]
 Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\KrazyIvan.SE2Controls.exe"; WorkingDir: "{app}"

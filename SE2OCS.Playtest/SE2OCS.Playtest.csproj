@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <Se2Playtest>true</Se2Playtest>
+    <AssemblyName>SE2OCS</AssemblyName>
+  </PropertyGroup>
+  <Import Project="../SE2OCS/SE2OCS.csproj" />
+  <ItemGroup>
+    <Compile Include="../SE2OCS/*.cs" />
+  </ItemGroup>
+</Project>

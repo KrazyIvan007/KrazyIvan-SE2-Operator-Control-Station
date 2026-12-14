@@ -287,9 +287,7 @@ finish(y)
 
 y=header(2,"Install or update","Set up the app, keep your profiles, and choose how to launch SE2.","install")
 y=block(y,"Install from Setup",[
-    "Install <b>Space Engineers 2 Playtest</b> from Steam, then run the <b>SE2OCS Multiplayer Playtest</b> Setup file. Open the same name from Start and look for the gold orbit icon. The installer can sit alongside regular OCS and uses the same saved profiles."
-    if playtest else
-    "Install the Steam edition of Space Engineers 2, then run the Windows x64 Setup file. Open <b>KrazyIvan's SE2 Controls</b> from Start. Setup includes the desktop runtime and prebuilt SE2 plugin. Leave <b>Create Desktop Icon</b> checked if you want a desktop shortcut. In <b>App Settings</b>, use <b>Add Desktop Shortcut</b> or <b>Remove Desktop Shortcut</b> to change your desktop immediately.",
+    "Install Space Engineers 2 through Steam and install SE2 Plugin Loader. Download and run the OCS Windows x64 installer from GitHub, then open OCS from Start. The desktop installer includes the required Windows runtime.",
 ])
 y=block(y,"Update and back up profiles",[
     "Close the app and SE2 before updating. Run the newer Setup file over the same installation. When Setup finds profiles, keep the backup option checked and choose a destination or use the Documents default. Setup creates a dated subfolder with your saved profiles. Open a backup with <b>Load Saved Profile</b>.",
@@ -300,21 +298,13 @@ y=block(y,"Uninstall the app",[
     if playtest else
     "In Start, search for <b>Uninstall KrazyIvan's SE2 Controls</b>, or use <b>Settings &gt; Apps &gt; Installed apps</b>. Uninstall removes the installed program and its shortcuts. Your profiles and backups stay in place.",
 ])
-if not playtest:
-    y=draw("With the SE2PL wrapper set in Steam Launch Options, click <b>Launch through SE2PL</b> to use the loader's selected plugins. The combined test plugin can also open the installed desktop app when you launch directly from SE2PL.",y-2)
 y=block(y,"Saved profile warning",[
     "If a profile cannot load, choose <b>Show compatibility details</b> to see the file path and the reason. SE2OCS preserves the affected file.",
 ])
 
-if playtest:
-    y=block(y,"Playtest compatibility",[
-        "This release targets Steam Playtest build <b>4.2.0.1559</b>. Use <b>Launch Multiplayer Play Test</b> in OCS to load its matching plugin. If Steam updates the playtest, OCS will ask for a compatible plugin before launching.",
-        "Use SE2's native GPS panel for GPS changes. Grid Management still needs verification in hosted and joined sessions. For a test report, include the SE2 build, whether you hosted or joined, the block or tool you tried, and what happened.",
-    ])
-else:
-    y=block(y,"Local SE2PL testing",[
-        "For SE2PL testing, install this build and add <b>SE2PL\\SE2OCS.dll</b> from the app installation folder. The default base folder is <b>%LOCALAPPDATA%\\Programs\\KrazyIvan\\SE2 Controls</b>. Enable the new combined entry and disable prior OCS plugin entries. Keep its bundled Harmony dependency in the same folder.",
-    ])
+y=block(y,"Launch through SE2PL",[
+    "In OCS, use <b>Open SE2 Plugin Loader</b>. Choose regular SE2 or the separately installed Multiplayer Playtest in the loader, enable SE2 Operator Control Station for that edition, and launch. The loader installs and updates the plugin.",
+])
 finish(y)
 
 y=header(3,"Set up your hardware","Choose a device, identify it, and save a portable profile.","hardware")
@@ -399,7 +389,7 @@ y=block(y,"Open and arrange your displays",[
     "Choose a page on each display. One page can appear on multiple displays. The active profile automatically saves a separate setup for each seat, including display visibility, pages, position, size, opacity, Always on top, filters, expanded rows, and scroll positions. Re-enter that seat with the same profile to restore it.",
 ])
 y=block(y,"Read the cockpit feed",[
-    "Use <b>Launch Space Engineers 2</b> to start Steam with the control and telemetry plugins. You can open and close displays before launch or during flight. The displays report whether they are waiting for the game, telemetry, or a cockpit.",
+    "Launch from SE2 Plugin Loader with SE2OCS enabled. You can open and close displays before launch or during flight. The displays report whether they are waiting for the game, telemetry, or a cockpit.",
     "Cargo, Systems block lists, Damage, Combat, and Mining reflect the current cockpit's grid. Cargo has a separate <b>Connected Grids</b> section for direct, locked connectors. See <a href='#landing-assist' color='#00667D'><u>Landing Assist</u></a> for approach and alignment guidance. Unavailable readings may show <b>N/A</b>.",
 ])
 y=block(y,"Assign MFD shortcuts",[
@@ -454,8 +444,7 @@ if capture.exists():
     page.drawImage(screenshot, 48, y-height, width=width, height=height, preserveAspectRatio=True, anchor="c")
     y -= height + 17
 y=block(y,"From Home",[
-    "Choose <b>Launch Space Engineers 2</b>, then <b>Launch Single Player</b> or <b>Launch Multiplayer Play Test</b>. The playtest requires its separate Steam install. <b>Launch through SE2PL</b> opens the regular game through the loader."
-    if playtest else "Choose <b>Launch Space Engineers 2</b>, then <b>Launch Single Player</b> or <b>Launch Multiplayer Play Test</b>. Install the edition you want in Steam. Both options use the same OCS profiles and load the matching plugin. <b>Launch through SE2PL</b> opens the regular game through the loader.",
+    "Choose <b>Open SE2 Plugin Loader</b>, select a game edition in the loader, enable SE2OCS, and launch. Both editions use the same OCS profiles.",
 ])
 y=block(y,"Edit and save a profile",[
     "Open <b>Keybindings</b> to map controllers, import bindings, and manage profiles. Choose <b>Save Changes</b> there or use the sidebar button that appears when profile edits are pending.",

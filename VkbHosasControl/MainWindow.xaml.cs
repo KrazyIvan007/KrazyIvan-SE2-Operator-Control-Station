@@ -587,64 +587,14 @@ public partial class MainWindow : Window
         TrackWorkspaceWindow(NotesPlacement, window);
         window.Show();
     });
-    private async void LaunchClick(object sender, RoutedEventArgs e)
+    private void LaunchClick(object sender, RoutedEventArgs e) => Try(() =>
     {
-        var choices = new StackPanel { Margin = new Thickness(18) };
-        var dialog = new Window
-        {
-            Title = "Launch Space Engineers 2", Owner = this, Content = choices,
-            Width = 370, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = (Brush)FindResource("Shell"), Foreground = (Brush)FindResource("Text")
-        };
-        bool playtest = false;
-        var singlePlayer = new Button { Content = "Launch Single Player", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
-        var multiplayer = new Button { Content = "Launch Multiplayer Play Test", Margin = new Thickness(0, 0, 0, 8), MinHeight = 40 };
-        singlePlayer.Click += (_, _) => dialog.DialogResult = true;
-        multiplayer.Click += (_, _) => { playtest = true; dialog.DialogResult = true; };
-        choices.Children.Add(singlePlayer);
-        choices.Children.Add(multiplayer);
-        choices.Children.Add(new Button { Content = "Cancel", IsCancel = true, MinHeight = 34 });
-        AppTextSize.FitDialog(dialog, choices, 312);
-        if (dialog.ShowDialog() == true) await LaunchGame(useSe2Pl: false, multiplayerPlaytest: playtest);
-    }
-    private async void LaunchThroughSe2PlClick(object sender, RoutedEventArgs e) => await LaunchGame(useSe2Pl: true);
+        Apply();
+        using var loader = System.Diagnostics.Process.Start(Se2PlLaunch.Prepare())
+            ?? throw new InvalidOperationException("Could not open SE2 Plugin Loader.");
+        SetStatus("Choose regular SE2 or Multiplayer Playtest and launch with SE2OCS enabled in the loader.");
+    });
 
-    private async Task LaunchGame(bool useSe2Pl, bool multiplayerPlaytest = false)
-    {
-        LaunchButton.IsEnabled = Se2PlLaunchButton.IsEnabled = false;
-        try
-        {
-            if (System.Diagnostics.Process.GetProcessesByName("SpaceEngineers2").Length != 0)
-            {
-                Apply();
-                SetStatus("Profile saved. Close SE2 before starting another game session.");
-                return;
-            }
-            var request = useSe2Pl ? Se2PlLaunch.Prepare() : null;
-            if (!useSe2Pl && !multiplayerPlaytest && Se2PlLaunch.IsConfigured())
-            {
-                SetStatus("Steam is set to use SE2PL. Choose Launch through SE2PL to use the loader's plugins.");
-                return;
-            }
-
-            Apply();
-            if (request != null)
-            {
-                using var steam = System.Diagnostics.Process.Start(request)
-                    ?? throw new InvalidOperationException("Could not send the SE2PL launch request to Steam.");
-                SetStatus("Launch requested through Steam and SE2PL.");
-            }
-            else
-            {
-                await Installation.Launch(multiplayerPlaytest);
-                SetStatus(multiplayerPlaytest ? "Launch requested for Space Engineers 2 Playtest with the bundled SE2OCS plugins."
-                    : "Launch requested for Space Engineers 2 with the bundled SE2OCS plugins.");
-            }
-        }
-        catch (Exception ex) { SetStatus(ex.Message); }
-        finally { LaunchButton.IsEnabled = Se2PlLaunchButton.IsEnabled = true; }
-    }
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!updating && VehicleMode.SelectedItem is string mode) { profile.VehicleMode = mode; Change("Cockpit mode changed."); }

@@ -1,13 +1,16 @@
 # Patch Notes
 
+## 1.5.1
+
+- **Download and install the OCS desktop app from GitHub.** Enable SE2 Operator Control Station in SE2 Plugin Loader and launch the game there. SE2PL installs and updates the plugin. Select regular SE2 or the separately installed Multiplayer Playtest to use the matching plugin build.
+- The Home dashboard opens SE2 Plugin Loader directly.
+
 ## 1.5.0
 
 ### Highlighted fixes
 
 - **Recurring gameplay stutter fixed.** Controller discovery now runs off the game thread. A Windows 10 tester confirmed that this resolved the recurring stutter reproduced on v1.4.30.
 - **Flight MFD telemetry now keeps working in zero gravity.** OCS continues sending ship data when SE2 provides no gravity probe reading. Gravity and altitude show as unavailable until readings are available.
-
-- **Multiplayer Playtest support.** One OCS installer supports regular Space Engineers 2 and Keen’s separate Multiplayer Playtest. Choose the edition from OCS and use the same saved profiles and hardware setup for both.
 
 ### Other changes
 
@@ -32,7 +35,6 @@
 
 - Stream to Cockpit sends text readouts to an in-game LCD in single-player. Assign Next or Previous Cockpit Page to cycle its feed. Seat assignments resume after reloading the save.
 - Long cockpit LCD readouts scroll automatically and independently on each screen.
-- The combined SE2PL plugin opens OCS and can offer to install or update it from the official GitHub release.
 - Fixed hardware photo loading and preserved access to input bindings when a photo is unavailable.
 - Grid Management adds native sorter item filters and turret target categories, plus resource storage and wind turbine readouts.
 
