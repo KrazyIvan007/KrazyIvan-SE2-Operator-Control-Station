@@ -12,7 +12,7 @@ $Game2Dir = (Resolve-Path -LiteralPath $Game2Dir).Path
 if (!(Test-Path -LiteralPath (Join-Path $Game2Dir 'Game2.Simulation.dll'))) {
     throw 'Game2Dir must point to the installed SE2 Game2 folder.'
 }
-foreach ($project in 'SE2VkbHosas','SE2DamageMfd','VkbHosasControl') {
+foreach ($project in 'SE2VkbHosas','SE2DamageMfd','SE2OCS','VkbHosasControl') {
     dotnet build (Join-Path $PSScriptRoot $project) -c $Configuration "-p:Game2Dir=$Game2Dir" --nologo
     if ($LASTEXITCODE -ne 0) { throw "Build failed for $project." }
 }

@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using SE2VkbHosas;
 
 namespace VkbHosasControl;
 
@@ -13,47 +14,13 @@ internal sealed record HardwareShortcut(InputId Input, string Press, int[] Keys)
     internal string Caption => string.Join(" + ", Keys.Select(MfdBinding.KeyName));
 }
 
-internal sealed class HardwarePress
-{
-    private bool armed;
-    private long? pending;
-
-    internal string? Update(bool? down, long now, bool hasDouble)
-    {
-        if (down == null)
-        {
-            armed = false;
-            pending = null;
-            return null;
-        }
-        bool edge = down.Value && armed;
-        armed = !down.Value;
-        if (!hasDouble) return edge ? "Single" : null;
-        if (pending is long first)
-        {
-            if (now - first >= 350)
-            {
-                pending = edge ? now : null;
-                return "Single";
-            }
-            if (edge)
-            {
-                pending = null;
-                return "Double";
-            }
-        }
-        else if (edge) pending = now;
-        return null;
-    }
-}
-
 public partial class MainWindow
 {
     private Button? hardwareShortcutButton;
     private readonly KeyboardOutput shortcutOutput = new();
     private Profile? shortcutProfile;
     private JsonNode? shortcutNode;
-    private (InputId Input, HardwareShortcut? Single, HardwareShortcut? Double, HardwarePress Press)[] hardwareShortcuts = [];
+    private (InputId Input, HardwareShortcut[] Bindings, PressModes Modes, ButtonGesture Gesture, bool UsesBoost)[] hardwareShortcuts = [];
 
     private void InitializeHardwareShortcuts()
     {
@@ -64,7 +31,7 @@ public partial class MainWindow
         Closed += (_, _) => shortcutOutput.Cancel();
     }
 
-    private static HardwareShortcut[] ReadHardwareShortcuts(Profile source) =>
+    internal static HardwareShortcut[] ReadHardwareShortcuts(Profile source) =>
         source.Data["HardwareShortcuts"]?.Deserialize<HardwareShortcut[]>() ?? [];
 
     private void EditHardwareShortcut()
@@ -80,7 +47,7 @@ public partial class MainWindow
         var body = new StackPanel { Margin = new Thickness(20) };
         dialog.Content = body;
         body.Children.Add(new TextBlock { Text = selected?.Label ?? input.Display, FontSize = 20 });
-        var hint = new TextBlock { Text = "Record one key by itself, or hold Ctrl, Shift, or Alt for a combination. Shortcuts send while SE2 has focus. Use Save Changes to keep them in the profile.",
+        var hint = new TextBlock { Text = "Record one key by itself, or hold Ctrl, Shift, or Alt for a combination. Shortcuts send while SE2 has focus.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 8) };
         body.Children.Add(hint);
         var rows = new StackPanel();
@@ -90,11 +57,11 @@ public partial class MainWindow
         {
             rows.Children.Clear();
             var saved = ReadHardwareShortcuts(profile);
-            foreach (string press in new[] { "Single", "Double" })
+            foreach (string press in new[] { "Single", "Double", "Long" })
             {
                 var shortcut = saved.FirstOrDefault(item => item.Input == input && item.Press == press);
                 var row = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-                row.Children.Add(new TextBlock { Text = $"{press} press · {shortcut?.Caption ?? "Unassigned"}" });
+                row.Children.Add(new TextBlock { Text = $"{press} press{(press == "Long" ? " (0.6 s)" : "")} · {shortcut?.Caption ?? "Unassigned"}" });
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal };
                 var record = new Button { Content = "Record shortcut", Margin = new Thickness(0, 3, 6, 0) };
                 var clear = new Button { Content = "Clear", IsEnabled = shortcut != null };
@@ -131,34 +98,56 @@ public partial class MainWindow
             int[] keys = ShortcutKeys(primary, e.KeyboardDevice.Modifiers);
             string press = capturing;
             capturing = null;
-            hint.Text = "Shortcut recorded. Choose Save Changes in the main window to keep it.";
+            if (BoostConflict.Reserved(profile, input) &&
+                BoostConflict.ForShortcut(new(input, press, keys), gameBindings) is { } conflict)
+            {
+                if (conflict.Retry(dialog)) capturing = press;
+                else hint.Text = "Capture cancelled.";
+                return;
+            }
+            hint.Text = "Shortcut recorded. Save changes to profile to keep it.";
             Update(press, keys);
         }), handledEventsToo: true);
         ShowRows();
+        var save = new Button { Content = ProfileSaveLabel, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0,12,0,0) };
+        save.Click += (_, _) =>
+        {
+            capturing = null;
+            SaveChangesToProfile(dialog, text => hint.Text = text);
+        };
+        body.Children.Add(save);
         dialog.ShowDialog();
     }
 
-    private static Se2Binding[] ReadGameBindings()
+    internal static Se2Binding[] ReadGameBindings()
     {
         try { return Se2Bindings.Read().Rows; }
-        catch (Exception ex) when (ex is System.IO.IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is System.IO.IOException or System.Text.Json.JsonException or UnauthorizedAccessException
+            or InvalidOperationException or FormatException or ArgumentException)
         { return []; }
     }
 
     private string ShortcutConflicts(HardwareShortcut binding, Se2Binding[] game)
     {
-        var expected = binding.Keys.Select(MfdBinding.KeyName).Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var native = game.Where(row => new[] { row.Primary, row.Secondary }.SelectMany(value => value.Split(" / "))
-            .Any(value => expected.SetEquals(value.Split(" + ").Select(Normalize)))).Select(row => row.Action).Distinct().Take(5).ToArray();
+        var native = ShortcutActions(binding, game).Select(row => row.Action).Distinct().Take(5).ToArray();
         var direct = profile.Assignments(binding.Input, binding.Press).Select(GameActions.Display).ToArray();
         bool mfd = profile.ReadMfdBindings().Any(item => item.Keys != null && item.Buttons != null &&
             ((item.Buttons.Length == 0 && item.Keys.SequenceEqual(binding.Keys)) ||
-             (binding.Input.Kind == "Button" && item.Buttons.Any(button => button.Device == binding.Input.Device && button.Number.ToString() == binding.Input.Value))));
+             item.Press == binding.Press && item.Buttons.Any(button => button.Input == binding.Input || button.PovAngle == MfdButton.AnyPovDirection &&
+                 button.Input == (binding.Input with { Angle = MfdButton.AnyPovDirection }))));
         return string.Join("\n", new[] {
             native.Length > 0 ? "SE2 keyboard actions: " + string.Join(", ", native) : "",
             direct.Length > 0 ? "This input already triggers: " + string.Join(", ", direct) : "",
             mfd ? "Overlaps an MFD binding." : ""
         }.Where(message => message.Length != 0));
+    }
+
+    internal static IEnumerable<Se2Binding> ShortcutActions(HardwareShortcut binding, Se2Binding[] game)
+    {
+        var expected = binding.Keys.Select(MfdBinding.KeyName).Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return game.Where(row => new[] { row.Primary, row.Secondary }.SelectMany(value => value.Split(" / "))
+            .Any(value => expected.SetEquals(value.Split(" + ").Select(Normalize))));
 
         static string Normalize(string name)
         {
@@ -180,29 +169,35 @@ public partial class MainWindow
         profile.Data["HardwareShortcuts"] = JsonSerializer.SerializeToNode(new HardwareShortcut[]
         {
             new(input, "Single", ShortcutKeys(77, ModifierKeys.None)),
-            new(input, "Double", ShortcutKeys(78, ModifierKeys.Alt))
+            new(input, "Double", ShortcutKeys(78, ModifierKeys.Alt)),
+            new(input, "Long", ShortcutKeys(79, ModifierKeys.Shift))
         });
         var path = System.IO.Path.GetTempFileName();
         try
         {
             profile.Save(path);
             var reloaded = ReadHardwareShortcuts(Profile.Open(path));
-            if (reloaded.Length != 2 || reloaded[0].Input != input ||
+            if (reloaded.Length != 3 || reloaded[2].Press != "Long" || reloaded[0].Input != input ||
                 !reloaded[0].Keys.SequenceEqual(new[] { 77 }) || reloaded[1].Press != "Double" ||
                 !reloaded[1].Keys.SequenceEqual(new[] { 18, 78 }))
                 throw new System.IO.InvalidDataException("Hardware shortcuts did not survive a profile save.");
         }
         finally { System.IO.File.Delete(path); }
 
-        var press = new HardwarePress();
-        if (press.Update(true, 0, false) != null || press.Update(false, 20, false) != null ||
-            press.Update(true, 40, false) != "Single" || press.Update(true, 60, false) != null ||
-            press.Update(false, 90, true) != null || press.Update(true, 110, true) != null ||
-            press.Update(false, 140, true) != null || press.Update(true, 190, true) != "Double" ||
-            press.Update(false, 200, true) != null || press.Update(true, 220, true) != null ||
-            press.Update(null, 230, true) != null || press.Update(false, 650, true) != null ||
-            press.Update(true, 700, true) != null || press.Update(false, 720, true) != null ||
-            press.Update(false, 1050, true) != "Single" || press.Update(false, 1100, true) != null)
+        var gesture = new ButtonGesture();
+        string? Poll(bool? down, long now, bool twice)
+        {
+            var value = gesture.Update(down, now, twice ? PressModes.Double : PressModes.Single);
+            return gesture.Started ? value : null;
+        }
+        if (Poll(true, 0, false) != null || Poll(false, 20, false) != null ||
+            Poll(true, 40, false) != "Single" || Poll(true, 60, false) != null ||
+            Poll(false, 90, true) != null || Poll(true, 110, true) != null ||
+            Poll(false, 140, true) != null || Poll(true, 190, true) != "Double" ||
+            Poll(false, 200, true) != null || Poll(true, 220, true) != null ||
+            Poll(null, 230, true) != null || Poll(false, 650, true) != null ||
+            Poll(true, 700, true) != null || Poll(false, 720, true) != null ||
+            Poll(false, 1050, true) != "Single" || Poll(false, 1100, true) != null)
             throw new System.IO.InvalidDataException("Hardware shortcut press handling failed.");
     }
 
@@ -216,25 +211,31 @@ public partial class MainWindow
             .Where(item => item is { Input.Kind: "Button" or "Hat", Keys.Length: >= 1 and <= 4 } &&
                 item.Keys[^1] is >= 8 and <= 254 && item.Keys.Take(item.Keys.Length - 1).All(key => key is 16 or 17 or 18))
             .GroupBy(item => item.Input)
-            .Select(group => (group.Key, group.FirstOrDefault(item => item.Press == "Single"),
-                group.FirstOrDefault(item => item.Press == "Double"), new HardwarePress())).ToArray();
+            .Select(group =>
+            {
+                var id = PressCatalog.Control(group.Key.Device, int.TryParse(group.Key.Value,out int n) ? n : 0,
+                    group.Key.Kind == "Hat" ? group.Key.Angle : null);
+                return (group.Key, group.ToArray(), pressCatalog[id], new ButtonGesture(), pressCatalog.IsBoost(id));
+            }).ToArray();
     }
 
-    private void PollHardwareShortcuts(bool active, Dictionary<string, SE2VkbHosas.VkbDevices.Device>? controllers)
+    private void PollHardwareShortcuts(bool active, Dictionary<string, SE2VkbHosas.VkbDevices.Device>? controllers, bool reserveBoost = false)
     {
         long now = Environment.TickCount64;
         shortcutOutput.Update(active, now, MfdKeyDown);
-        foreach (var (input, single, doublePress, press) in hardwareShortcuts)
+        foreach (var (input, bindings, modes, gesture, usesBoost) in hardwareShortcuts)
         {
             bool? down = null;
-            if (active && controllers!.TryGetValue(input.Device, out var device) &&
+            if (active && !(reserveBoost && usesBoost) && controllers!.TryGetValue(input.Device, out var device) &&
                 int.TryParse(input.Value, out int number) && number > 0)
             {
                 var pov = device.State!.PointOfViewControllers;
                 if (input.Kind == "Button") down = device.Pressed(number);
                 else if (number <= pov.Length) down = pov[number - 1] == input.Angle;
             }
-            var shortcut = press.Update(down, now, doublePress != null) switch { "Single" => single, "Double" => doublePress, _ => null };
+            var result = gesture.Update(down, now, modes);
+            if (!gesture.Started) continue;
+            var shortcut = bindings.FirstOrDefault(item => item.Press == result);
             if (shortcut != null && MfdGameHasFocus()) shortcutOutput.Enqueue(shortcut.Keys);
         }
     }

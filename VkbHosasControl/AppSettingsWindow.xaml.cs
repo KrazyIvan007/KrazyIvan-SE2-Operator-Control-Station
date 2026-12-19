@@ -13,10 +13,51 @@ public partial class AppSettingsWindow : Window
     private readonly Action<int> preview;
     internal sealed record TextOption(int Value,string Label);
 
-    internal AppSettingsWindow(int current,Action<int> preview)
+    internal bool KeepGameAudio => BackgroundAudio.IsChecked == true;
+    internal int? PendingStreamRate { get; private set; }
+
+    internal void PreviewHardwareRates()
+    {
+        OptimizeRates.BringIntoView();
+        OptimizeRates.Focus();
+        OptimizeRates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
+    private async void OptimizeRatesClick(object sender, RoutedEventArgs e)
+    {
+        ClearRatesClick(sender, e);
+        OptimizeRates.IsEnabled = SaveSettings.IsEnabled = false;
+        RateHardware.Text = "Checking this PC…";
+        try
+        {
+            var estimate = await Task.Run(StreamRateEstimate.Detect);
+            if (!IsVisible) return;
+            RateHardware.Text = estimate.Hardware;
+            RateResult.Text = $"{estimate.Reason} · {estimate.Percent}% of range · {estimate.Hertz} Hz";
+            PendingStreamRate = estimate.Hertz;
+            RatePreview.Visibility = Visibility.Visible;
+            RatePreview.BringIntoView();
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or
+            System.Security.SecurityException or Win32Exception)
+        {
+            RateHardware.Text = "Could not read this PC’s hardware. Current rates are unchanged.";
+        }
+        finally { OptimizeRates.IsEnabled = SaveSettings.IsEnabled = true; }
+    }
+
+    private void ClearRatesClick(object sender, RoutedEventArgs e)
+    {
+        PendingStreamRate = null;
+        RateHardware.Text = "";
+        RatePreview.Visibility = Visibility.Collapsed;
+    }
+
+    internal AppSettingsWindow(int current, Action<int> preview, bool keepGameAudio = false)
     {
         this.preview = preview;
         InitializeComponent();
+        BackgroundAudio.IsChecked = keepGameAudio;
         MaxHeight = SystemParameters.WorkArea.Height - 32;
         SizeChoice.ItemsSource = AppTextSize.Choices.Select(value => new TextOption(value,AppTextSize.Label(value)));
         SizeChoice.SelectedValue = current;
@@ -118,7 +159,8 @@ public partial class AppSettingsWindow : Window
     {
         var root = Path.GetDirectoryName(Profile.Root)!;
         var folders = GameLogFolders.Select(name => (Name: name, Path: Path.Combine(root, name))).Append(
-            ("Desktop crash logs", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SE2 Controls", "Crash Logs")));
+            ("Desktop crash logs", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SE2 Controls", "Crash Logs")))
+            .Append(("Hardware feedback tests", HardwareFeedbackTest.LogFolder));
         var menu = new ContextMenu { PlacementTarget = (Button)sender };
         foreach (var (name, path) in folders)
         {

@@ -1,5 +1,27 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ControlTemplate x:Key="MfdSideDivider" TargetType="Thumb">
+        <Grid Background="Transparent">
+            <Border Width="1" Background="#33526A"/>
+            <Border x:Name="Grip" Width="3" Height="36" CornerRadius="1.5" Background="#6694B0"/>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Grip" Property="Background" Value="#6CD7EE"/>
+            </Trigger>
+            <Trigger Property="IsDragging" Value="True">
+                <Setter TargetName="Grip" Property="Background" Value="#EBFAFF"/>
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+    <!-- Preserve legibility of a saved percentage when the assist is turned off. -->
+    <ControlTemplate x:Key="MfdPercentField" TargetType="TextBox">
+        <Border CornerRadius="3" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}"
+                Background="{TemplateBinding Background}" Padding="2,0">
+            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                          HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+        </Border>
+    </ControlTemplate>
     <Style x:Key="MfdScrollPage" TargetType="{x:Type RepeatButton}">
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="Template">

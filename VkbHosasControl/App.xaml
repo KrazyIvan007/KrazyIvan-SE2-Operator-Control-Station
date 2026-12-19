@@ -5,6 +5,7 @@
  <ResourceDictionary>
   <ResourceDictionary.MergedDictionaries>
    <ResourceDictionary Source="OcsWindowChrome.xaml"/>
+   <ResourceDictionary Source="OcsSelectors.xaml"/>
   </ResourceDictionary.MergedDictionaries>
   <SolidColorBrush x:Key="Shell" Color="#101722"/>
   <SolidColorBrush x:Key="Panel" Color="#182433"/>
@@ -13,10 +14,10 @@
   <SolidColorBrush x:Key="Muted" Color="#A0B5C9"/>
   <SolidColorBrush x:Key="Accent" Color="#72D6EF"/>
   <SolidColorBrush x:Key="LightFieldText" Color="#000000"/>
-  <Style TargetType="Label">
-   <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+  <Style TargetType="Window">
+   <EventSetter Event="Loaded" Handler="DialogLoaded"/>
   </Style>
-  <Style TargetType="CheckBox">
+  <Style TargetType="Label">
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
   </Style>
   <Style TargetType="RadioButton">
@@ -27,6 +28,7 @@
    <Setter Property="Background" Value="White"/>
   </Style>
   <Style TargetType="Button">
+   <Setter Property="TextBlock.TextAlignment" Value="Center"/>
    <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Background" Value="#213347"/>
    <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
    <Setter Property="Padding" Value="12,7"/><Setter Property="Cursor" Value="Hand"/>
@@ -41,27 +43,15 @@
       <Setter TargetName="Frame" Property="BorderBrush" Value="#263C50"/>
       <Setter Property="Foreground" Value="{StaticResource Muted}"/>
      </Trigger>
+     <!-- The current grid setting cannot be applied twice. Keep it legible while disabled. -->
+     <Trigger Property="Selector.IsSelected" Value="True">
+      <Setter TargetName="Frame" Property="Background" Value="#1C527D"/>
+      <Setter TargetName="Frame" Property="BorderBrush" Value="#65D7EC"/>
+      <Setter Property="Foreground" Value="#91FFF0"/>
+      <Setter Property="FontWeight" Value="Bold"/>
+     </Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
-  </Style>
-  <Style x:Key="LightDropdownItem" TargetType="ComboBoxItem">
-   <Style.Resources><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource LightFieldText}"/></Style></Style.Resources>
-   <Setter Property="Foreground" Value="{StaticResource LightFieldText}"/>
-  </Style>
-  <Style TargetType="ComboBox">
-   <Style.Resources>
-    <SolidColorBrush x:Key="{x:Static SystemColors.WindowBrushKey}" Color="White"/>
-    <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="Black"/>
-    <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#D8EBFF"/>
-    <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="Black"/>
-    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource LightFieldText}"/></Style>
-   </Style.Resources>
-   <Setter Property="Background" Value="White"/>
-   <Setter Property="Foreground" Value="{StaticResource LightFieldText}"/>
-   <Setter Property="ItemContainerStyle" Value="{StaticResource LightDropdownItem}"/>
-   <Setter Property="Padding" Value="7,0"/><Setter Property="MinHeight" Value="28"/>
-   <Setter Property="HorizontalContentAlignment" Value="Left"/>
-   <Setter Property="VerticalContentAlignment" Value="Center"/>
   </Style>
   <Style TargetType="ToolTip">
    <Setter Property="FontSize" Value="{DynamicResource ToolTipFontSize}"/>

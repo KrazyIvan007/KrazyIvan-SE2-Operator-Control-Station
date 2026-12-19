@@ -42,6 +42,8 @@ internal static class BoostThrusters
     private static long nextSearch;
     private static long nextPublish;
     private static bool groupFound;
+    private static volatile CubeBlockComponent? readySeat;
+    internal static bool ReadyFor(CubeBlockComponent? seat) => seat != null && ReferenceEquals(readySeat, seat);
     private static int queued;
     private static int publishing;
 
@@ -124,12 +126,15 @@ internal static class BoostThrusters
 
         if (!IsDynamic(serverGrid))
         {
+            readySeat = null;
             RestoreReserves();
             groupFound = false;
             Publish(gridId, true, false, false, []);
             return;
         }
 
+        // Reserve the input before asking for translation, not after thrust begins.
+        readySeat = reserve.Count > 0 ? request.Seat : null;
         bool active = false;
         bool shouldPublish = now >= nextPublish;
         List<Reading>? readings = shouldPublish ? [] : null;
@@ -241,6 +246,7 @@ internal static class BoostThrusters
 
     private static void Restore()
     {
+        readySeat = null;
         RestoreReserves();
         pilotGrid = serverGrid = null;
         groupFound = false;

@@ -48,8 +48,8 @@ internal static class BindingReview
     }
 
     private static string Press(JsonObject row) =>
-        string.Equals(ReadText(row, "Press"), "Double", StringComparison.OrdinalIgnoreCase)
-            ? "Double press" : "Single press";
+        ReadText(row,"Press") == SE2VkbHosas.ButtonGesture.ShipHold ? "Ship hold" :
+            SE2VkbHosas.ButtonGesture.Mode(ReadText(row, "Press")) + " press";
 
     internal static string Report(Profile profile)
     {

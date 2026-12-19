@@ -50,6 +50,20 @@ internal sealed class BindingSearch
 
     public static bool IsRestoring(ComboBox combo) => Searches.TryGetValue(combo,out var search) && search.updating;
 
+    internal static void Restore(ComboBox combo, string label)
+    {
+        var search = Searches.GetValue(combo, _ => throw new InvalidOperationException("Missing binding search."));
+        search.EndSearch();
+        search.updating = true;
+        try
+        {
+            combo.IsDropDownOpen = false;
+            combo.SelectedItem = label;
+            combo.Text = label;
+        }
+        finally { search.updating = false; }
+    }
+
     private void StartTyping(TextBox field)
     {
         if (items != null && !ReferenceEquals(items,combo.ItemsSource)) EndSearch();
@@ -130,9 +144,10 @@ internal sealed class BindingSearch
             host.UpdateLayout();
             var field = (TextBox)combo.Template.FindName("PART_EditableTextBox",combo);
             var dropdownItem = new ComboBoxItem { Style = combo.ItemContainerStyle };
-            if (field.Foreground is not SolidColorBrush fieldText || fieldText.Color != Colors.Black ||
-                dropdownItem.Foreground is not SolidColorBrush listText || listText.Color != Colors.Black)
-                throw new InvalidOperationException("Light dropdown fields and lists must use black text.");
+            if (field.Foreground is not SolidColorBrush fieldText || fieldText.Color != Colors.White ||
+                dropdownItem.Foreground is not SolidColorBrush listText || listText.Color != Colors.White ||
+                combo.Background != combo.FindResource("ChoiceFill"))
+                throw new InvalidOperationException("The binding search and dropdown must use the blue theme and white text.");
             search.StartTyping(field);
             if (field.SelectedText != "Lights") throw new InvalidOperationException("Typing did not select the old binding label.");
             field.SelectedText = "Lif";
@@ -143,6 +158,13 @@ internal sealed class BindingSearch
             search.EndSearch();
             if (combo.SelectedItem as string != "Lights" || field.Text != "Lights")
                 throw new InvalidOperationException("Cancelling search did not restore the previous binding.");
+            search.StartTyping(field);
+            field.SelectedText = "Pitch";
+            search.Filter(field);
+            combo.SelectedItem = "Pitch Down";
+            Restore(combo, "Lights");
+            if (combo.SelectedItem as string != "Lights" || field.Text != "Lights" || combo.Items.Count != 3)
+                throw new InvalidOperationException("Rejected binding did not restore the previous selection and full list.");
         }
         finally { host.Close(); }
     }

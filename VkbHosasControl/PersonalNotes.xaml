@@ -1,0 +1,70 @@
+<UserControl x:Class="VkbHosasControl.PersonalNotes" x:ClassModifier="internal"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="Tool" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Padding" Value="8,3"/>
+            <Setter Property="MinHeight" Value="29"/>
+            <Setter Property="MinWidth" Value="31"/>
+            <Setter Property="Margin" Value="0,0,4,5"/>
+        </Style>
+    </UserControl.Resources>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" x:Name="Viewport">
+        <DockPanel Height="{Binding ViewportHeight,ElementName=Viewport}" MinHeight="356" TextElement.FontWeight="Normal">
+            <WrapPanel x:Name="Picker" DockPanel.Dock="Top" Margin="0,0,0,6">
+                <TextBlock Text="Game save" VerticalAlignment="Center" Margin="0,0,10,5"/>
+                <ComboBox x:Name="Books" Width="235" Margin="0,0,8,5" DisplayMemberPath="Label"
+                          AutomationProperties.Name="Game save for personal notes" SelectionChanged="ChooseBook"/>
+                <Button x:Name="Current" Content="Current Save" Style="{StaticResource Tool}" Click="GoToCurrent"/>
+                <Button Content="Refresh Saves" Style="{StaticResource Tool}" Click="RefreshBooks"/>
+                <Button x:Name="Share" Content="Share Note" Style="{StaticResource Tool}" Click="ShareCopy" ToolTip="Send a copy to an online faction member using OCS"/>
+            </WrapPanel>
+            <TextBlock x:Name="Context" DockPanel.Dock="Top" Foreground="{StaticResource Accent}"
+                       TextWrapping="Wrap" Margin="0,0,0,10"/>
+            <DockPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
+                <WrapPanel DockPanel.Dock="Right">
+                    <Button x:Name="Import" Content="Import" ToolTip="Open a Rich Text Format file" Style="{StaticResource Tool}" Click="ImportNotes"/>
+                    <Button x:Name="Export" Content="Export" ToolTip="Save a Rich Text Format copy" Style="{StaticResource Tool}" Click="ExportNotes"/>
+                    <Button x:Name="SaveButton" Content="Save Notes" Style="{StaticResource Tool}" Click="SaveNow"/>
+                </WrapPanel>
+                <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            </DockPanel>
+            <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" CornerRadius="5,5,0,0"
+                    BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="8,8,4,3">
+                <StackPanel x:Name="Tools">
+                    <WrapPanel>
+                        <ComboBox x:Name="FontsList" Width="154" Margin="0,0,5,5" ToolTip="Font" AutomationProperties.Name="Font"/>
+                        <ComboBox x:Name="Sizes" Width="66" Margin="0,0,5,5" ToolTip="Font size in points" AutomationProperties.Name="Font size"/>
+                        <ComboBox x:Name="ColorsList" Width="122" Margin="0,0,10,5" ToolTip="Text color" AutomationProperties.Name="Text color"/>
+                        <Button x:Name="Bold" Content="B" FontWeight="Bold" ToolTip="Bold (Ctrl+B)" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Italic" Content="I" FontStyle="Italic" ToolTip="Italic (Ctrl+I)" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Underline" ToolTip="Underline (Ctrl+U)" Style="{StaticResource Tool}">
+                            <TextBlock Text="U" TextDecorations="Underline"/>
+                        </Button>
+                        <Button x:Name="Strike" ToolTip="Strikethrough" AutomationProperties.Name="Strikethrough" Style="{StaticResource Tool}">
+                            <TextBlock Text="Strike" TextDecorations="Strikethrough"/>
+                        </Button>
+                    </WrapPanel>
+                    <WrapPanel>
+                        <Button x:Name="Bullets" Content="•  Bullets" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Numbers" Content="1.  Numbers" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Outdent" Content="←" ToolTip="Decrease indent" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Indent" Content="→" ToolTip="Increase indent" Style="{StaticResource Tool}" Margin="0,0,10,5"/>
+                        <Button x:Name="LeftAlign" Content="Left" ToolTip="Align left" Style="{StaticResource Tool}"/>
+                        <Button x:Name="CenterAlign" Content="Center" Style="{StaticResource Tool}"/>
+                        <Button x:Name="RightAlign" Content="Right" ToolTip="Align right" Style="{StaticResource Tool}" Margin="0,0,10,5"/>
+                        <Button x:Name="Undo" Content="Undo" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Redo" Content="Redo" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Copy" Content="Copy" ToolTip="Copy selected text with formatting" Style="{StaticResource Tool}"/>
+                        <Button x:Name="Paste" Content="Paste" ToolTip="Paste at the cursor" Style="{StaticResource Tool}"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+            <RichTextBox x:Name="Editor" MinHeight="116" Padding="12" Background="#FAFCFE" Foreground="#172A40"
+                         BorderThickness="0" FontFamily="Segoe UI" FontSize="16" VerticalScrollBarVisibility="Auto"
+                         IsInactiveSelectionHighlightEnabled="True" AutomationProperties.Name="Personal notes"
+                         AcceptsTab="False" UndoLimit="128" AllowDrop="False"/>
+        </DockPanel>
+    </ScrollViewer>
+</UserControl>

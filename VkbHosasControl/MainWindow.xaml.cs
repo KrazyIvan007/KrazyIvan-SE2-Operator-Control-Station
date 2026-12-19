@@ -32,6 +32,21 @@ public partial class MainWindow : Window
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReleasesPage) { UseShellExecute = true });
     });
 
+    private void OpenWebsiteClick(object sender, RoutedEventArgs e) => Try(() =>
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://se2ocs.dev/") { UseShellExecute = true });
+    });
+
+    private void OpenFeedbackClick(object sender, RoutedEventArgs e) => Try(() =>
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://se2ocs.dev/feedback/") { UseShellExecute = true });
+    });
+
+    private void OpenPatreonClick(object sender, RoutedEventArgs e) => Try(() =>
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.patreon.com/cw/KIVLogics") { UseShellExecute = true });
+    });
+
     internal async void CheckReleaseAtStartup(object sender, RoutedEventArgs e)
     {
         Loaded -= CheckReleaseAtStartup;
@@ -85,7 +100,11 @@ public partial class MainWindow : Window
             $"Space Engineers 2  ·  {(GameActions.Build.Length == 0 ? "Game build unavailable" : GameActions.Build)}",
             $"Detected SE2 actions  ·  {GameActions.Available.Count}",
             $"Runtime  ·  {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})",
-            "Windows controller configuration for Space Engineers 2"
+            "Windows controller configuration for Space Engineers 2",
+            "Home music  ·  OpenGameArt  ·  CC0",
+            "Steller Dreams  —  Synth-thetic",
+            "Somnium  —  Adiutorium",
+            "Exploration Theme  —  Cleyton Kauffman"
         ];
         foreach (var line in details)
             body.Children.Add(new TextBlock { Text=line,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0) });
@@ -102,11 +121,28 @@ public partial class MainWindow : Window
     private void AppSettingsClick(object sender,RoutedEventArgs e) => Try(() =>
     {
         var previous = AppTextSize.Percent;
-        var settings = new AppSettingsWindow(previous,ApplyTextSize) { Owner=this };
+        var settings = new AppSettingsWindow(previous, ApplyTextSize, BackgroundAudioEnabled) { Owner=this };
+        if (ReferenceEquals(sender, DashboardOptimizeRates))
+            settings.ContentRendered += (_, _) => settings.PreviewHardwareRates();
         if (settings.ShowDialog() != true) { ApplyTextSize(previous); return; }
         preferences["TextSizePercent"] = AppTextSize.Percent;
+        preferences["OcsBackgroundAudio"] = settings.KeepGameAudio;
         SavePreferences();
-        SetStatus($"App text size set to {AppTextSize.Label(AppTextSize.Percent)}.");
+        if (settings.PendingStreamRate is int hz)
+        {
+            SynchronizeMfdProfile();
+            mfd!.ApplyStreamRate(hz);
+            FlushMfdLayout();
+            if (mfdLayoutPending) return;
+            RefreshDashboard();
+        }
+        if (!SetBackgroundAudio(settings.KeepGameAudio))
+        {
+            SetStatus("Could not apply the OCS background audio setting.");
+            return;
+        }
+        SetStatus(settings.PendingStreamRate is int rate ? $"Saved adjustable MFD stream rates at {rate} Hz."
+            : $"App text size set to {AppTextSize.Label(AppTextSize.Percent)}.");
     });
 
     internal void ApplyTextSize(int percent)
@@ -114,7 +150,8 @@ public partial class MainWindow : Window
         AppTextSize.Set(percent);
         var factor = AppTextSize.Factor;
         Application.Current.Resources["ToolTipFontSize"] = 12d * factor;
-        foreach (var element in new FrameworkElement[]{DashboardSidebar,DashboardPage,KeybindingsPage,StatusStrip})
+        foreach (var element in new FrameworkElement[]{DashboardSidebar,DashboardSidebarGame,DashboardSidebarSetup,
+            DashboardSidebarUtilities,DashboardPage,ProfilesPage,KeybindingsPage,StatusStrip})
             AppTextSize.Scale(element);
         ControlTitle.FontSize = 22 / factor;
         InspectorColumn.Width = new GridLength(250 + 200 * Math.Max(0,factor-1));
@@ -133,15 +170,20 @@ public partial class MainWindow : Window
         DiagramScroll.HorizontalScrollBarVisibility = factor > 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
     }
 
-    private void Se2BindingsClick(object sender,RoutedEventArgs e)
+    private void Se2BindingsClick(object sender,RoutedEventArgs e) => Try(() =>
     {
-        if (bindingsWindow != null) { bindingsWindow.Activate(); return; }
-        var window = new Se2BindingsWindow { Owner = this };
+        if (bindingsWindow != null)
+        {
+            bindingsWindow.Activate();
+            bindingsWindow.ReloadOnEntry();
+            return;
+        }
+        var window = new Se2BindingsWindow { Owner = this, CurrentProfile = () => profile };
         bindingsWindow = window;
         window.Closed += (_,_) => bindingsWindow = null;
         TrackWorkspaceWindow(BindingsPlacement, window);
         window.Show();
-    }
+    });
 
     private Profile profile;
     private string? selectedProfilePath;
@@ -174,12 +216,17 @@ public partial class MainWindow : Window
         Closed += (_, _) => dashboardTimer.Stop();
         SearchBindings(SinglePress);
         SearchBindings(DoublePress);
+        SearchBindings(LongPress);
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         preferences = CleanInstallPreferences.Open(Profile.Root, Preferences);
+        InitializeDashboard();
+        SetBackgroundAudio(BackgroundAudioEnabled);
+        Closed += (_, _) => SetBackgroundAudio(false);
         DiagramScroll.SizeChanged += (_,_) => UpdateDiagramSize();
         ApplyTextSize(preferences["TextSizePercent"] is JsonValue textSize && textSize.TryGetValue<int>(out var percent) ? percent : 100);
         selectedProfilePath=LastProfilePath;
         profile=Profile.OpenAtStartup(Profile.Active,selectedProfilePath,preferences["Hardware"] as JsonObject);
+        MigrateHomePreferences();
         InitializeMfdBindings();
         timer.Tick += (_, _) => Try(Poll);
         inputTestTimer.Tick += (_, _) => PollInputTest();
@@ -219,43 +266,111 @@ public partial class MainWindow : Window
     private void SetStatus(string message)
     {
         Status.Text = message;
-        DashboardProfile.Text = ProfileDisplayName(selectedProfilePath);
+        DashboardProfile.Text = ProfileDisplayName(selectedProfilePath) + (dirty ? " · Unsaved changes" : "");
         DashboardSave.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void HomeClick(object sender, RoutedEventArgs e) => ShowKeybindings(false);
     private void KeybindingsClick(object sender, RoutedEventArgs e) => ShowKeybindings(true);
-
-    internal void ShowKeybindings(bool show)
+    private void ProfilesClick(object sender, RoutedEventArgs e) => Try(() =>
     {
-        DashboardPage.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        KeybindingsPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        RefreshLibrary();
+        ShowMainPage(ProfilesPage, ProfilesNav);
+    });
+
+    internal void ShowKeybindings(bool show) =>
+        ShowMainPage(show ? KeybindingsPage : DashboardPage, show ? BindingsNav : HomeNav);
+
+    private void ShowMainPage(FrameworkElement current, Button nav)
+    {
+        foreach (var page in new FrameworkElement[] { DashboardPage, ProfilesPage, KeybindingsPage })
+            page.Visibility = ReferenceEquals(page, current) ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var button in new[] { HomeNav, ProfilesNav, BindingsNav }) button.ClearValue(BackgroundProperty);
         var selected = (Brush)new BrushConverter().ConvertFromString("#315476")!;
-        (show ? HomeNav : BindingsNav).ClearValue(BackgroundProperty);
-        (show ? BindingsNav : HomeNav).Background = selected;
+        nav.Background = selected;
+    }
+
+    private void ArrangeFooter(object sender, SizeChangedEventArgs e)
+    {
+        if (!e.WidthChanged) return;
+        // Leave room for status messages at larger text sizes or narrow window widths.
+        bool compact = e.NewSize.Width < 760;
+        Grid.SetColumnSpan(Status, compact ? 2 : 1);
+        Grid.SetColumn(FooterActions, compact ? 0 : 1);
+        Grid.SetColumnSpan(FooterActions, compact ? 2 : 1);
+        Grid.SetRow(FooterActions, compact ? 1 : 0);
+        FooterActions.MaxWidth = e.NewSize.Width;
     }
 
     internal void VerifyDashboardLayout()
     {
         UpdateLayout();
-        var columns = DashboardGrid.ColumnDefinitions;
-        var rows = DashboardGrid.RowDefinitions;
-        if (Math.Abs(columns[0].ActualWidth - columns[2].ActualWidth) > 1 ||
-            new[] { rows[1].ActualHeight, rows[3].ActualHeight, rows[5].ActualHeight }
-                .Any(height => Math.Abs(height - columns[1].ActualWidth) > 1))
-            throw new InvalidOperationException("Dashboard columns or gutters are misaligned.");
+        if (Math.Abs(DashboardGrid.ColumnDefinitions[1].ActualWidth-16)>1 || rateRows.Count != 4)
+            throw new InvalidOperationException("Home dashboard did not load its telemetry rows.");
+        double height = Height;
+        Height = 1150;
+        UpdateLayout();
+        void CheckFooter()
+        {
+            if (LoaderLaunchButton.TranslatePoint(new(0,0), LaunchButton).Y < LaunchButton.ActualHeight ||
+                LoaderLaunchButton.ActualWidth >= LaunchButton.ActualWidth || LoaderLaunchButton.ActualHeight >= LaunchButton.ActualHeight)
+                throw new InvalidOperationException("Home launch buttons lost their order or size hierarchy.");
+            if (FeedbackLabel.TextAlignment != System.Windows.TextAlignment.Center ||
+                Math.Abs(HomePreferencesBar.TranslatePoint(new(0, HomePreferencesBar.ActualHeight), DashboardPage).Y
+                    - (DashboardPage.ActualHeight - 12)) > 1 ||
+                Math.Abs(VersionLabel.TranslatePoint(new(0, VersionLabel.ActualHeight / 2), StatusStrip).Y
+                    - ReleaseStatusButton.TranslatePoint(new(0, ReleaseStatusButton.ActualHeight / 2), StatusStrip).Y) > 1)
+                throw new InvalidOperationException("Home preferences or footer controls are misaligned.");
+        }
+        CheckFooter();
+        var rows = ((Grid)SidebarScroll.Content).RowDefinitions;
+        if (Math.Abs(rows[1].ActualHeight - rows[3].ActualHeight) > 1 ||
+            Math.Abs(rows[3].ActualHeight - rows[5].ActualHeight) > 1)
+            throw new InvalidOperationException("Uneven navigation spacing.");
+        Height = MinHeight;
+        UpdateLayout();
+        CheckFooter();
+        if (SidebarScroll.ScrollableHeight <= 0 || HomeNav.ActualHeight < 38)
+            throw new InvalidOperationException("Short sidebar should scroll without shrinking controls.");
+        Height = height;
+        UpdateLayout();
+        foreach (bool mute in new[] {false,true})
+        foreach (bool running in new[] {false,true})
+        foreach (int volume in new[] {0,75,100})
+            if (AllowMusic(mute,running,volume) != (!mute && !running && volume != 0))
+                throw new InvalidOperationException("Music state disagrees with preference or game state.");
     }
 
     private void UpdateDashboardGameStatus()
     {
-        if (!DashboardPage.IsVisible) return;
+        try
+        {
+            if (Se2Bindings.ApplyPending())
+            {
+                bindingsWindow?.ConfirmQueuedSave();
+                SetStatus("Native keybinds saved to SE2.");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            if (Status.Text != error.Message) SetStatus(error.Message);
+        }
         var processes = System.Diagnostics.Process.GetProcessesByName("SpaceEngineers2");
-        DashboardGame.Text = processes.Length == 0 ? "Not running" : "Running";
         foreach (var process in processes) process.Dispose();
+        SetGameRunning(processes.Length > 0);
+        if (DashboardPage.IsVisible) RefreshDashboard();
     }
-    private void Change(string message) { dirty = true; SetStatus(message + "  Use Save Changes to apply."); }
+    internal const string ProfileSaveLabel = "Save changes to profile";
+    private void Change(string message)
+    {
+        dirty = true;
+        mfdBindingProfile = shortcutProfile = null;
+        SetStatus(message + "  Choose Save changes to profile to apply.");
+    }
     private bool CanDiscard(Window? owner = null)
     {
+        if (mfd?.FlushPlayerNotes() == false) return false;
+        if (volumeSave.IsEnabled) SaveAmbience();
         mfd?.CaptureGeometry();
         FlushMfdLayout();
         return !dirty || MessageBox.Show(owner ?? this, "Discard unapplied changes?", Title, MessageBoxButton.YesNo) == MessageBoxResult.Yes;
@@ -292,9 +407,13 @@ public partial class MainWindow : Window
             var items=files.Select(path=>new FileChoice(path,ProfileDisplayName(path))).ToList();
             if(selectedProfilePath is { } current && !items.Any(item=>SamePath(item.Path,current)))
                 items.Add(new FileChoice(current,ProfileDisplayName(current)));
-            Profiles.ItemsSource=items;
-            Profiles.DisplayMemberPath=nameof(FileChoice.Name);
-            Profiles.SelectedItem=items.FirstOrDefault(item=>SamePath(item.Path,selectedProfilePath));
+            var active = items.FirstOrDefault(item => SamePath(item.Path, selectedProfilePath));
+            foreach (var selector in new System.Windows.Controls.Primitives.Selector[] { Profiles, HomeProfiles, ProfileLibraryList })
+            {
+                selector.ItemsSource = items;
+                selector.DisplayMemberPath = nameof(FileChoice.Name);
+                selector.SelectedItem = active;
+            }
         }
         finally { updating=false; }
     }
@@ -345,7 +464,23 @@ public partial class MainWindow : Window
 
     private void ProfileSelected(object sender, SelectionChangedEventArgs e)
     {
-        if (updating || Profiles.SelectedItem is not FileChoice item) return;
+        if (updating || sender is not ComboBox { SelectedItem: FileChoice item }) return;
+        ActivateProfileChoice(item);
+    }
+
+    private void LoadSelectedProfileClick(object sender, RoutedEventArgs e)
+    {
+        if (ProfileLibraryList.SelectedItem is FileChoice item) ActivateProfileChoice(item);
+    }
+
+    private void ProfileLibrarySelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (LoadSelectedProfileButton != null)
+            LoadSelectedProfileButton.IsEnabled = ProfileLibraryList.SelectedItem is FileChoice;
+    }
+
+    private void ActivateProfileChoice(FileChoice item)
+    {
         if(SamePath(item.Path,LastProfilePath) && !File.Exists(item.Path))
             Try(()=>Load(Profile.Active,true));
         else Try(()=>Load(item.Path,false));
@@ -434,6 +569,8 @@ public partial class MainWindow : Window
         if (paths.Length > 12) prompt += $"\nAnd {paths.Length-12} more.";
         if (dirty && paths.Any(path => SamePath(path,selectedProfilePath))) prompt += "\n\nUnapplied edits to the selected profile will be discarded.";
         if (MessageBox.Show(owner,prompt,"Delete Profiles",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No) != MessageBoxResult.Yes) return 0;
+        if (mfd?.FlushPlayerNotes() == false) return 0;
+        if (volumeSave.IsEnabled) SaveAmbience();
         var active = paths.Any(path => SamePath(path,selectedProfilePath))
             ? Profile.OpenAtStartup(Profile.Active,LastProfilePath,preferences["Hardware"] as JsonObject) : null;
         var deleted = new List<string>();
@@ -502,23 +639,39 @@ public partial class MainWindow : Window
         RefreshLibrary();
         SetStatus("Backup folder: " + BackupFolder);
     }
-    private void Backup(object sender, RoutedEventArgs e) => Try(SaveProfileAs);
-    private void SaveChangesClick(object sender,RoutedEventArgs e) => Try(() =>
-    {
-        if (selectedProfilePath == null) SaveProfileAs();
-        else Apply();
-    });
+    private void OpenProfilesFolderClick(object sender, RoutedEventArgs e) => Try(() => ProfileManagerWindow.OpenFolder(NamedProfiles));
+    private void OpenProfileBackupFolderClick(object sender, RoutedEventArgs e) => Try(() => ProfileManagerWindow.OpenFolder(BackupFolder));
+    private void ChooseProfileBackupFolderClick(object sender, RoutedEventArgs e) => Try(() => SetFolder(this));
+    private void Backup(object sender, RoutedEventArgs e) => Try(() => SaveProfileAs(this));
+    private void SaveChangesClick(object sender,RoutedEventArgs e) => SaveChangesToProfile(this);
 
-    private void SaveProfileAs()
+    internal bool SaveChangesToProfile(Window owner, Action<string>? feedback = null)
+    {
+        try
+        {
+            bool saved = selectedProfilePath == null ? SaveProfileAs(owner) : SaveCurrent(selectedProfilePath);
+            feedback?.Invoke(saved ? $"Saved to {ProfileDisplayName(selectedProfilePath)}." : "Profile not saved.");
+            return saved;
+        }
+        catch (Exception error)
+        {
+            string message = "Could not save the profile. " + error.Message;
+            SetStatus(message);
+            feedback?.Invoke(message);
+            return false;
+        }
+    }
+
+    private bool SaveProfileAs(Window owner)
     {
         Directory.CreateDirectory(BackupFolder);
         var dialog = new SaveFileDialog { InitialDirectory = BackupFolder, Filter = "SE2 Controls profile (*.se2controls)|*.se2controls",
             AddExtension = true, DefaultExt = ".se2controls", FileName = selectedProfilePath == null ? "My HOSAS profile"
                 : ProfileDisplayName(selectedProfilePath), Title = "Save Profile As" };
-        if (dialog.ShowDialog(this) != true) return;
+        if (dialog.ShowDialog(owner) != true) return false;
         var name = Path.GetExtension(dialog.FileName).Equals(".se2controls",StringComparison.OrdinalIgnoreCase)
             ? dialog.FileName : dialog.FileName + ".se2controls";
-        SaveCurrent(name);
+        return SaveCurrent(name);
     }
     private void LoadBackup(object sender, RoutedEventArgs e) => Try(() =>
     {
@@ -555,16 +708,24 @@ public partial class MainWindow : Window
 
     private void Apply() => SaveCurrent(selectedProfilePath);
 
-    private void SaveCurrent(string? path)
+    private bool SaveCurrent(string? path)
     {
+        if (mfd?.FlushPlayerNotes() == false) return false;
+        if (volumeSave.IsEnabled) SaveAmbience();
+        if (selectedProfilePath != null && !SamePath(path,selectedProfilePath)) CopyNotesForNewProfile();
+        if (selectedProfilePath != null && !SamePath(path,selectedProfilePath) &&
+            profile.Data["MfdRadarProfileId"] != null && mfd != null)
+            profile.Data["MfdRadarProfileId"] = mfd.Navigation.RadarProfile = Guid.NewGuid().ToString("N");
         if (path != null && !SamePath(path,Profile.Active))
             profile.Save(path);
         profile.Save(Profile.Active);
         selectedProfilePath=path;
         dirty = false;
         RememberActiveProfile();
+        mfd?.UpdatePlayerNotes();
         RefreshLibrary();
         SetStatus($"Saved {ProfileDisplayName(selectedProfilePath)} as active. SE2 reloads it automatically.");
+        return true;
     }
 
     private void ManualClick(object sender,RoutedEventArgs e) => Try(() =>
@@ -591,7 +752,7 @@ public partial class MainWindow : Window
     {
         if (!Installation.HasStandaloneLauncher)
         {
-            const string message = "Install OCS with the Standalone Setup from GitHub to launch Space Engineers 2 directly. If you use SE2 Plugin Loader, choose Launch through SE2PL on Home.";
+            const string message = "The direct-launch files are missing. Run SE2OCS Setup again to restore them. You can still use Launch through SE2PL if the loader is installed.";
             SetStatus(message);
             MessageBox.Show(this, message, "Direct launch setup", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -599,7 +760,7 @@ public partial class MainWindow : Window
         var choices = new StackPanel { Margin = new Thickness(18) };
         var dialog = new Window
         {
-            Title = "Launch Space Engineers 2", Owner = this, Content = choices,
+            Title = "Launch SE2 Directly", Owner = this, Content = choices,
             Width = 370, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)FindResource("Shell"), Foreground = (Brush)FindResource("Text")
@@ -611,21 +772,30 @@ public partial class MainWindow : Window
         multiplayer.Click += (_, _) => { playtest = true; dialog.DialogResult = true; };
         choices.Children.Add(singlePlayer);
         choices.Children.Add(multiplayer);
+        var managePlugins = new Button { Content = "Manage direct-launch plugins", Margin = new Thickness(0, 0, 0, 8), MinHeight = 34 };
+        managePlugins.Click += (_, _) => OpenPluginManager(dialog);
+        choices.Children.Add(managePlugins);
         choices.Children.Add(new Button { Content = "Cancel", IsCancel = true, MinHeight = 34 });
         AppTextSize.FitDialog(dialog, choices, 312);
         if (dialog.ShowDialog() != true) return;
         LaunchButton.IsEnabled = false;
         try
         {
+            Se2Bindings.ApplyPending();
             Apply();
-            await Installation.LaunchStandalone(playtest);
-            SetStatus("Standalone launch requested.");
+            await Installation.LaunchStandalone(playtest, ReadPlugins().Where(plugin => plugin.Enabled(playtest)).Select(plugin => plugin.Path));
+            SetStatus("Direct launch requested.");
         }
         catch (Exception error) { SetStatus(error.Message); }
         finally { LaunchButton.IsEnabled = true; }
     }
+    private void MfdBindingsClick(object sender, RoutedEventArgs e)
+    {
+        OpenMfdBindings();
+    }
     private void LaunchThroughSe2PlClick(object sender, RoutedEventArgs e) => Try(() =>
     {
+        Se2Bindings.ApplyPending();
         Apply();
         using var loader = System.Diagnostics.Process.Start(Se2PlLaunch.Prepare())
             ?? throw new InvalidOperationException("Could not open SE2 Plugin Loader.");
@@ -650,6 +820,7 @@ public partial class MainWindow : Window
     {
         var window = new TobiiSetupWindow(profile.TobiiPort,profile.TobiiSource,profile.TrackerModel,profile.Tracking,profile.TobiiDeadZone,(port,source,model,tracking,deadZone) =>
         {
+            SaveRadarProfile();
             var active=File.Exists(Profile.Active)?Profile.Open(Profile.Active):Profile.Empty();
             active.TobiiPort=port;
             active.TobiiSource=source;
@@ -672,6 +843,7 @@ public partial class MainWindow : Window
             var tracking=window.Tracking;
             profile.SetTracking(tracking.Enabled,tracking.Ship,tracking.Vehicle,tracking.OnFoot);
             Change("Eye tracker settings updated.");
+            if (window.SaveProfile) SaveChangesToProfile(this);
         }
     });
 
@@ -714,7 +886,8 @@ public partial class MainWindow : Window
         var identifiedSlots = new HashSet<string>(StringComparer.Ordinal);
         var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice)>();
         var labels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,8) };
-        foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",265) })
+        int sourceWidth = matchOnly ? 265 : 200;
+        foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",sourceWidth) })
             labels.Children.Add(new TextBlock { Text = label, Width = width });
         panel.Children.Add(labels);
         foreach (var slot in Catalog.Slots)
@@ -726,7 +899,7 @@ public partial class MainWindow : Window
             var type = new ComboBox { Width = 145, ItemsSource = Catalog.Types, Margin = new Thickness(0,0,8,0) };
             var brand = new ComboBox { Width = 105, Margin = new Thickness(0,0,8,0) };
                         var model = new ComboBox { Width = 280, Margin = new Thickness(0,0,8,0) };
-            var source = new TextBox { Width = 265, VerticalContentAlignment = VerticalAlignment.Center,
+            var source = new TextBox { Width = sourceWidth, VerticalContentAlignment = VerticalAlignment.Center,
                 Text = target.DeviceSelector(slot.Id) ?? (slot.Id == "sem" ? target.DeviceSelector("left") : "") ?? "" };
             if (matchOnly)
             {
@@ -777,6 +950,21 @@ public partial class MainWindow : Window
                 catch (Exception ex) { SetStatus(ex.Message); identify.Content = "Retry"; }
                 finally { identify.IsEnabled=true; }
             };
+            var feedback = new Button { Content = "Feedback", ToolTip = "Test force feedback or vibration for this hardware slot" };
+            feedback.Click += (_, _) =>
+            {
+                var testWindow = new Window
+                {
+                    Owner = dialog, Title = "Force Feedback and Vibration",
+                    WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                    SizeToContent = SizeToContent.Height, Width = 430, ShowInTaskbar = false,
+                    Background = Background, Foreground = Foreground
+                };
+                var instance = Guid.TryParse(source.Text, out var deviceId) ? deviceId : Guid.Empty;
+                testWindow.Content = new Border { Padding = new Thickness(18), Child = new HardwareFeedbackTest(testWindow, instance) };
+                testWindow.ShowDialog();
+            };
+            if (!matchOnly) row.Children.Add(feedback);
             panel.Children.Add(row);
             var custom = CustomHardwareDevice.Read(target,slot);
             void UpdateModels() {
@@ -852,7 +1040,10 @@ public partial class MainWindow : Window
 
     private void RefreshViews()
     {
+        if (!ReferenceEquals(profile, mfdProfile))
+            RestoreHome(HomeSettings.Read(profile.Data["Home"] as JsonObject));
         SynchronizeMfdProfile();
+        mfd?.UpdatePlayerNotes();
         timer.Stop(); capture = null; adding = false; editingHat = null;
         Select(null, null);
         updating = true;
@@ -1047,10 +1238,10 @@ public partial class MainWindow : Window
             var control=controls[index];
             var imported=profile.ImportedInput(current,control)!;
             var label=imported.Axis ? $"{control.Label} · move {imported.Positive}" : control.Label;
-            DrawHatSlot(control,label,profile.Input(current,control),18+(index%3)*311,96+(index/3)*180,287,
+            DrawHatSlot(control,label,profile.Input(current,control),18+(index%3)*311,96+(index/3)*235,287,
                 allowDetect:identified,showDouble:imported.Assignments.Any(assignment=>assignment.Press=="Double"));
         }
-        Diagram.Height=Math.Max(Diagram.Height,96+((controls.Length+2)/3)*180);
+        Diagram.Height=Math.Max(Diagram.Height,96+((controls.Length+2)/3)*235);
     }
 
     private static double[] CalloutRows(View view,VkbHosasControl.Point[] points)
@@ -1149,7 +1340,7 @@ public partial class MainWindow : Window
                 if (profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
                     inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,Profile.OrbitAxis(point,channel))));
                 WatchTestInput(header, inputs.Append(input));
-                var bound = inputs.Count(id => profile.Assignments(id).Length + profile.Assignments(id,"Double").Length > 0);
+                var bound = inputs.Count(id => profile.HasShipHold(id) || profile.Assignments(id).Length + profile.Assignments(id,"Double").Length + profile.Assignments(id,"Long").Length > 0);
                 var edit = new Button { Content = point.Hat == HatLayout.AnalogClick ? "Open axes + center click ›"
                     : $"Open {directions.Length} directions{(hasCenter ? " + center click" : "")} ›", Padding = new Thickness(4,1,4,1), FontSize = 11 };
                 edit.Click += (_, _) => OpenHat(point);
@@ -1166,6 +1357,11 @@ public partial class MainWindow : Window
             else
             {
                 WatchTestInput(header, [input]);
+                if (profile.HasShipHold(input))
+                {
+                    header.BorderBrush = brush;
+                    header.ToolTip = point.Label + " · Hold for ship Boost";
+                }
                 var choices = Profile.Functions(input,point.Kind);
                 var assignments = profile.Assignments(input);
                 var box = new ComboBox { FontSize=11, Padding=new Thickness(4,0,0,0), MinHeight=21,
@@ -1174,7 +1370,7 @@ public partial class MainWindow : Window
                 SearchBindings(box);
                 box.SelectionChanged += (_, _) => {
                     if (BindingSearch.IsRestoring(box) || box.SelectedItem is not string next) return;
-                    profile.Assign(input, assignments.Length == 1 || next == "Unassigned" ? assignments.FirstOrDefault() : null, GameActions.Token(next));
+                    if (!TryAssign(box, input, assignments.Length == 1 || next == "Unassigned" ? assignments.FirstOrDefault() : null, next, "Single")) return;
                     Select(point,input);
                     Change("Binding changed.");
                     Dispatcher.BeginInvoke(Render);
@@ -1277,7 +1473,7 @@ public partial class MainWindow : Window
         }
         if (HatSlots.HasAnalog(hat))
         {
-            var analogTop = HatSlots.HasCenter(hat) ? 305 : 120;
+            var analogTop = HatSlots.HasCenter(hat) ? 360 : 120;
             Place(Text("Analog channels",16),675,analogTop - 26);
             var twoAxes = hat.Hat is HatLayout.MiniStick or HatLayout.AnalogClick;
             var count = twoAxes ? 2 : AxisIds.Length;
@@ -1313,6 +1509,8 @@ public partial class MainWindow : Window
         {
             AddAssignment("Single",slot.Kind == "CenterPress" || showDouble ? "Single press" : null);
             if (slot.Kind == "CenterPress" || showDouble) AddAssignment("Double","Double press");
+            if ((slot.Kind == "CenterPress" || showDouble) && input?.Kind is null or "Button" or "Hat" or "Keyboard")
+                AddAssignment("Long","Long press");
             if (input?.Kind == "Axis") AddReverseChecks(panel,input);
         }
         void AddAssignment(string press,string? caption)
@@ -1331,7 +1529,7 @@ public partial class MainWindow : Window
             SearchBindings(choice);
             choice.SelectionChanged += (_, _) => {
                 if (BindingSearch.IsRestoring(choice) || choice.SelectedItem is not string next) return;
-                profile.Assign(input,existing.FirstOrDefault(),GameActions.Token(next),press);
+                if (!TryAssign(choice, input, existing.FirstOrDefault(), next, press)) return;
                 Select(slot,input);
                 Change("Hat binding changed.");
                 Dispatcher.BeginInvoke(Render);
@@ -1364,6 +1562,11 @@ public partial class MainWindow : Window
         var digital=selectedInput is { Kind: not "Axis" }
             && !(view!=null && editingHat!=null && selected?.Kind=="Direction" && profile.IsHatOrbit(view,editingHat));
         PressOptions.Visibility=digital?Visibility.Visible:Visibility.Collapsed;
+        var allowLong = digital && selectedInput?.Kind is "Button" or "Keyboard" or "Hat";
+        ShipBoostHold.Visibility = allowLong ? Visibility.Visible : Visibility.Collapsed;
+        RefreshShipBoostHint();
+        LongOptions.Visibility = LongLabel.Visibility = PressHelp.Visibility =
+            allowLong ? Visibility.Visible : Visibility.Collapsed;
         CurrentBinding.Visibility=digital?Visibility.Collapsed:Visibility.Visible;
         ClearBinding.Visibility=digital?Visibility.Collapsed:Visibility.Visible;
         if (digital)
@@ -1373,20 +1576,78 @@ public partial class MainWindow : Window
             DoublePress.ItemsSource=Profile.Functions(input,input.Kind);
             SinglePress.SelectedItem=GameActions.Display(profile.Assignments(input,"Single").FirstOrDefault() ?? "Unassigned");
             DoublePress.SelectedItem=GameActions.Display(profile.Assignments(input,"Double").FirstOrDefault() ?? "Unassigned");
+            LongPress.ItemsSource = allowLong ? Profile.Functions(input,input.Kind) : null;
+            LongPress.SelectedItem = allowLong ? GameActions.Display(profile.Assignments(input,"Long").FirstOrDefault() ?? "Unassigned") : null;
         }
         ClearSingle.IsEnabled=digital && profile.Assignments(selectedInput,"Single").Length>0;
         ClearDouble.IsEnabled=digital && profile.Assignments(selectedInput,"Double").Length>0;
+        ClearLong.IsEnabled=allowLong && profile.Assignments(selectedInput,"Long").Length>0;
         updatingPress=false;
+    }
+
+    private void RefreshShipBoostHint()
+    {
+        ShipBoostHint.Visibility = Visibility.Collapsed;
+        if (ShipBoostHold.Visibility != Visibility.Visible || selectedInput == null) return;
+        bool explicitHold = profile.HasShipHold(selectedInput);
+        bool existing = profile.HasBoostPress(selectedInput);
+        ShipBoostHold.IsChecked = explicitHold || existing;
+        ShipBoostHold.IsEnabled = explicitHold || !existing;
+        if (!existing && !explicitHold) return;
+        ShipBoostHint.Visibility = Visibility.Visible;
+        ShipBoostHint.Text = existing
+            ? "Boost already works as a hold in flight. It controls jetpack boost on foot. To free that press, clear Boost below and select Hold for ship Boost."
+            : "With reserve thrusters ready, Boost starts immediately. The three presses below still work on foot.";
+    }
+
+    private void ShipBoostHoldClick(object sender, RoutedEventArgs e)
+    {
+        if (selectedInput is not { Kind: "Button" or "Keyboard" or "Hat" } input) return;
+        if (ShipBoostHold.IsChecked == true &&
+            BoostConflict.ForEdit(profile, input, ButtonGesture.ShipHold, null, "Boost") is { } conflict)
+        {
+            RefreshShipBoostHint();
+            if (conflict.Retry(this))
+            {
+                SetStatus("Select another key or button for ship Boost, or clear the conflicting assignment first.");
+                DiagramScroll.Focus();
+            }
+            return;
+        }
+        profile.Assign(input, null, ShipBoostHold.IsChecked == true ? "Boost" : "Unassigned", ButtonGesture.ShipHold);
+        RefreshShipBoostHint();
+        Change("Ship Boost binding changed.");
+        Dispatcher.BeginInvoke(Render);
+    }
+
+    private bool TryAssign(ComboBox combo, InputId input, string? previous, string label, string press)
+    {
+        string next = GameActions.Token(label);
+        if (BoostConflict.ForEdit(profile, input, press, previous, next) is { } conflict)
+        {
+            var original = profile.Assignments(input, press).FirstOrDefault() ?? "Unassigned";
+            BindingSearch.Restore(combo, GameActions.Display(original));
+            if (conflict.Retry(this))
+                combo.Dispatcher.InvokeAsync(() =>
+                {
+                    if (combo.IsVisible) { combo.Focus(); combo.IsDropDownOpen = true; }
+                }, DispatcherPriority.Input);
+            return false;
+        }
+        profile.Assign(input, previous, next, press);
+        return true;
     }
 
     private void PressBindingChanged(object sender,SelectionChangedEventArgs e)
     {
         if (updatingPress || selectedInput is not { Kind:not "Axis" } input
             || sender is not ComboBox { SelectedItem:string action } combo || BindingSearch.IsRestoring(combo)) return;
-        var press=ReferenceEquals(sender,DoublePress)?"Double":"Single";
-        profile.Assign(input,profile.Assignments(input,press).FirstOrDefault(),GameActions.Token(action),press);
+        var press=ReferenceEquals(sender,LongPress)?"Long":ReferenceEquals(sender,DoublePress)?"Double":"Single";
+        if (!TryAssign(combo, input, profile.Assignments(input,press).FirstOrDefault(), action, press)) return;
+        RefreshShipBoostHint();
         ClearSingle.IsEnabled=profile.Assignments(input,"Single").Length>0;
         ClearDouble.IsEnabled=profile.Assignments(input,"Double").Length>0;
+        ClearLong.IsEnabled=profile.Assignments(input,"Long").Length>0;
         Change(press + " press binding changed.");
         Dispatcher.BeginInvoke(Render);
     }
@@ -1394,7 +1655,7 @@ public partial class MainWindow : Window
     private void ClearPressClick(object sender,RoutedEventArgs e)
     {
         if (selectedInput is not { Kind:not "Axis" } input) return;
-        var press=ReferenceEquals(sender,ClearDouble)?"Double":"Single";
+        var press=ReferenceEquals(sender,ClearLong)?"Long":ReferenceEquals(sender,ClearDouble)?"Double":"Single";
         profile.Assign(input,null,"Unassigned",press);
         RefreshInspector();
         Render();
@@ -1528,6 +1789,16 @@ public partial class MainWindow : Window
         if (task.View.Name == "Windows inputs" && point.Key == "detect-new")
             point = profile.Points(task.View).FirstOrDefault(control => profile.Input(task.View,control) == input)
                 ?? profile.Add(task.View,input.Display,0,0);
+        if (profile.ImportedInput(task.View,point) is { } imported &&
+            imported.Assignments.Select(item => BoostConflict.ForEdit(profile, input, item.Press, null, item.Target))
+                .FirstOrDefault(c => c != null) is { } conflict)
+        {
+            capture = null;
+            timer.Stop();
+            if (conflict.Retry(this)) CaptureClick(CaptureButton, new RoutedEventArgs());
+            else SetStatus("Input detection cancelled.");
+            return;
+        }
         if (!profile.ConfirmImportedInput(task.View,point,input,detected.Reverse))
         {
             capture=null;
@@ -1561,7 +1832,8 @@ public partial class MainWindow : Window
             var input = new InputId("keyboard","Keyboard",code.ToString());
             var button = new Button { Content=label, Width=unit*units-gap, Height=unit*height-gap, Padding=new Thickness(1),
                 FontSize=label.Length>8?9:11, ToolTip=$"{label} · Windows VK {input.Value}" };
-            if (profile.Assignments(input).Length > 0) button.BorderBrush=(Brush)FindResource("Accent");
+            if (profile.HasShipHold(input) || profile.Assignments(input).Length + profile.Assignments(input,"Double").Length +
+                profile.Assignments(input,"Long").Length > 0) button.BorderBrush=(Brush)FindResource("Accent");
             WatchTestInput(button, [input]);
             button.Click += (_, _) => Select(new VkbHosasControl.Point(input.Value,label,0,0,"Keyboard"),input);
             Place(button,x,y);
@@ -1612,7 +1884,13 @@ public partial class MainWindow : Window
     }
     public void ShowThrustmasterPreview() => ShowDiagramPreview("t16000m","Base");
 
-    public void ShowKeyboardPreview() => Device.SelectedIndex = DeviceNames.Length - 1;
+    public void ShowKeyboardPreview()
+    {
+        Device.SelectedIndex = DeviceNames.Length - 1;
+        Select(new Point("75","K",0,0,"Keyboard"),new InputId("keyboard","Keyboard","75"));
+        if (LongOptions.Visibility != Visibility.Visible || LongPress.Items.Count == 0)
+            throw new InvalidDataException("Long press actions missing from keyboard inspector.");
+    }
     public void ShowHatPreview()
     {
         Device.SelectedIndex = 0;
@@ -1632,6 +1910,7 @@ public partial class MainWindow : Window
     public void Check()
     {
         CheckMfdBindingPersistence();
+        BoostConflict.Check();
         CheckMfdSeatLayouts();
         CheckHardwareShortcuts();
         CheckCustomHardware();
@@ -1669,7 +1948,8 @@ public partial class MainWindow : Window
                 throw new InvalidDataException("An SCG diagram does not match its factory controls.");
         }
         if (Catalog.Models.Select(model => model.Name).Distinct().Count() != Catalog.Models.Length
-            || Catalog.Models.Any(model => model.ViewKey != "keyboard" && !Views.All.Any(view => view.Device == model.ViewKey && view.Points.Length > 0))
+            || Catalog.Models.Any(model => model.ViewKey is not ("" or "keyboard") &&
+                !Views.All.Any(view => view.Device == model.ViewKey && view.Points.Length > 0))
             || !Catalog.Slots.Any(slot => slot.Id == "gamepad") || Catalog.Models.Count(model => model.Type == "Game controller") < 8)
             throw new InvalidDataException("The peripheral catalog contains invalid or incomplete entries.");
         foreach (var sides in Views.All.Where(view => view.Name is "Trigger side" or "Opposite side").GroupBy(view => view.Device))
@@ -1812,18 +2092,36 @@ public partial class MainWindow : Window
             sample.Assign(east,null,"Lights");
             sample.Assign(center,null,"TobiiRecenter");
             sample.Assign(center,null,"TobiiToggle","Double");
+            sample.Assign(center,null,"Power","Long");
             sample.Assign(minus,null,"ParkingBrake");
             sample.Assign(plus,null,"Dampeners");
             sample.Save(file);
             var reopened = Profile.Open(file);
             if (reopened.Assignments(east) is not ["Lights"] || reopened.Assignments(center) is not ["TobiiRecenter"] || reopened.Assignments(center,"Double") is not ["TobiiToggle"]
+                || reopened.Assignments(center,"Long") is not ["Power"]
                 || reopened.Assignments(minus) is not ["ParkingBrake"] || reopened.Assignments(plus) is not ["Dampeners"])
                 throw new InvalidOperationException("Independent hat assignments did not round-trip.");
             sample.Forget(hatView,north);
             if (sample.Input(hatView,north)!=null) throw new InvalidDataException("Wrong learned input was not cleared.");
             var keyboard = new InputId("keyboard","Keyboard","75");
             sample.Assign(keyboard,null,"ParkingBrake");
+            sample.Assign(keyboard,null,"Lights","Long");
+            sample.Assign(keyboard,null,"ExitSeat","Double");
+            sample.Assign(keyboard,null,"Boost", ButtonGesture.ShipHold);
+            sample.Assign(center,null,"Boost", ButtonGesture.ShipHold);
             sample.Save(file);
+            var boostProfile = Profile.Open(file);
+            if (!boostProfile.HasShipHold(keyboard) || !boostProfile.HasShipHold(center) ||
+                boostProfile.HasShipHold(minus) || boostProfile.Assignments(keyboard,"Double") is not ["ExitSeat"] ||
+                boostProfile.Assignments(center) is not ["TobiiRecenter"] ||
+                boostProfile.Assignments(center,"Double") is not ["TobiiToggle"] ||
+                boostProfile.Assignments(center,"Long") is not ["Power"])
+                throw new InvalidOperationException("Ship holds must preserve all on-foot press slots.");
+            sample.Assign(center,null,"Unassigned", ButtonGesture.ShipHold);
+            sample.Assign(keyboard,null,"Unassigned", ButtonGesture.ShipHold);
+            if (sample.HasShipHold(center) || sample.HasShipHold(keyboard) || sample.Assignments(keyboard,"Long") is not ["Lights"])
+                throw new InvalidOperationException("Clearing a ship hold changed an ordinary binding.");
+            if (Profile.Open(file).Assignments(keyboard,"Long") is not ["Lights"]) throw new InvalidOperationException("Keyboard hold lost.");
             if (Profile.Open(file).Assignments(keyboard) is not ["ParkingBrake"]) throw new InvalidOperationException("Keyboard binding did not round-trip.");
             var review = BindingReview.Report(Profile.Open(file));
             if (!review.Contains("ParkingBrake", StringComparison.Ordinal) ||

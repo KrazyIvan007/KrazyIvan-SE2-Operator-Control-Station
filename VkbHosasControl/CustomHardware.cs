@@ -184,10 +184,12 @@ public partial class MainWindow
             var detected = DetectCustomInputs(device.Device).Select(row => saved?.Inputs.FirstOrDefault(prior =>
                 prior.Input.Kind == row.Input.Kind && prior.Input.Value == row.Input.Value) ?? row).ToArray();
             if (detected.Length == 0) throw new InvalidDataException("Windows reported no supported inputs for this device.");
-            var wizard = new CustomHardwareWizard(saved?.Name ?? device.Device.Info.ProductName.Trim(), detected, saved?.Image() as BitmapSource) { Owner = dialog };
+            var wizard = new CustomHardwareWizard(saved?.Name ?? device.Device.Info.ProductName.Trim(), detected,
+                saved?.Image() as BitmapSource, device.Device.Info.InstanceGuid) { Owner = dialog };
             if (wizard.ShowDialog() != true) return;
             string? photo = wizard.PhotoRemoved ? null : wizard.PhotoPath is { Length: > 0 } path ? CustomHardwareDevice.EncodePhoto(path) : saved?.Photo;
             Accept(slot,device,new CustomHardwareDevice(wizard.ModelName.Trim(),photo,wizard.Inputs.ToArray()));
+            if (wizard.SaveProfile) SaveChangesToProfile(this);
         });
         import.Click += (_, _) => InDialog(() =>
         {

@@ -3,18 +3,35 @@ using System.Text.Json;
 
 namespace VkbHosasControl;
 
+internal sealed record GpsDestination(string Id, string Name, double X, double Y, double Z)
+{
+    // SE2 marker handles are session-local. A reload must resolve the same named
+    // coordinates unambiguously. Never redirect a flight to a moved marker.
+    internal GpsDestination? Resolve(IEnumerable<GpsDestination> points)
+    {
+        var same = points.Where(p => p.X == X && p.Y == Y && p.Z == Z).ToArray();
+        if (same.FirstOrDefault(p => p.Id == Id) is { } live) return live;
+        var matching = same.Where(p => p.Name == Name).Take(2).ToArray();
+        return matching.Length == 1 ? matching[0] : null;
+    }
+}
+
 internal sealed class MfdNavigation
 {
     private readonly string commandPath;
     private readonly string cockpitCommandPath;
     private string? pendingId;
+    internal string? PendingGpsId => pendingId;
     private string? pendingWorld;
     private string? pendingAction;
     private long pendingSince;
     private string? feedback;
     internal GpsHistory History { get; }
+    internal string RadarProfile { get; set; } = Guid.NewGuid().ToString("N");
+    internal Action? SaveRadarProfile { get; set; }
 
     internal Dictionary<string, HashSet<string>> Frequencies { get; set; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, GpsDestination> GpsHomes { get; set; } = new(StringComparer.Ordinal);
     internal Dictionary<string, HashSet<string>> GpsSectors { get; set; } = new(StringComparer.Ordinal);
 
     internal HashSet<string> SelectedGpsSectors(string world, IEnumerable<string> available)
@@ -53,8 +70,12 @@ internal sealed class MfdNavigation
 
     internal void ClearSelected(string world) => Frequencies.Remove(world);
 
-    internal string SendCockpitStream(string context, string? screen, string? page, int slot, int direction = 0)
+    internal string SendCockpitStream(string context, string? screen, string? page, int slot, int direction = 0,
+        Ocs.Lcd.LcdRadarView? radar = null, string? block = null, bool radarCommand = false, bool? identify = null,
+        string? expectedPage = null, int expectedSlot = 0, string? expectedProfile = null,
+        Dictionary<string,string>? moveFrom = null)
     {
+        if (radarCommand) SaveRadarProfile?.Invoke();
         string id = Guid.NewGuid().ToString("N");
         string staging = cockpitCommandPath + "." + id + ".tmp";
         try
@@ -62,7 +83,10 @@ internal sealed class MfdNavigation
             Directory.CreateDirectory(Path.GetDirectoryName(cockpitCommandPath)!);
             File.WriteAllText(staging, JsonSerializer.Serialize(new
             {
-                Context = context, CommandId = id, Screen = screen, Page = page, Slot = slot, Direction = direction
+                Context = context, CommandId = id, Screen = screen, Page = page, Slot = slot, Direction = direction,
+                ExpectedPage = expectedPage, ExpectedSlot = expectedSlot, ExpectedProfile = expectedProfile,
+                MoveFrom = moveFrom,
+                Identify = identify, Radar = radar, Block = block, RadarProfile = radarCommand ? RadarProfile : null
             }));
             File.Move(staging, cockpitCommandPath);
             return id;

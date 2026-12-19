@@ -30,6 +30,7 @@ internal sealed class TobiiSetupWindow : Window
     private readonly ComboBox trackerBox;
     private readonly DeadZoneEditor deadZone;
     public HeadDeadZone DeadZone => deadZone.Value;
+    internal bool SaveProfile { get; private set; }
     public string Source { get; private set; }
     public string TrackerModel { get; private set; }
     private sealed record Hardware(string Id,string Label,string Image,string Help,string SupportUrl);
@@ -161,7 +162,9 @@ internal sealed class TobiiSetupWindow : Window
         body.Children.Add(status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
         var live = new Button { Content="Apply tracking now",Margin=new Thickness(0,0,8,0) };
-        var done = new Button { Content="Use settings in this profile" };
+        var done = new Button { Content="Use settings in this profile", Margin=new Thickness(0,0,8,0) };
+        var save = new Button { Content=MainWindow.ProfileSaveLabel };
+        save.Click += (_, _) => { if (ReadSettings()) { SaveProfile = true; DialogResult=true; } };
         bool ReadSettings()
         {
             TrackerModel=((Hardware)trackerBox.SelectedItem).Id;
@@ -183,7 +186,7 @@ internal sealed class TobiiSetupWindow : Window
             catch (Exception ex) { Report(ex.Message); }
         };
         done.Click += (_, _) => { if (ReadSettings()) DialogResult=true; };
-        footer.Children.Add(live); footer.Children.Add(done); body.Children.Add(footer);
+        footer.Children.Add(live); footer.Children.Add(done); footer.Children.Add(save); body.Children.Add(footer);
         void UpdateHardware()
         {
             var hardware=(Hardware)trackerBox.SelectedItem;
@@ -193,7 +196,7 @@ internal sealed class TobiiSetupWindow : Window
             devicePhoto.Source=HardwarePhoto.Load(hardware.Image);
             sourceRow.Visibility=available?Visibility.Visible:Visibility.Collapsed;
             row.Visibility=available && sourceBox.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
-            master.IsEnabled=contexts.IsEnabled=deadZone.IsEnabled=listen.IsEnabled=live.IsEnabled=done.IsEnabled=available;
+            master.IsEnabled=contexts.IsEnabled=deadZone.IsEnabled=listen.IsEnabled=live.IsEnabled=done.IsEnabled=save.IsEnabled=available;
             RefreshGameHubButton();
             Report(!available ? "Use the TrackIR application to test head tracking."
                 : gameHub.Visibility == Visibility.Visible ? "Direct Tobii requires the Game Hub integration runtime."

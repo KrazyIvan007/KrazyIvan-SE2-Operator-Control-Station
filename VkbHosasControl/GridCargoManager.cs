@@ -25,7 +25,7 @@ internal sealed partial class GridControlPanelWindow
     };
     private readonly TextBlock cargoEnabled = new() { Foreground = Brushes.White, Margin = new Thickness(0, 5, 0, 5) };
     private readonly Button renameCargo = new() { Content = "Rename Container…" };
-    private readonly Button setQuota = new() { Content = "Set Quota" };
+    private readonly Button setQuota = new() { Content = "Set Stocking Target" };
     private readonly Button enableCargo = new() { Content = "Enable Cargo Sorting on Grid" };
     private readonly Button disableCargo = new() { Content = "Disable Cargo Sorting on Grid" };
     private readonly HashSet<string> cargoCategories = new(StringComparer.Ordinal);
@@ -46,7 +46,7 @@ internal sealed partial class GridControlPanelWindow
 
     private TabControl BuildGridManagementTabs(UIElement controls)
     {
-        var tabs = new TabControl { Background = Shell, Foreground = Brushes.White };
+        var tabs = new TabControl { Background = Shell, Foreground = Brushes.White, TabStripPlacement = Dock.Left };
         var tabStyles = new ResourceDictionary
         {
             Source = new Uri("/KrazyIvan.SE2Controls;component/GridManagementTabs.xaml", UriKind.Relative)
@@ -93,6 +93,24 @@ internal sealed partial class GridControlPanelWindow
         tabs.Items.Add(new TabItem { Header = "Control Panel", Content = controls, Style = tabButtonStyle });
         tabs.Items.Add(new TabItem { Header = "Grid Cargo Manager", Content = cargo, Style = tabButtonStyle });
         tabs.Items.Add(new TabItem { Header = "Power Management", Content = powerPane, Style = tabButtonStyle });
+        var remote = new TabItem { Header = "Access Remote Grid", Style = tabButtonStyle };
+        if (!RemoteGridFeature.Available)
+        {
+            var header = new StackPanel();
+            header.Children.Add(new TextBlock { Text = "Access Remote Grid", TextAlignment = TextAlignment.Center, Foreground = Brushes.White });
+            header.Children.Add(new TextBlock { Text = "(Coming Soon)", TextAlignment = TextAlignment.Center, Foreground = Brushes.Yellow });
+            remote.Header = header;
+            remote.IsEnabled = false;
+            remote.Cursor = System.Windows.Input.Cursors.Arrow;
+            remote.ToolTip = "Remote grid access is unavailable in this build.";
+            ToolTipService.SetShowOnDisabled(remote, true);
+            System.Windows.Automation.AutomationProperties.SetName(remote, "Access Remote Grid (Coming Soon)");
+        }
+        tabs.Items.Add(remote);
+        // Append the page so existing profiles keep the same saved tab numbers.
+        tabs.Items.Add(new TabItem { Header = "LCD Images", Content = lcdImages, Style = tabButtonStyle });
+        tabs.Items.Add(new TabItem { Header = "LCD Videos", Content = lcdVideos, Style = tabButtonStyle });
+        tabs.Items.Add(new TabItem { Header = "OCS-LCDs", Content = lcdLogic, Style = tabButtonStyle });
         cargoGrid.SelectionChanged += (_, _) =>
         {
             if (rebuildingCargo) return;
@@ -223,11 +241,11 @@ internal sealed partial class GridControlPanelWindow
         {
             foreach (var container in grid.Containers)
             {
-                var name = new TextBlock { Foreground = Brushes.Black };
+                var name = new TextBlock();
                 name.Inlines.Add(container.Name + " – ");
                 name.Inlines.Add(new System.Windows.Documents.Run(container.Connected ? "(Conveyors - OK)" : "(No Conveyors Connected)")
                 {
-                    Foreground = container.Connected ? Brushes.DarkGreen : Brushes.DarkRed,
+                    Foreground = container.Connected ? Brushes.PaleGreen : Brushes.LightPink,
                     FontWeight = FontWeights.Bold
                 });
                 var entry = new ComboBoxItem { Content = name, Tag = container.Id };
@@ -397,7 +415,7 @@ internal sealed partial class GridControlPanelWindow
         var panel = new DockPanel { Margin = new Thickness(16) };
         var dialog = new Window
         {
-            Owner = this, Title = "Set Quota · " + selected.Name, Content = panel,
+            Owner = this, Title = "Stocking Targets · " + selected.Name, Content = panel,
             Width = 445, Height = 480, MinWidth = 360, MinHeight = 270,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
             Background = Shell, Foreground = Brushes.White
@@ -417,7 +435,7 @@ internal sealed partial class GridControlPanelWindow
         var error = new TextBlock { Foreground = Brushes.Gold, TextWrapping = TextWrapping.Wrap };
         footer.Children.Add(error);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var save = new Button { Content = "Save Quotas", IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
+        var save = new Button { Content = "Save Targets", IsDefault = true, Margin = new Thickness(0, 0, 8, 0) };
         buttons.Children.Add(save);
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true });
         footer.Children.Add(buttons);

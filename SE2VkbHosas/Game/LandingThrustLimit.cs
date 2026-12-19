@@ -16,7 +16,7 @@ internal sealed class LandingThrustLimit
     private float limit = 1;
 
     private sealed record Options(int ProcessId, string? GridId, bool LandingThrustLimitEnabled,
-        int LandingThrustLimitPercent, int LandingRange, bool LandingNamedOnly);
+        int LandingThrustLimitPercent, int LandingRange, bool LandingNamedOnly, string? LandingConnectorId = null);
 
     internal float Read(CubeBlockComponent? currentSeat)
     {
@@ -60,8 +60,17 @@ internal sealed class LandingThrustLimit
             long measured = root.GetProperty("LandingMeasuredAt").GetInt64();
             if (measured <= 0 || measured > now || now - measured >= SampleLifetime) return 1;
             var report = root.GetProperty("Landing");
-            if (report.ValueKind != JsonValueKind.Object ||
-                !report.TryGetProperty(options.LandingNamedOnly ? "Parking" : "Nearest", out var pair) ||
+            if (report.ValueKind != JsonValueKind.Object) return 1;
+            string pairKey = options.LandingNamedOnly ? "Parking" : "Nearest";
+            if (!string.IsNullOrEmpty(options.LandingConnectorId))
+            {
+                if (!report.TryGetProperty("SelectedConnectorId", out var selected) ||
+                    selected.ValueKind != JsonValueKind.String || selected.GetString() != options.LandingConnectorId) return 1;
+                pairKey = "Selected";
+            }
+            else if (report.TryGetProperty("SelectedConnectorId", out var previous) &&
+                previous.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(previous.GetString())) return 1;
+            if (!report.TryGetProperty(pairKey, out var pair) ||
                 pair.ValueKind != JsonValueKind.Object) return 1;
             double distance = pair.GetProperty("Distance").GetDouble();
             return distance >= 0 && distance <= options.LandingRange ? options.LandingThrustLimitPercent / 100f : 1;

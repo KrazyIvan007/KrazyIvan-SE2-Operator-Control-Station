@@ -7,7 +7,8 @@ namespace VkbHosasControl;
 
 public partial class MainWindow
 {
-    private sealed record WorkspacePlacement(double Left, double Top, double Width, double Height, bool Maximized, bool Open);
+    private sealed record WorkspacePlacement(double Left, double Top, double Width, double Height, bool Maximized,
+        bool Open, WindowDisplayLocation? Monitor = null);
     private const string MainPlacement = "Main";
     internal const string GridPlacement = "GridManagement";
     private const string MfdSetupPlacement = "MfdSetup";
@@ -17,6 +18,7 @@ public partial class MainWindow
     private Dictionary<string, WorkspacePlacement> workspacePlacements = new(StringComparer.Ordinal);
     private bool workspaceClosing;
     private bool restoreWorkspace;
+    private readonly HashSet<Window> trackedWindows = [];
 
     private void InitializeWorkspaceWindows()
     {
@@ -25,6 +27,7 @@ public partial class MainWindow
         try { workspacePlacements = preferences["WorkspaceWindows"]?.Deserialize<Dictionary<string, WorkspacePlacement>>() ?? new(StringComparer.Ordinal); }
         catch (JsonException) { }
         ApplyWorkspacePlacement(MainPlacement, this);
+        EventManager.RegisterClassHandler(typeof(Window), FrameworkElement.LoadedEvent, new RoutedEventHandler(TrackDialogPlacement));
         ContentRendered += RestoreWorkspaceWindows;
     }
 
@@ -35,13 +38,15 @@ public partial class MainWindow
         if (WasOpen(GridPlacement)) mfd?.OpenControlPanel(this);
         if (WasOpen(BindingsPlacement)) Se2BindingsClick(this, new RoutedEventArgs());
         if (WasOpen(NotesPlacement)) PatchNotesClick(this, new RoutedEventArgs());
+        if (WasOpen(PluginManagerPlacement)) PluginManagerClick(this, new RoutedEventArgs());
+        mfd?.RestoreFpsMfd(this, WasOpen("FpsMfd"));
     }
 
     private bool WasOpen(string id) => workspacePlacements.GetValueOrDefault(id)?.Open == true;
 
     internal void TrackWorkspaceWindow(string id, Window window)
     {
-        if (!restoreWorkspace) return;
+        if (!restoreWorkspace || !trackedWindows.Add(window)) return;
         ApplyWorkspacePlacement(id, window);
         workspaceWindows[id] = window;
         window.Closing += (_, _) =>
@@ -50,7 +55,22 @@ public partial class MainWindow
             RememberPlacement(id, window, open: false);
             SaveWorkspacePlacements();
         };
-        window.Closed += (_, _) => workspaceWindows.Remove(id);
+        window.Closed += (_, _) =>
+        {
+            trackedWindows.Remove(window);
+            if (workspaceWindows.GetValueOrDefault(id) == window) workspaceWindows.Remove(id);
+        };
+    }
+
+    private void TrackDialogPlacement(object sender, RoutedEventArgs e)
+    {
+        if (!ReferenceEquals(sender, e.OriginalSource) || sender is not Window window ||
+            ReferenceEquals(window, this) || window is MfdDisplayWindow || trackedWindows.Contains(window)) return;
+        var owner = window.Owner;
+        while (owner?.Owner != null) owner = owner.Owner;
+        if (!ReferenceEquals(owner, this)) return;
+        string kind = window.GetType() == typeof(Window) ? window.Title.Split(" · ", 2)[0] : window.GetType().Name;
+        if (!string.IsNullOrWhiteSpace(kind)) TrackWorkspaceWindow("Dialog/" + kind, window);
     }
 
     private void SaveWorkspaceOnExit()
@@ -77,7 +97,7 @@ public partial class MainWindow
         if (bounds.IsEmpty) bounds = new Rect(window.Left, window.Top, window.ActualWidth, window.ActualHeight);
         if (IsValidWindowBounds(bounds.Left, bounds.Top, bounds.Width, bounds.Height))
             workspacePlacements[id] = new(bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-                window.WindowState == WindowState.Maximized, open);
+                window.WindowState == WindowState.Maximized, open, WindowMonitors.Locate(bounds));
         else if (workspacePlacements.TryGetValue(id, out var previous)) workspacePlacements[id] = previous with { Open = open };
     }
 
@@ -85,20 +105,31 @@ public partial class MainWindow
     {
         if (workspacePlacements.GetValueOrDefault(id) is not { } saved ||
             !IsValidWindowBounds(saved.Left, saved.Top, saved.Width, saved.Height)) return;
-        var desktop = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
-            SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
-        var area = new Rect(saved.Left, saved.Top, saved.Width, saved.Height);
-        area.Intersect(desktop);
-        var fallback = area.IsEmpty || area.Width < 64 || area.Height < 48;
-        if (fallback) desktop = SystemParameters.WorkArea;
+        double width = Math.Clamp(saved.Width, window.MinWidth, window.MaxWidth);
+        double height = Math.Clamp(saved.Height, window.MinHeight, window.MaxHeight);
+        if (WindowMonitors.Restore(new Rect(saved.Left, saved.Top, width, height), saved.Monitor) is not { } bounds)
+        {
+            var work = SystemParameters.WorkArea;
+            if (window.SizeToContent == SizeToContent.Manual)
+            {
+                if (double.IsFinite(window.Width)) window.Width = Math.Max(window.MinWidth, Math.Min(window.Width, work.Width));
+                if (double.IsFinite(window.Height)) window.Height = Math.Max(window.MinHeight, Math.Min(window.Height, work.Height));
+            }
+            if (window.IsLoaded)
+            {
+                window.Left = work.Left + Math.Max(0, (work.Width - window.ActualWidth) / 2);
+                window.Top = work.Top + Math.Max(0, (work.Height - window.ActualHeight) / 2);
+            }
+            return;
+        }
         if (window.SizeToContent == SizeToContent.Manual)
         {
-            window.Width = Math.Clamp(saved.Width, window.MinWidth, Math.Max(window.MinWidth, Math.Min(window.MaxWidth, desktop.Width)));
-            window.Height = Math.Clamp(saved.Height, window.MinHeight, Math.Max(window.MinHeight, Math.Min(window.MaxHeight, desktop.Height)));
+            window.Width = bounds.Width;
+            window.Height = bounds.Height;
         }
         window.WindowStartupLocation = WindowStartupLocation.Manual;
-        window.Left = fallback ? desktop.Left + 24 : Math.Clamp(saved.Left, desktop.Left, desktop.Right - 64);
-        window.Top = fallback ? desktop.Top + 24 : Math.Clamp(saved.Top, desktop.Top, desktop.Bottom - 48);
+        window.Left = bounds.Left;
+        window.Top = bounds.Top;
         if (saved.Maximized && window.ResizeMode is ResizeMode.CanResize or ResizeMode.CanResizeWithGrip)
             window.WindowState = WindowState.Maximized;
     }

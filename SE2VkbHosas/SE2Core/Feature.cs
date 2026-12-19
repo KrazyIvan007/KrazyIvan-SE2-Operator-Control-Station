@@ -99,6 +99,8 @@ internal sealed class Feature
         => Add(target, null, method, hooks, patch, PatchKind.Postfix, args, pick, allOverloads);
     public void Postfix(string targetType, string method, Type hooks, string patch, Type[]? args = null, Func<MethodBase, bool>? pick = null, bool allOverloads = false)
         => Add(null, targetType, method, hooks, patch, PatchKind.Postfix, args, pick, allOverloads);
+    public void Transpiler(string targetType, string method, Type hooks, string patch)
+        => Add(null, targetType, method, hooks, patch, PatchKind.Transpiler, null, null, false);
 
     // ---------------------------------------------------------------- requirements (no patch)
 
@@ -259,7 +261,8 @@ internal sealed class Feature
                 {
                     _harmony.Patch(target,
                         prefix: spec.Kind == PatchKind.Prefix ? hm : null,
-                        postfix: spec.Kind == PatchKind.Postfix ? hm : null);
+                        postfix: spec.Kind == PatchKind.Postfix ? hm : null,
+                        transpiler: spec.Kind == PatchKind.Transpiler ? hm : null);
                     _applied.Add((target, spec.PatchMethod!));
                     AddGuard(target);
                 }
@@ -381,7 +384,7 @@ internal sealed class Feature
         Type[]? args, Func<MethodBase, bool>? pick, bool allOverloads)
         => _specs.Add(new PatchSpec(target, targetTypeName, method, hooks, patch, kind, args, pick, allOverloads));
 
-    private enum PatchKind { Prefix, Postfix }
+    private enum PatchKind { Prefix, Postfix, Transpiler }
 
     private sealed class PatchSpec(Type? target, string? targetTypeName, string method, Type hooks, string patch,
         PatchKind kind, Type[]? args, Func<MethodBase, bool>? pick, bool allOverloads)
@@ -413,6 +416,7 @@ internal sealed class Feature
 
             PatchMethod = hooks.GetMethod(patch, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
             if (PatchMethod == null) { missing.Add($"patch method {hooks.Name}.{patch} not found (plugin bug)"); return; }
+            if (Kind == PatchKind.Transpiler) return;
 
             // Harmony matches patch parameters to the target BY NAME. A renamed game parameter
             // makes Patch() throw at runtime; catch it here so compat-check sees it too.

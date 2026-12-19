@@ -86,6 +86,8 @@ internal sealed class HosasSettings
     public bool LogControls { get; init; } = true;
     public bool EnableBoostThrusters { get; init; }
     public TrackerSettings TobiiSetup { get; init; } = new();
+    public string? MfdRadarProfileId { get; init; }
+    public bool? TrackingShortcutEnabled { get; init; }
     public Dictionary<string, string> Devices { get; init; } = new()
     {
         ["left"] = "VKBsim Gladiator NXT OT  L SEM",
@@ -104,12 +106,18 @@ internal sealed class HosasSettings
     public ButtonBinding[] Buttons { get; init; } = [];
     public Dictionary<string,HatOrbitBinding> HatOrbits { get; init; } = new();
     public KeyboardBinding[] KeyboardBindings { get; init; } = [];
+    internal PressCatalog Gestures { get; private set; } = new();
 
     public static HosasSettings Load(string path)
     {
         if (File.Exists(path))
-            return JsonSerializer.Deserialize<HosasSettings>(File.ReadAllText(path), Json)
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var loaded = document.RootElement.Deserialize<HosasSettings>(Json)
                 ?? throw new InvalidDataException("HOSAS settings must be a JSON object.");
+            loaded.Gestures = PressCatalog.Read(document.RootElement);
+            return loaded;
+        }
         var settings = new HosasSettings();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, JsonSerializer.Serialize(settings, Json));

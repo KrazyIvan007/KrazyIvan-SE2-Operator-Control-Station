@@ -10,7 +10,6 @@ using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Data;
 using Keen.VRage.DCS.Accessors;
 using Keen.VRage.Library.Mathematics;
-using Keen.VRage.Physics.Data;
 using SE2Core;
 
 namespace SE2DamageMfd.Game;
@@ -20,7 +19,7 @@ internal static class LandingTelemetry
     private const double Range = 100;
     private const double MaxScanMilliseconds = 5;
     private static readonly Regex ParkingLabel = new(@"\bParking Connector\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private sealed record Port(ConnectorComponent Connector, string Name, WorldTransform Pivot, bool Parking,
+    private sealed record Port(ConnectorComponent Connector, string Id, string Name, WorldTransform Pivot, bool Parking,
         MechanicalBlockCounterpartDetectionComponent? Detector);
     private const BindingFlags InstanceMembers = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     private static readonly FieldInfo? ActiveConnection =
@@ -28,26 +27,71 @@ internal static class LandingTelemetry
     private static readonly PropertyInfo? ActiveCounterpart = ActiveConnection == null ? null :
         Nullable.GetUnderlyingType(ActiveConnection.FieldType)?.GetProperty("Counterpart", InstanceMembers);
 
-    internal static LandingReport? Capture(BlockOctreeComponent? storage, CubeBlockComponent seat)
+    internal readonly record struct DockingPivots(Vector3D Ship, Vector3D Target, CubeGridComponent TargetGrid)
     {
-        if (Sessions.Server is not { } server || storage?.Entity.TryGet<CubeGridComponent>() is not { } ownGrid)
+        internal bool InRange(double range) => range > 0 && (Ship - Target).LengthSquared() <= range * range;
+    }
+
+    // Pair discovery is relatively expensive. Read just the two live pivots between
+    // scans so both the distance test and the rings follow moving/rotating vehicles.
+    internal sealed record DockingLink(ConnectorComponent Local, ConnectorComponent Remote)
+    {
+        internal DockingPivots? Read()
+        {
+            if (Local.Entity?.TryGet<ConnectorComponent>() != Local ||
+                Remote.Entity?.TryGet<ConnectorComponent>() != Remote ||
+                Local.Entity.TryGet<CubeBlockComponent>()?.Grid is not { } own ||
+                Remote.Entity.TryGet<CubeBlockComponent>()?.Grid is not { } other || own == other)
+                return null;
+            return new(Local.WorldSpacePivotTransform.Position, Remote.WorldSpacePivotTransform.Position, other);
+        }
+    }
+
+    internal static LandingReport? Capture(BlockOctreeComponent? storage, CubeBlockComponent seat,
+        string? selectedId = null, double range = Range, bool trackDocking = false)
+    {
+        var simulation = Sessions.Server;
+#if SE2_PLAYTEST
+        // A joining pilot has no local server. Read only connectors replicated
+        // to this client and keep the scan anchored to the occupied grid.
+        if (simulation == null)
+        {
+            simulation = Sessions.Client;
+            storage = seat.Grid.Entity.TryGet<BlockOctreeComponent>();
+        }
+#endif
+        if (simulation == null || storage?.Entity.TryGet<CubeGridComponent>() is not { } ownGrid)
             return null;
 
         long started = Stopwatch.GetTimestamp();
         var local = new List<Port>();
-        foreach (var block in storage.GetAllCubeBlocks())
+        // Query SE2's connector index directly. An approach to a large station must
+        // not walk all of its armor and equipment on every motion sample.
+        var others = new List<ConnectorComponent>();
+        foreach (var entity in simulation.GetEntitiesOfType<ConnectorComponent>())
         {
             if (Expired(started)) return new(null, null, false);
-            if (block?.Entity.TryGet<ConnectorComponent>() is not { } connector) continue;
+            if (entity.TryGet<CubeBlockComponent>() is not { } block ||
+                entity.TryGet<ConnectorComponent>() is not { } connector) continue;
+            if (block.Grid != ownGrid)
+            {
+                others.Add(connector);
+                continue;
+            }
             var label = block is FunctionalBlockComponent functional ? functional.DisplayName.EvaluateText() : null;
             label = string.IsNullOrWhiteSpace(label) ? block.Definition.LocalizableBlockTypeDisplayName.EvaluateText() : label;
-            local.Add(new(connector, label, connector.WorldSpacePivotTransform, ParkingLabel.IsMatch(label),
+            var cell = block.AABB.Min;
+            local.Add(new(connector, $"{cell.X},{cell.Y},{cell.Z}", label, connector.WorldSpacePivotTransform, ParkingLabel.IsMatch(label),
                 block.Entity.TryGet<MechanicalBlockCounterpartDetectionComponent>()));
         }
-        if (local.Count == 0) return new(null, null, true);
+        var connectors = local.Select(port => new LandingConnector(port.Id, port.Name)).ToArray();
+        if (!string.IsNullOrEmpty(selectedId)) local.RemoveAll(port => port.Id != selectedId);
 
         var view = seat.Entity.Data.GetWorldTransform().Orientation;
         LandingPair? nearest = null, parking = null;
+        LandingReport Report(bool complete) => new(nearest, parking, complete, connectors, selectedId,
+            string.IsNullOrEmpty(selectedId) ? null : nearest);
+        if (local.Count == 0) return Report(true);
         // Read the game's selected counterpart before spending the rest of the budget on approach targets.
         foreach (var port in local)
         {
@@ -66,39 +110,24 @@ internal static class LandingTelemetry
                 IndicatorIsLockable(status, counterpartDetected: true);
             bool ready = !connector.IsConnected && (parkOffered || blue);
             bool? precisionReady = ready ? connector.IsAlignedWellEnoughToConnectWith(remote) : null;
-            Consider(port, remote.WorldSpacePivotTransform, ready, connector.IsConnected, precisionReady: precisionReady);
+            Consider(port, remote.WorldSpacePivotTransform, ready, connector.IsConnected,
+                precisionReady: precisionReady, remote: remote);
         }
 
-        foreach (var entity in server.GetEntitiesOfType<CubeGridComponent>())
+        foreach (var remote in others)
         {
-            if (Expired(started)) return new(nearest, parking, false);
-            if (entity == ownGrid.Entity || entity.TryGet<BlockOctreeComponent>() is not { } other) continue;
-            if (entity.Data.TryGet<BoundingBoxData>(out var bounds))
-            {
-                var box = bounds.BoundingBox;
-                var center = WorldTransform.Transform((Vector3D)box.Center, entity.Data.GetWorldTransform());
-                var radius = ((Vector3D)box.Max - (Vector3D)box.Min).Length() / 2;
-                var reach = Range + radius;
-                if (!local.Any(port => (port.Pivot.Position - center).LengthSquared() <= reach * reach)) continue;
-            }
-
-            foreach (var block in other.GetAllCubeBlocks())
-            {
-                if (Expired(started)) return new(nearest, parking, false);
-                if (block?.Entity.TryGet<ConnectorComponent>() is not { } remote) continue;
-                var target = remote.WorldSpacePivotTransform;
-                foreach (var port in local)
-                    Consider(port, target, false, false, remote);
-            }
+            if (Expired(started)) return Report(false);
+            var target = remote.WorldSpacePivotTransform;
+            foreach (var port in local) Consider(port, target, false, false, remote);
         }
-        return new(nearest, parking, true);
+        return Report(true);
 
         void Consider(Port port, WorldTransform target, bool ready, bool locked,
-            ConnectorComponent? approachTarget = null, bool? precisionReady = null)
+            ConnectorComponent? approachTarget = null, bool? precisionReady = null, ConnectorComponent? remote = null)
         {
             var delta = target.Position - port.Pivot.Position;
             var length2 = delta.LengthSquared();
-            if (!double.IsFinite(length2) || length2 > Range * Range) return;
+            if (!double.IsFinite(length2) || length2 > range * range) return;
             if (approachTarget != null)
             {
                 locked = port.Connector.IsConnected && port.Connector.ConnectedEntity == approachTarget.Entity;
@@ -107,6 +136,9 @@ internal static class LandingTelemetry
             }
             var pair = Measure(port.Name, port.Pivot.Orientation, target.Orientation, view, delta, Math.Sqrt(length2), ready, locked)
                 with { PrecisionReady = precisionReady };
+            if (trackDocking && (remote ?? approachTarget) is { } counterpart &&
+                (Preferred(pair, nearest) || (port.Parking && Preferred(pair, parking))))
+                pair = pair with { Link = new(port.Connector, counterpart) };
             if (Preferred(pair, nearest)) nearest = pair;
             if (port.Parking && Preferred(pair, parking)) parking = pair;
         }

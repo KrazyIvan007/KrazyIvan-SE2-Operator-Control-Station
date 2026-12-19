@@ -82,7 +82,9 @@ internal static class GpsTelemetry
             var displayedGroups = clientMarkers.Groups.ToArray();
             bool canEdit = false;
 #else
-            var markers = client.Get<IPerPlayerData>().GetPerPlayerData<GPSMarkersData>(players.LocalPlayerIdentity);
+            var playerData = client.Get<IPerPlayerData>();
+            if (playerData is IPerPlayerDataClient { IsReplicated: false }) return null;
+            var markers = playerData.GetPerPlayerData<GPSMarkersData>(players.LocalPlayerIdentity);
             if (markers == null) return null;
             var visibleMarkers = markers.GPSMarkers;
             var editableMarkers = markers;
@@ -107,6 +109,16 @@ internal static class GpsTelemetry
                 if (command.Action is "CreateGroup" or "RenameGroup" or "SetGroup" or "SetGroupVisible")
                     return ApplyGroup(client, editableMarkers, editableGroups, config, command);
 #if SE2_PLAYTEST
+                if (command.Action == "ShowHome")
+                {
+                    // Only the local player's named, editable waypoint can be revealed.
+                    var home = visibleMarkers.FirstOrDefault(p => GetId(p) == command.Id);
+                    if (home == null || !CanEdit(home, config) || sharedMarkers?.GPSMarkers.Contains(home) == true)
+                        return Task.FromResult<string?>("Show this GPS marker in SE2 before flying home.");
+                    home.Hidden = false;
+                    home.ShowOnMap = true;
+                    return Task.FromResult<string?>(!home.Hidden && home.ShowOnMap ? null : "SE2 could not show Home.");
+                }
                 return ShareGps(client, visibleMarkers, sharedMarkers, config, command);
 #else
                 return Apply(client, markers, config, position, command);

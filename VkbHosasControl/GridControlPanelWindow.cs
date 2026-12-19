@@ -39,11 +39,17 @@ internal sealed partial class MfdCoordinator
             Owner = owner
         };
         controlPanel = window;
-        window.Closed += (_, _) => controlPanel = null;
+        window.RemoteDemandChanged += WriteMotionOptions;
+        window.Closed += (_, _) =>
+        {
+            window.RemoteDemandChanged -= WriteMotionOptions;
+            controlPanel = null;
+            WriteMotionOptions();
+        };
         if (owner is MainWindow main) main.TrackWorkspaceWindow(MainWindow.GridPlacement, window);
         window.Show();
         var (frame, status) = ReadTelemetry();
-        window.Refresh(frame, status);
+        window.Refresh(frame, status, connectedTelemetryProcess);
     }
 }
 
@@ -77,14 +83,16 @@ internal sealed partial class GridControlPanelWindow : Window
     private sealed record Equipment(string Id, string Name, string Type, string? IconPath,
         bool? Enabled = null, string? Mode = null, int? X = null, int? Z = null, BlockSetting[]? Settings = null, ToolbarSlot[]? Toolbars = null);
     private sealed record BlockSetting(string Id, string Label, string Value, string[]? Choices,
-        double? Minimum, double? Maximum, int? TextLimit, Dictionary<string, string>? ChoiceLabels = null);
+        double? Minimum, double? Maximum, int? TextLimit, Dictionary<string, string>? ChoiceLabels = null,
+        int? SurfaceWidth = null, int? SurfaceHeight = null, bool SupportsLocalImages = false);
     private sealed record ToolbarSlot(int Toolbar, int Page, int Slot, string Label);
     private sealed record ToolbarAction(string Id, string Label, string Capability);
     private sealed record ToolbarTarget(string Id, string Label, bool IsGroup, Equipment[] Items);
     private sealed record EquipmentGroup(string Id, string Name, string[] ItemIds, string? ParentId);
     private sealed record Footprint(int MinX, int MinZ, int MaxX, int MaxZ);
     private sealed record Report(string GridId, string SeatId, Equipment[] Items, EquipmentGroup[] Groups,
-        string? LastCommandId, string? LastCommandError, Footprint[]? Footprint = null, ToolbarAction[]? ToolbarActions = null);
+        string? LastCommandId, string? LastCommandError, Footprint[]? Footprint = null, ToolbarAction[]? ToolbarActions = null,
+        string? RemoteToken = null);
 
     private static readonly Brush Shell = (Brush)Application.Current.FindResource("Shell");
     private static readonly Brush Panel = (Brush)Application.Current.FindResource("Panel");
@@ -102,7 +110,6 @@ internal sealed partial class GridControlPanelWindow : Window
     private readonly ListBox groups = new() { SelectionMode = SelectionMode.Extended };
     private readonly Dictionary<string, CheckBox> filters = new();
     private readonly StackPanel controls = new();
-    private readonly Canvas map = new() { Background = Shell, MinHeight = 200, ClipToBounds = true };
     private bool updatingFilters;
     private static readonly (string Label, string[] Terms)[] Categories =
     [
@@ -149,12 +156,22 @@ internal sealed partial class GridControlPanelWindow : Window
         Foreground = Text;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var layout = new DockPanel { Margin = new Thickness(16) };
-        var tabs = BuildGridManagementTabs(layout);
-        Content = tabs;
+        var tabs = managementTabs = BuildGridManagementTabs(layout);
+        lcdImages.Loaded += (_, _) => BindLcdLibrary();
+        lcdImages.PrepareRequested += PrepareLibraryImage;
+        lcdLogic.Connect(remoteBase + ".cockpit-command.json");
+        lcdLogic.Loaded += (_, _) => RefreshLcdLogic();
+        lcdVideos.Loaded += (_, _) => RefreshLcdVideos();
+        var gridWorkspace = new DockPanel();
+        DockPanel.SetDock(gridLabel, Dock.Top);
+        gridLabel.Margin = new Thickness(18, 12, 18, 6);
+        gridWorkspace.Children.Add(gridLabel);
+        gridWorkspace.Children.Add(tabs);
+        Content = gridWorkspace;
 
         var heading = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(heading, Dock.Top);
-        heading.Children.Add(gridLabel);
+        heading.Children.Add(BuildRemoteSelector());
         var searchRow = new DockPanel { Margin = new Thickness(0, 8, 0, 6) };
         var clearSearch = ActionButton("Clear Search", () =>
         {
@@ -171,24 +188,24 @@ internal sealed partial class GridControlPanelWindow : Window
         search.ToolTip = "Search by group name, component name, or component type.";
         searchRow.Children.Add(search);
         heading.Children.Add(searchRow);
-        var filterRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var filterRow = BuildControlSidebar();
+        tabs.Tag = filterRow;
         foreach (string label in new[] { "All", "Groups" }.Concat(Categories.Select(category => category.Label)))
         {
             var filter = new CheckBox
             {
                 Content = label, Foreground = Text, IsChecked = label == "All",
-                Margin = new Thickness(0, 0, 12, 4)
+                Margin = new Thickness(4, 0, 0, 8)
             };
             filters.Add(label, filter);
             filter.Checked += (_, _) => ChangeFilter(label);
             filter.Unchecked += (_, _) => ChangeFilter(label);
             filterRow.Children.Add(filter);
         }
-        heading.Children.Add(filterRow);
         var reset = ActionButton("Reset View to Default", ResetView);
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         reset.Margin = new Thickness(0, 0, 0, 8);
-        heading.Children.Add(reset);
+        filterRow.Children.Add(reset);
         heading.Children.Add(status);
         layout.Children.Add(heading);
 
@@ -214,13 +231,10 @@ internal sealed partial class GridControlPanelWindow : Window
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         var inspector = new StackPanel { Margin = new Thickness(10) };
         inspector.Children.Add(controls);
-        var mapLabel = new TextBlock { Text = "Ship map (top view)", Foreground = Brushes.White, Margin = new Thickness(0, 12, 0, 6) };
-        inspector.Children.Add(mapLabel);
-        inspector.Children.Add(map);
+        AddShipMap(inspector);
         var inspectorScroll = new ScrollViewer { Content = inspector, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(inspectorScroll, 4);
         columns.Children.Add(inspectorScroll);
-        map.SizeChanged += (_, _) => DrawMap();
 
         search.TextChanged += (_, _) =>
         {
@@ -234,11 +248,24 @@ internal sealed partial class GridControlPanelWindow : Window
         };
         tabs.SelectionChanged += (_, args) =>
         {
-            if (restoringView || args.Source != tabs) return;
+            if (args.Source != tabs) return;
+            // Reuse the same inspector and equipment controls for an authorized remote report.
+            var localTab = (TabItem)tabs.Items[0];
+            var remoteTab = (TabItem)tabs.Items[RemoteTabIndex];
+            (OnRemotePage ? localTab : remoteTab).Content = null;
+            (OnRemotePage ? remoteTab : localTab).Content = layout;
+            remoteHeader.Visibility = OnRemotePage ? Visibility.Visible : Visibility.Collapsed;
+            filterRow.Visibility = tabs.SelectedIndex == 0 || OnRemotePage ? Visibility.Visible : Visibility.Collapsed;
+            UpdateRemoteDemand();
+            RefreshPanel(OnRemotePage ? null : latestLocalFrame);
+            if (restoringView) return;
             view.Tab = tabs.SelectedIndex;
             viewChanged();
         };
         RestoreView(view);
+        IsVisibleChanged += (_, _) => UpdateRemoteDemand();
+        StateChanged += (_, _) => UpdateRemoteDemand();
+        Closed += (_, _) => StopRemoteReader();
         groups.SelectionChanged += (_, _) => SynchronizeActions();
         equipment.SelectionChanged += (_, _) => SynchronizeActions();
         gridLabel.Text = "Control Panel";
@@ -272,7 +299,19 @@ internal sealed partial class GridControlPanelWindow : Window
         return button;
     }
 
-    internal void Refresh(JsonElement? frame, string connectionStatus)
+    private static Button SettingButton(string label, bool current, bool ready, Action apply)
+    {
+        var button = ActionButton(label, apply);
+        button.IsEnabled = ready && !current;
+        if (current)
+        {
+            System.Windows.Controls.Primitives.Selector.SetIsSelected(button, true);
+            System.Windows.Automation.AutomationProperties.SetItemStatus(button, "Current setting");
+        }
+        return button;
+    }
+
+    internal void Refresh(JsonElement? frame, string connectionStatus, int? process = null)
     {
         connection = connectionStatus;
         live = connectionStatus == "Connected";
@@ -282,10 +321,29 @@ internal sealed partial class GridControlPanelWindow : Window
             : null;
         RefreshCargoManager(live ? frame : null);
         powerPane.Refresh(live ? frame : null);
+        UpdateRemoteContext(live ? frame : null, process);
+        latestLocalFrame = live ? frame : null;
+        if (lcdLogic.IsVisible) RefreshLcdLogic();
+        if (lcdVideos.IsVisible) RefreshLcdVideos();
+        if (OnRemotePage) { UpdateRemoteHint(); return; }
+        RefreshPanel(latestLocalFrame);
+    }
+
+    private void RefreshPanel(JsonElement? frame, Report? remote = null)
+    {
         Report? current = null;
         string? signature = null;
-        if (frame is { } snapshot && snapshot.TryGetProperty("ControlPanel", out var panel) &&
-            panel.ValueKind == JsonValueKind.Object)
+        if (OnRemotePage)
+        {
+            current = remote;
+            if (current != null)
+                signature = current.GridId + "|" + current.SeatId + "|" + current.RemoteToken + "|" +
+                    JsonSerializer.Serialize(current.Items.Select(item => new { item.Id, item.Name, item.Type, item.IconPath })) +
+                    JsonSerializer.Serialize(current.Groups);
+        }
+        else if (frame is { } snapshot && snapshot.TryGetProperty("ControlPanel", out var panel) &&
+            panel.ValueKind == JsonValueKind.Object && !HasRemoteToken(panel) &&
+            MfdDisplayWindow.String(panel, "GridId") == MfdDisplayWindow.String(snapshot, "GridId"))
         {
             try
             {
@@ -311,8 +369,10 @@ internal sealed partial class GridControlPanelWindow : Window
             RestoreControlView();
             viewChanged();
         }
-        gridLabel.Text = current != null && frame is { } data
-            ? GridHeading(data) : "Control Panel";
+        gridLabel.Text = OnRemotePage ? (remoteGrid == null ? "Access Remote Grid" : "Remote Control Panel  ·  " + remoteGrid.Name) :
+            live && frame is { } data
+            ? GridHeading(data) + (gridManagementUnavailable is null ? "" : " · " + gridManagementUnavailable)
+            : "Grid Management · " + connection;
 
         if (pending is { } request)
         {
@@ -336,13 +396,14 @@ internal sealed partial class GridControlPanelWindow : Window
             Rebuild(sameSeat);
         }
         SynchronizeActions();
+        if (lcdImages.IsVisible) UpdateLcdScreens();
     }
 
     private static string GridHeading(JsonElement data)
     {
         string grid = MfdDisplayWindow.String(data, "Ship");
         string seat = MfdDisplayWindow.String(data, "Seat");
-        if (string.IsNullOrWhiteSpace(grid)) grid = "Control Panel";
+        if (string.IsNullOrWhiteSpace(grid)) grid = "No current grid";
         return string.IsNullOrWhiteSpace(seat) ? grid : grid + " · " + seat;
     }
 
@@ -373,6 +434,7 @@ internal sealed partial class GridControlPanelWindow : Window
 
     internal void RestoreView(GridManagementView settings)
     {
+        FitShipMap();
         view = settings;
         view.ControlViews ??= new(StringComparer.Ordinal);
         view.Expanded ??= new(StringComparer.Ordinal);
@@ -384,7 +446,9 @@ internal sealed partial class GridControlPanelWindow : Window
         restoringView = true;
         try
         {
-            if (Content is TabControl tabs) tabs.SelectedIndex = view.Tab == 1 ? 1 : 0;
+            managementTabs.SelectedIndex = view.Tab >= 0 && view.Tab < managementTabs.Items.Count &&
+                ((TabItem)managementTabs.Items[view.Tab]).IsEnabled ? view.Tab : 0;
+            if (lcdImages.IsVisible) BindLcdLibrary();
             RestoreCargoView();
         }
         finally { restoringView = false; }
@@ -407,6 +471,7 @@ internal sealed partial class GridControlPanelWindow : Window
 
     private void SelectControlView(string? grid)
     {
+        if (grid != controlViewGrid) FitShipMap();
         controlViewGrid = grid;
         if (grid != null && view.ControlViews.TryGetValue(grid, out var saved) && saved != null)
         {
@@ -431,6 +496,7 @@ internal sealed partial class GridControlPanelWindow : Window
 
     private void ResetView()
     {
+        FitShipMap();
         controlView.Search = "";
         controlView.Filters = [];
         if (report is { } current)
@@ -687,6 +753,8 @@ internal sealed partial class GridControlPanelWindow : Window
     {
         if (rebuilding) return;
         bool ready = live && report != null && pending == null;
+        remotePicker.IsEnabled = RemoteFresh && remoteChoices.Length > 0 && pending == null;
+        refreshLcdManagement?.Invoke();
         var selected = SelectedEquipment;
         var group = SelectedGroup;
         renameGroup.IsEnabled = ready && group != null;
@@ -698,6 +766,7 @@ internal sealed partial class GridControlPanelWindow : Window
         removeItems.IsEnabled = ready && group != null && selected.Any(item => group.ItemIds.Contains(item.Id));
         UpdateInspector(ready);
         status.Text = pending != null ? "Waiting for SE2 to confirm…" : gridManagementUnavailable ?? feedback ??
+            (OnRemotePage && report == null ? remoteGrid != null ? "Confirming antenna link and control permissions…" : "" : null) ??
             (report != null
                 ? live
                     ? groups.Items.Count == 0 && equipment.Items.Count == 0 && !string.IsNullOrWhiteSpace(search.Text)
@@ -746,10 +815,8 @@ internal sealed partial class GridControlPanelWindow : Window
                 foreach (var option in options)
                 {
                     bool active = string.Equals(common, option.Value, StringComparison.OrdinalIgnoreCase);
-                    var button = ActionButton(option.Label, () => Send(action, itemIds: selected.Select(item => item.Id).ToArray(), value: option.Value));
-                    button.IsEnabled = ready && !active;
-                    if (active) button.FontWeight = FontWeights.Bold;
-                    row.Children.Add(button);
+                    row.Children.Add(SettingButton(option.Label, active, ready,
+                        () => Send(action, itemIds: selected.Select(item => item.Id).ToArray(), value: option.Value)));
                 }
                 controls.Children.Add(row);
             }
@@ -767,6 +834,10 @@ internal sealed partial class GridControlPanelWindow : Window
             if (selected.Length > 0)
             {
                 var ids = selected.Select(item => item.Id).ToArray();
+                bool separateLcds = selected.Length == 1 &&
+                    (selected[0].Settings ?? []).Any(setting => setting.Id.StartsWith("lcd-", StringComparison.Ordinal));
+                if (separateLcds)
+                    controls.Children.Add(ActionButton("OCS LCD Options", () => OpenLcdManagement(selected[0])));
                 var settingsByItem = selected.Select(item =>
                     (item.Settings ?? []).ToDictionary(setting => setting.Id, StringComparer.Ordinal)).ToArray();
                 foreach (var first in settingsByItem[0].Values)
@@ -859,18 +930,20 @@ internal sealed partial class GridControlPanelWindow : Window
                 targetId: target.IsGroup ? null : target.Id, groupId: target.IsGroup ? target.Id : null);
     }
 
-    private void AddBlockSetting(BlockSetting setting, BlockSetting[] selected, string[] ids, bool ready)
+    private void AddBlockSetting(BlockSetting setting, BlockSetting[] selected, string[] ids, bool ready,
+        Panel? destination = null, Window? dialogOwner = null)
     {
+        destination ??= controls;
         if (setting.TextLimit is { } limit)
         {
             if (ids.Length != 1) return;
             var editText = ActionButton("Edit " + setting.Label, () =>
             {
-                if (EditEquipmentText(setting.Label, setting.Value, limit) is { } text && text != setting.Value)
+                if (EditEquipmentText(setting.Label, setting.Value, limit, dialogOwner) is { } text && text != setting.Value)
                     Send("SetSetting", name: setting.Id, itemIds: ids, value: text, expected: setting.Value);
             });
             editText.IsEnabled = ready;
-            controls.Children.Add(editText);
+            destination.Children.Add(editText);
             return;
         }
         if (setting.Id == "script-operation" && ids.Length != 1) return;
@@ -883,7 +956,7 @@ internal sealed partial class GridControlPanelWindow : Window
             Margin = new Thickness(0, 8, 0, 3),
             TextWrapping = TextWrapping.Wrap
         };
-        controls.Children.Add(heading);
+        destination.Children.Add(heading);
         if (setting.Choices is { } choices)
         {
             var applicable = choices.Where(choice =>
@@ -909,19 +982,22 @@ internal sealed partial class GridControlPanelWindow : Window
                 DockPanel.SetDock(apply, Dock.Right);
                 catalogRow.Children.Add(apply);
                 catalogRow.Children.Add(options);
-                controls.Children.Add(catalogRow);
+                destination.Children.Add(catalogRow);
                 return;
             }
             var row = new WrapPanel();
+            string? current = (setting.Id, common) switch
+            {
+                ("door", "Opening") => "Open",
+                ("door", "Closing" or "Closed") => "Close",
+                _ => common
+            };
             foreach (string choice in applicable)
             {
-                var button = ActionButton(choice, () => Send("SetSetting", name: setting.Id, itemIds: ids, value: choice));
-                button.IsEnabled = ready && common != choice &&
-                    !(setting.Id == "door" && ((choice == "Open" && common == "Opening") ||
-                                               (choice == "Close" && common == "Closing")));
-                row.Children.Add(button);
+                row.Children.Add(SettingButton(choice, current == choice, ready,
+                    () => Send("SetSetting", name: setting.Id, itemIds: ids, value: choice)));
             }
-            controls.Children.Add(row);
+            destination.Children.Add(row);
             return;
         }
 
@@ -933,7 +1009,7 @@ internal sealed partial class GridControlPanelWindow : Window
         {
             string? initial = common == null ? null : double.Parse(common, CultureInfo.InvariantCulture)
                 .ToString("G", CultureInfo.CurrentCulture);
-            if (PromptName(setting.Label, initial ?? "", $"Enter a value from {min:G} to {max:G}.") is not { } input)
+            if (PromptName(setting.Label, initial ?? "", $"Enter a value from {min:G} to {max:G}.", dialogOwner) is not { } input)
                 return;
             if (!double.TryParse(input, NumberStyles.Float, CultureInfo.CurrentCulture, out var value) ||
                 !double.IsFinite(value) || value < min || value > max)
@@ -945,10 +1021,10 @@ internal sealed partial class GridControlPanelWindow : Window
             Send("SetSetting", name: setting.Id, itemIds: ids, value: value.ToString("R", CultureInfo.InvariantCulture));
         });
         edit.IsEnabled = ready;
-        controls.Children.Add(edit);
+        destination.Children.Add(edit);
     }
 
-    private string? EditEquipmentText(string title, string initial, int limit)
+    private string? EditEquipmentText(string title, string initial, int limit, Window? owner = null)
     {
         var context = report;
         var editor = new TextBox
@@ -959,7 +1035,7 @@ internal sealed partial class GridControlPanelWindow : Window
         var layout = new DockPanel { Margin = new Thickness(12) };
         var dialog = new Window
         {
-            Owner = this, Title = title, Content = layout, Width = 760, Height = 520, MinWidth = 360, MinHeight = 240,
+            Owner = owner ?? this, Title = title, Content = layout, Width = 760, Height = 520, MinWidth = 360, MinHeight = 240,
             ShowInTaskbar = false, Background = Shell, Foreground = Text, WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var commands = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -982,29 +1058,36 @@ internal sealed partial class GridControlPanelWindow : Window
         var points = report?.Items.Where(item => item.X.HasValue && item.Z.HasValue).ToArray() ?? [];
         var selected = InspectedEquipment().Select(item => item.Id).ToHashSet();
         var footprint = report?.Footprint ?? [];
-        string key = JsonSerializer.Serialize(new { footprint, map.ActualWidth, map.ActualHeight, points = points.Select(item => new { item.Id, item.X, item.Z }), selected });
+        string key = JsonSerializer.Serialize(new { footprint, map.ActualWidth, map.ActualHeight, points = points.Select(item => new { item.Id, item.Name, item.X, item.Z }), selected });
         if (key == mapKey) return;
         mapKey = key;
-        map.Children.Clear();
-        if (points.Length == 0 || map.ActualWidth <= 24 || map.ActualHeight <= 24) return;
+        mapLayer.Children.Clear();
+        if ((points.Length == 0 && footprint.Length == 0) || map.ActualWidth <= 24 || map.ActualHeight <= 24)
+        {
+            EndMapDrag();
+            map.Cursor = Cursors.Arrow;
+            fitMap.IsEnabled = false;
+            return;
+        }
         int minX = footprint.Length == 0 ? points.Min(item => item.X!.Value) : footprint.Min(box => box.MinX);
         int maxX = footprint.Length == 0 ? points.Max(item => item.X!.Value) : footprint.Max(box => box.MaxX);
         int minZ = footprint.Length == 0 ? points.Min(item => item.Z!.Value) : footprint.Min(box => box.MinZ);
         int maxZ = footprint.Length == 0 ? points.Max(item => item.Z!.Value) : footprint.Max(box => box.MaxZ);
         double scale = Math.Min((map.ActualWidth - 24) / Math.Max(1, maxX - minX + 1),
             (map.ActualHeight - 24) / Math.Max(1, maxZ - minZ + 1));
+        mapExtent = new Size((maxX - minX + 1) * scale, (maxZ - minZ + 1) * scale);
         double Left(double x) => map.ActualWidth / 2 + (x - (minX + maxX) / 2.0) * scale;
         double Top(double z) => map.ActualHeight / 2 + (z - (minZ + maxZ) / 2.0) * scale;
         foreach (var box in footprint)
         {
             var tile = new System.Windows.Shapes.Rectangle
             {
-                Width = Math.Max(1, (box.MaxX - box.MinX + 1) * scale),
-                Height = Math.Max(1, (box.MaxZ - box.MinZ + 1) * scale), Fill = Line, IsHitTestVisible = false
+                Width = (box.MaxX - box.MinX + 1) * scale,
+                Height = (box.MaxZ - box.MinZ + 1) * scale, Fill = Line, IsHitTestVisible = false
             };
             Canvas.SetLeft(tile, Left(box.MinX - .5));
             Canvas.SetTop(tile, Top(box.MinZ - .5));
-            map.Children.Add(tile);
+            mapLayer.Children.Add(tile);
         }
         foreach (var item in points.OrderBy(item => selected.Contains(item.Id)))
         {
@@ -1012,12 +1095,15 @@ internal sealed partial class GridControlPanelWindow : Window
             double size = highlight ? 9 : 5;
             var marker = new System.Windows.Shapes.Ellipse
             {
-                Width = size, Height = size, Fill = highlight ? Brushes.Gold : Muted, ToolTip = item.Name
+                Width = size, Height = size, Fill = highlight ? Brushes.Gold : Muted, ToolTip = item.Name,
+                RenderTransformOrigin = new(.5, .5), RenderTransform = mapMarkerScale
             };
             Canvas.SetLeft(marker, Left(item.X!.Value) - size / 2);
             Canvas.SetTop(marker, Top(item.Z!.Value) - size / 2);
-            map.Children.Add(marker);
+            mapLayer.Children.Add(marker);
         }
+        map.Cursor = map.IsMouseCaptured ? Cursors.SizeAll : Cursors.Hand;
+        ApplyMapView();
     }
 
     private void RenameSelectedGroup()
@@ -1071,7 +1157,7 @@ internal sealed partial class GridControlPanelWindow : Window
         Send(action, groupId: group.Id, itemIds: ids);
     }
 
-    private string? PromptName(string title, string initial, string? detail = null)
+    private string? PromptName(string title, string initial, string? detail = null, Window? owner = null)
     {
         var context = report;
         var input = new TextBox { Text = initial, MinHeight = 27, VerticalContentAlignment = VerticalAlignment.Center };
@@ -1081,7 +1167,7 @@ internal sealed partial class GridControlPanelWindow : Window
         content.Children.Add(input);
         var dialog = new Window
         {
-            Owner = this, Title = title, Content = content, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = owner ?? this, Title = title, Content = content, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Width = 380, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false, Background = Shell, Foreground = Text
         };
@@ -1106,17 +1192,22 @@ internal sealed partial class GridControlPanelWindow : Window
     private void Send(string action, string? itemId = null, string? groupId = null, string? name = null, string[]? itemIds = null, string? value = null, string[]? groupIds = null, string? expected = null, string? targetId = null)
     {
         if (report is not { } current || !live || pending != null) return;
+        if (OnRemotePage != (remoteGrid != null)) return;
+        if (remoteGrid != null && (!RemotePanelVisible || !RemoteFresh || current.RemoteToken == null ||
+            current.GridId != remoteGrid.Id || current.SeatId != remoteSeat + "|" + remoteGrid.Id)) return;
+        if (remoteGrid == null && current.RemoteToken != null) return;
+        string destination = remoteGrid == null ? commandPath : remoteBase + ".remote.control-panel-command.json";
         string id = Guid.NewGuid().ToString("N");
-        string temporary = commandPath + "." + id + ".tmp";
+        string temporary = destination + "." + id + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(commandPath)!);
             File.WriteAllText(temporary, JsonSerializer.Serialize(new
             {
-                CommandId = id, current.GridId, current.SeatId, Action = action,
+                CommandId = id, current.GridId, current.SeatId, current.RemoteToken, Action = action,
                 ItemId = itemId, GroupId = groupId, Name = name, ItemIds = itemIds ?? [], Value = value, GroupIds = groupIds ?? [], Expected = expected, TargetId = targetId
             }));
-            File.Move(temporary, commandPath);
+            File.Move(temporary, destination, overwrite: remoteGrid != null);
             pending = (id, Environment.TickCount64, current.GridId, current.SeatId);
             feedback = null;
         }

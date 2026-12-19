@@ -6,41 +6,36 @@ namespace VkbHosasControl;
 
 public partial class MainWindow
 {
-    private sealed record RateField(string Label, int Min, int Max, int Default, int Current, Action<int> Save);
-    private void EditRadarColors(Window owner, MfdCoordinator coordinator) => EditMfdColors(owner,
-        "Radar Options", "Stream rates are in updates per second. Settings are saved in the active profile.",
+    private sealed record RateField(string Label, int Current, Action<int> Save);
+    private FrameworkElement RadarOptions(MfdCoordinator coordinator, Action finish) => MfdColorsPage(finish,
+        "Radar Options", $"{MfdStreamRate.RangeLabel} New contacts are checked in batches. Existing contacts include grids, GPS and ore. Rates are saved in the active profile.",
         RadarPalette.Defaults, coordinator.Palette, colors => coordinator.SetPalette(colors), null,
-        new RateField("New Contact Stream Rate", 1, 5, 3, coordinator.RadarDiscoveryRate, value => coordinator.RadarDiscoveryRate = value),
-        new RateField("Existing Contact Stream Rate", 4, 20, 15, coordinator.RadarTrackingRate, value => coordinator.RadarTrackingRate = value));
+        new RateField("New Contact Stream Rate", coordinator.RadarDiscoveryRate, value => coordinator.RadarDiscoveryRate = value),
+        new RateField("Existing Contact Stream Rate", coordinator.RadarTrackingRate, value => coordinator.RadarTrackingRate = value));
 
-    private void EditLandingColors(Window owner, MfdCoordinator coordinator)
+    private FrameworkElement LandingOptions(MfdCoordinator coordinator, Action finish)
     {
         if (coordinator.LandingGrid is not { } grid)
         {
-            MessageBox.Show(owner, "Enter a grid seat to choose its Landing Assist options.", "Landing Assist MFD Options");
-            return;
+            var panel = MfdSetupWindow.Options("Landing Assist MFD Options");
+            panel.Children.Add(new TextBlock { Text = "Enter a grid seat to choose its Landing Assist options.", TextWrapping = TextWrapping.Wrap });
+            return MfdSetupWindow.Scroll(panel);
         }
         var settings = coordinator.LandingForGrid(grid);
-        EditMfdColors(owner, "Landing Assist MFD Options", "Stream rate is in updates per second. Settings are saved for this grid.",
+        return MfdColorsPage(finish, "Landing Assist MFD Options", $"{MfdStreamRate.RangeLabel} Settings are saved for this grid.",
             LandingSettings.Defaults, settings.Colors, colors =>
             {
                 settings.Colors = colors;
-                coordinator.LandingColorsChanged();
+                coordinator.MotionSettingsChanged();
             }, settings,
-            new RateField("Stream Rate", 5, 20, 10, settings.StreamRate, value => settings.StreamRate = value));
+            new RateField("Stream Rate", settings.StreamRate, value => settings.StreamRate = value));
     }
 
-    private void EditMfdColors(Window owner, string title, string description, IReadOnlyDictionary<string, string> defaults,
+    private FrameworkElement MfdColorsPage(Action finish, string title, string description, IReadOnlyDictionary<string, string> defaults,
         IReadOnlyDictionary<string, string>? current, Action<Dictionary<string, string>> save,
         LandingSettings? landing, params RateField[] rates)
     {
-        var panel = new StackPanel { Margin = new Thickness(20) };
-        var dialog = new Window
-        {
-            Owner = owner, Title = title, Content = panel,
-            Width = 445, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Background, Foreground = Foreground
-        };
+        var panel = MfdSetupWindow.Options(title);
         panel.Children.Add(new TextBlock
         {
             Text = description,
@@ -50,7 +45,8 @@ public partial class MainWindow
         foreach (var rate in rates)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
-            var options = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(rate.Min, rate.Max - rate.Min + 1), SelectedItem = Math.Clamp(rate.Current, rate.Min, rate.Max) };
+            var options = new ComboBox { Width = 72, ItemsSource = Enumerable.Range(MfdStreamRate.MinimumHz,
+                MfdStreamRate.MaximumHz - MfdStreamRate.MinimumHz + 1), SelectedItem = MfdStreamRate.Clamp(rate.Current) };
             row.Children.Add(new Label { Content = rate.Label, Target = options, Foreground = Brushes.White, Width = 236 });
             row.Children.Add(options);
             panel.Children.Add(row);
@@ -114,27 +110,28 @@ public partial class MainWindow
         var footer = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
         var reset = new Button { Content = "Reset to Defaults", Margin = new Thickness(0, 0, 7, 0) };
         var apply = new Button { Content = "Apply Options", IsDefault = true, Margin = new Thickness(0, 0, 7, 0) };
-        var cancel = new Button { Content = "Cancel", IsCancel = true };
+        var cancel = MfdSetupWindow.Cancel(finish);
         reset.Click += (_, _) =>
         {
             foreach (var (key, hex) in fields) hex.Text = defaults[key];
-            foreach (var (field, options) in rateControls) options.SelectedItem = field.Default;
-            if (thrustPercent != null) thrustPercent.Text = "5";
+            foreach (var (_, options) in rateControls) options.SelectedItem = MfdStreamRate.DefaultHz;
+            if (thrustPercent != null) thrustPercent.Text = LandingSettings.DefaultThrustPercent.ToString();
             if (showLockable != null) showLockable.IsChecked = true;
         };
-        apply.Click += (_, _) =>
+        bool ApplyOptions()
         {
+            error.Text = "";
             if (fields.Any(pair => !IsHexColor(pair.Value.Text)))
             {
                 error.Text = "Enter six hexadecimal digits after # for each color.";
-                return;
+                return false;
             }
             if (landing != null && thrustPercent != null)
             {
-                if (!int.TryParse(thrustPercent.Text, out int percent) || percent is < 1 or > 100)
+                if (!LandingSettings.TryPercent(thrustPercent.Text, out int percent))
                 {
                     error.Text = "Enter a whole thrust limit percentage from 1 to 100.";
-                    return;
+                    return false;
                 }
                 landing.ThrustLimitPercent = percent;
                 landing.HighlightLockable = showLockable?.IsChecked == true;
@@ -142,11 +139,14 @@ public partial class MainWindow
             foreach (var (field, options) in rateControls)
                 if (options.SelectedItem is int value) field.Save(value);
             save(fields.ToDictionary(pair => pair.Key, pair => pair.Value.Text.ToUpperInvariant()));
-            dialog.DialogResult = true;
-        };
+            FlushMfdLayout();
+            RefreshDashboard();
+            return true;
+        }
+        apply.Click += (_, _) => { if (ApplyOptions()) finish(); };
         footer.Children.Add(reset); footer.Children.Add(apply); footer.Children.Add(cancel);
         panel.Children.Add(footer);
-        dialog.ShowDialog();
+        return MfdSetupWindow.Scroll(panel, ApplyOptions);
     }
 
     private static bool IsHexColor(string value) =>

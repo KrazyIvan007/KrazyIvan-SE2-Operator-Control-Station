@@ -1,0 +1,85 @@
+<UserControl x:Class="VkbHosasControl.LcdVideosPage" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Background="{StaticResource Shell}" Foreground="{StaticResource Text}" AllowDrop="True" PreviewDrop="DropFiles" PreviewDragOver="DragFiles">
+ <UserControl.Resources>
+  <Style x:Key="Card" TargetType="Border">
+   <Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="Padding" Value="14"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="6"/>
+  </Style>
+ </UserControl.Resources>
+ <ScrollViewer x:Name="Viewport" Margin="16,12" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+  <Grid Width="{Binding ViewportWidth,ElementName=Viewport}" Height="{Binding ViewportHeight,ElementName=Viewport}" MinWidth="820" MinHeight="585">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,12">
+    <Button DockPanel.Dock="Right" Content="Import Videos…" Click="Browse" Background="#165571" BorderBrush="#4BABC9" Padding="16,8"/>
+    <StackPanel><TextBlock Text="LCD Videos" FontSize="22" FontWeight="SemiBold"/>
+     <TextBlock x:Name="ProfileCaption" Text="Video library" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/></StackPanel>
+   </DockPanel>
+   <Border Grid.Row="1" Style="{StaticResource Card}" Margin="0,0,0,10">
+    <DockPanel>
+     <TextBlock Text="Library folder" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0">
+      <Button Content="Add Folder…" Click="AddFolder"/><Button Content="Remove Folder" Margin="6,0" Click="RemoveFolder"/>
+      <Button Content="Refresh" Click="Reload"/>
+     </StackPanel>
+     <ComboBox x:Name="Folder" SelectionChanged="ChooseFolder"/>
+    </DockPanel>
+   </Border>
+   <Grid Grid.Row="2">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="0.84*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.25*"/></Grid.ColumnDefinitions>
+    <Border Style="{StaticResource Card}">
+     <DockPanel>
+      <UniformGrid DockPanel.Dock="Top" Columns="2">
+       <Button x:Name="Library" Content="Video Library" Click="ShowLibrary" Padding="6"/>
+       <Button x:Name="History" Content="Load History" Click="ShowHistory" Padding="6" Margin="5,0,0,0"/>
+      </UniformGrid>
+      <DockPanel DockPanel.Dock="Top" Margin="0,10,0,8"><TextBlock Text="Search" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBox x:Name="Query" Padding="5" TextChanged="Search"/></DockPanel>
+      <TextBlock DockPanel.Dock="Top" Text="Drop MP4, MOV, M4V, AVI or WMV files here. Playback depends on Windows codecs." TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
+      <Button DockPanel.Dock="Bottom" x:Name="Forget" Content="Remove from History" Click="ForgetFile" Margin="0,8,0,0"/>
+      <Grid>
+       <ListBox x:Name="Videos" Background="#0B1623" Foreground="White" BorderBrush="{StaticResource Line}" SelectionChanged="ChooseVideo" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <ListBox.ItemTemplate><DataTemplate>
+         <StackPanel ToolTip="{Binding Path}" Margin="6,6">
+          <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="White" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding Folder}" Foreground="#C4DEEE" FontSize="11" TextTrimming="CharacterEllipsis"/>
+         </StackPanel>
+        </DataTemplate></ListBox.ItemTemplate>
+       </ListBox>
+       <TextBlock x:Name="Empty" Text="Add a folder or import a video" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <Border Grid.Column="2" Style="{StaticResource Card}">
+     <DockPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9"><TextBlock Text="Target LCD" VerticalAlignment="Center" Margin="0,0,8,0"/><ComboBox x:Name="Screen" DisplayMemberPath="Title" SelectionChanged="ChangedTarget"/></DockPanel>
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,7,0,0">
+       <DockPanel>
+        <TextBlock x:Name="Time" DockPanel.Dock="Right" Text="00:00 / 00:00" Margin="8,0,0,0" VerticalAlignment="Center"/>
+        <Slider x:Name="Seek" ValueChanged="Scrub" IsMoveToPointEnabled="True"/>
+       </DockPanel>
+       <WrapPanel Margin="0,6,0,8">
+        <Button x:Name="Play" Click="TogglePlay" Content="Play" MinWidth="66"/>
+        <Button x:Name="Reset" Content="Restart" Click="Restart" Margin="5,0,8,0"/>
+        <CheckBox x:Name="Repeat" Content="Loop preview" VerticalAlignment="Center"/>
+        <CheckBox x:Name="Mute" Content="Mute preview" Margin="10,0,0,0" VerticalAlignment="Center" IsChecked="True" Click="ChangeMute"/>
+       </WrapPanel>
+       <Separator Margin="0,0,0,6"/>
+       <TextBlock Text="Single Player · OCS video playback" Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
+       <WrapPanel Margin="0,7,0,5">
+        <ComboBox x:Name="Fit" Width="106" SelectedIndex="0" SelectionChanged="ChangedTarget"><ComboBoxItem Content="Fit"/><ComboBoxItem Content="Fill &amp; crop"/></ComboBox>
+        <ComboBox x:Name="Length" Width="57" Margin="8,0,4,0"/><TextBlock Text="sec" VerticalAlignment="Center"/>
+        <ComboBox x:Name="Fps" Width="57" Margin="9,0,4,0" ToolTip="Target playback rate. Use 24 for smooth motion or 12 to reduce memory use."/><TextBlock Text="fps" VerticalAlignment="Center"/>
+       </WrapPanel>
+       <DockPanel><TextBlock Text="Start cue" VerticalAlignment="Center" Margin="0,0,8,0"/><ComboBox x:Name="Sound" DisplayMemberPath="Name"/></DockPanel>
+       <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,6,0,6" Foreground="{StaticResource Muted}" Text="Loops up to 4 seconds from the playhead. Choose 24 fps for smooth motion. The optional sound block plays its own cue once."/>
+       <Button x:Name="Apply" Content="Apply loop to LCD" Click="ApplyClip" Background="#175977"/>
+      </StackPanel>
+      <Grid Background="#08111C" MinHeight="76"><Image x:Name="Preview" Stretch="Uniform"/><TextBlock x:Name="Placeholder" Text="Select a video to preview" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{StaticResource Muted}"/></Grid>
+     </DockPanel>
+    </Border>
+   </Grid>
+   <TextBlock Grid.Row="3" x:Name="Notice" Foreground="{StaticResource Accent}" Margin="0,9,0,0" MinHeight="18" TextWrapping="Wrap"/>
+  </Grid>
+ </ScrollViewer>
+</UserControl>

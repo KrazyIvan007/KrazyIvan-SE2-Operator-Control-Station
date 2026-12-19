@@ -19,6 +19,8 @@ internal sealed class MfdDisplaySettings
     public double? Top { get; set; }
     public double Width { get; set; } = 570;
     public double Height { get; set; } = 410;
+    public WindowDisplayLocation? Monitor { get; set; }
+    public bool Maximized { get; set; }
     public double Opacity { get; set; } = 1;
     public bool AlwaysOnTop { get; set; }
     public bool ShowBezel { get; set; }
@@ -29,6 +31,16 @@ internal sealed class MfdDisplaySettings
     public bool RadarShowRadio { get; set; } = true;
     public int GroundRadarRangeKm { get; set; } = 1;
     public int? GroundRadarRangeMeters { get; set; }
+    public bool TopoSpaceCloseUp { get; set; }
+    internal int TopoRange(bool space) => space && TopoSpaceCloseUp ? 100 :
+        GroundRadarRangeMeters == 500 ? 500 : Math.Clamp(GroundRadarRangeMeters / 1000 ?? GroundRadarRangeKm, 1, 10) * 1000;
+    public int AsteroidStyle { get; set; }
+    public bool TopoDockingView { get; set; } = true;
+    public bool TopoManualDocking { get; set; }
+    public DockingCameraView? DockingCamera { get; set; }
+    // Keep a live LCD's camera while its source MFD is hidden. Never write this to a seat template.
+    internal bool ManualDockingActive { get; set; }
+    internal DockingCameraView? LiveDockingCamera { get; set; }
     public string TargetReadout { get; set; } = "Crosshair";
     public int TargetAngle { get; set; } = 30;
     public RadarContactKinds RadarContacts { get; set; } = RadarContactKinds.All;
@@ -40,7 +52,7 @@ internal sealed class MfdDisplaySettings
 
 internal sealed partial class MfdDisplayWindow : Window
 {
-    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar", "Ground Radar", "Combat", "Mining", "Connected Grids", "Radio", "GPS", "Boost", "Landing Assist"];
+    internal static readonly string[] Pages = ["Damage", "Cargo", "Systems", "Radar", "Ground Radar", "Combat", "Mining", "Connected Grids", "Radio", "Boost", "Landing Assist", "Autopilot"];
     internal static readonly int[] RadarRanges = [100, 250, 500, 1000, 2000, 5000, 10000, 20000];
     internal static readonly Brush Ink = ColorBrush("#E0F1F9");
     internal static readonly Brush Muted = ColorBrush("#91ADBF");
@@ -70,8 +82,8 @@ internal sealed partial class MfdDisplayWindow : Window
     private Button? tabsRight;
     private readonly UniformGrid leftButtons = new() { Columns = 1 };
     private readonly UniformGrid rightButtons = new() { Columns = 1 };
-    private readonly ScrollViewer leftTabs = SideTabScroll(new Thickness(0, 0, 5, 0));
-    private readonly ScrollViewer rightTabs = SideTabScroll(new Thickness(5, 0, 0, 0));
+    private readonly ScrollViewer leftTabs = SideTabScroll();
+    private readonly ScrollViewer rightTabs = SideTabScroll();
     private readonly TextBlock nameText = Label("", Ink, 15);
     private readonly TextBlock connectionText = Label("", Muted, 12);
     private readonly Dictionary<string,Button> pageButtons = [];
@@ -82,25 +94,35 @@ internal sealed partial class MfdDisplayWindow : Window
     private JsonElement? frame;
     private string connection = "";
     private string? lastPageKey;
-    internal string? ActiveTelemetryPage => IsVisible && WindowState != WindowState.Minimized ? settings.Page : null;
+    private string? lastDamageSeat;
+    private long lastDamageAt;
+    private readonly IReadOnlyDictionary<string, MfdPageOption>? pageOptions;
+    private readonly Button pageOptionsButton;
+    internal event Action? MotionDemandChanged;
+    internal string? ActiveTelemetryPage => IsVisible && WindowState != WindowState.Minimized &&
+        !(settings.Page == "Ground Radar" && groundRadar.IsMouseCaptured) ? settings.Page : null;
 
     public MfdDisplayWindow(int number,MfdDisplaySettings settings,Action changed,Func<IReadOnlyDictionary<string,string>?>? readPalette = null, MfdNavigation? navigation = null,
-        MfdBoostPreferences? boostPreferences = null, Action? saveBoostPreferences = null)
+        MfdBoostPreferences? boostPreferences = null, Action? saveBoostPreferences = null,
+        IReadOnlyDictionary<string, MfdPageOption>? pageOptions = null)
     {
         Resources.MergedDictionaries.Add(new ResourceDictionary
         {
             Source = new Uri("/KrazyIvan.SE2Controls;component/MfdScrollbars.xaml", UriKind.Relative)
         });
         this.settings = settings;
+        this.pageOptions = pageOptions;
+        groundRadar.SetDefaultDockingCamera(settings.DockingCamera);
         cockpitSlot = number;
         this.changed = changed;
         this.navigation = navigation;
+        lcdPalette = readPalette;
         this.boostPreferences = boostPreferences;
         this.saveBoostPreferences = saveBoostPreferences;
         settings.HiddenCargoKinds ??= [];
         settings.ExpandedRows ??= [];
         settings.PageScrollOffsets ??= [];
-        if (!Pages.Contains(settings.Page)) settings.Page = Pages[0];
+        if (!Pages.Contains(settings.Page)) settings.Page = settings.Page == "GPS" ? "Autopilot" : Pages[0];
         if (settings.TargetReadout is not ("Crosshair" or "Ship Forward" or "Off"))
             settings.TargetReadout = "Crosshair";
         settings.TargetAngle = Math.Clamp(settings.TargetAngle, 5, 45);
@@ -115,11 +137,9 @@ internal sealed partial class MfdDisplayWindow : Window
         FontFamily = new FontFamily("Segoe UI");
         MinWidth = 340;
         MinHeight = 250;
-        Width = Bounded(settings.Width,MinWidth,Math.Max(MinWidth,SystemParameters.VirtualScreenWidth),570);
-        Height = Bounded(settings.Height,MinHeight,Math.Max(MinHeight,SystemParameters.VirtualScreenHeight),410);
         Opacity = Bounded(settings.Opacity,.3,1,1);
         Topmost = settings.AlwaysOnTop;
-        SetPosition(number);
+        bool restoreMaximized = SetPosition(number) && settings.Maximized;
         WindowChrome.SetWindowChrome(this,new WindowChrome { CaptionHeight=0, GlassFrameThickness=new Thickness(0),
             ResizeBorderThickness=new Thickness(7), CornerRadius=new CornerRadius(0), UseAeroCaptionButtons=false });
 
@@ -128,6 +148,25 @@ internal sealed partial class MfdDisplayWindow : Window
         var close = Button("×","Close this MFD",(_,_)=>Close());
         DockPanel.SetDock(close,Dock.Right);
         header.Children.Add(close);
+        void ToggleMaximize() => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        var maximize = Button("□", "Maximize this MFD on its monitor", (_, _) => ToggleMaximize());
+        DockPanel.SetDock(maximize, Dock.Right);
+        header.Children.Add(maximize);
+        pageOptionsButton = Button("Settings", "Open settings for this page", (_, _) =>
+        {
+            if (this.pageOptions?.GetValueOrDefault(settings.Page) is { } option) option.Open();
+        });
+        DockPanel.SetDock(pageOptionsButton, Dock.Right);
+        header.Children.Add(pageOptionsButton);
+        void UpdateMaximizeButton()
+        {
+            bool maximized = WindowState == WindowState.Maximized;
+            maximize.Content = maximized ? "❐" : "□";
+            string label = maximized ? "Restore this MFD to its previous size" : "Maximize this MFD on its monitor";
+            maximize.ToolTip = label;
+            System.Windows.Automation.AutomationProperties.SetName(maximize, label);
+        }
+        UpdateMaximizeButton();
         var title = new DockPanel { Margin = new Thickness(8, 3, 6, 3), Background = Brushes.Transparent };
         var numberText = Label($"MFD {number}", Accent, 11);
         numberText.Margin = new Thickness(10, 0, 10, 0);
@@ -142,7 +181,8 @@ internal sealed partial class MfdDisplayWindow : Window
         var nameWidth = new GridNameFit { Child = nameText, VerticalAlignment = VerticalAlignment.Center };
         title.Children.Add(nameWidth);
         title.MouseLeftButtonDown+=(_,e)=> {
-            if (e.ButtonState==MouseButtonState.Pressed) DragMove();
+            if (e.ClickCount == 2) { ToggleMaximize(); e.Handled = true; }
+            else if (e.ButtonState == MouseButtonState.Pressed && WindowState == WindowState.Normal) DragMove();
         };
         header.Children.Add(title);
         DockPanel.SetDock(header,Dock.Top);
@@ -170,6 +210,7 @@ internal sealed partial class MfdDisplayWindow : Window
         pageLayout.Children.Add(horizontalNavigation);
         pageLayout.Children.Add(leftTabs);
         pageLayout.Children.Add(rightTabs);
+        SetupSideDividers();
         pageLayout.Children.Add(pageContent);
         layout.Children.Add(pageLayout);
         RefreshPageButtons();
@@ -192,8 +233,27 @@ internal sealed partial class MfdDisplayWindow : Window
         saveLayout.Tick+=(_,_)=>FlushLayout();
         LocationChanged+=(_,_)=>QueueLayout();
         SizeChanged+=(_,_)=>QueueLayout();
-        Closed+=(_,_)=>{ radar.Stop(); FlushLayout(); };
+        StateChanged += (_, _) => { UpdateMaximizeButton(); QueueLayout(); UpdateRadarActivity(); };
+        Loaded += (_, _) =>
+        {
+            if (!restoreMaximized) return;
+            restoreMaximized = false;
+            WindowState = WindowState.Maximized;
+        };
+        Closing += (_, _) => FlushLayout();
+        IsVisibleChanged += (_, _) => UpdateRadarActivity();
+        groundRadar.IsMouseCapturedChanged += (_, _) => MotionDemandChanged?.Invoke();
+        Closed+=(_,_)=>radar.Stop();
         Refresh(null,"Waiting for Space Engineers 2");
+    }
+
+    private void UpdateRadarActivity()
+    {
+        if (!IsVisible || WindowState == WindowState.Minimized) homeReveal = null;
+        if (ActiveTelemetryPage == "Radar" && ReferenceEquals(pageContent.Content, radar)) radar.Start();
+        else radar.Stop();
+        groundRadar.SetWindowVisible(IsVisible && WindowState != WindowState.Minimized);
+        MotionDemandChanged?.Invoke();
     }
 
     internal void RefreshBezel()
@@ -207,9 +267,9 @@ internal sealed partial class MfdDisplayWindow : Window
         bezel.Apply(settings.ShowBezel, settings.BezelStyle);
     }
 
-    private static ScrollViewer SideTabScroll(Thickness margin) => new()
+    private static ScrollViewer SideTabScroll() => new()
     {
-        Width = 64, VerticalAlignment = VerticalAlignment.Top, Margin = margin,
+        VerticalAlignment = VerticalAlignment.Top,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         Focusable = false
     };
@@ -277,6 +337,9 @@ internal sealed partial class MfdDisplayWindow : Window
         horizontalNavigation.Visibility = left || right ? Visibility.Collapsed : Visibility.Visible;
         leftTabs.Visibility = left ? Visibility.Visible : Visibility.Collapsed;
         rightTabs.Visibility = right ? Visibility.Visible : Visibility.Collapsed;
+        leftDivider.Visibility = leftTabs.Visibility;
+        rightDivider.Visibility = rightTabs.Visibility;
+        FitSideButtons();
         horizontalButtons.Children.Clear();
         leftButtons.Children.Clear();
         rightButtons.Children.Clear();
@@ -288,7 +351,9 @@ internal sealed partial class MfdDisplayWindow : Window
             bool side = target != horizontalButtons;
             button.MinHeight = side ? 22 : 0;
             button.Margin = side ? new Thickness(0, 0, 0, 1) : new Thickness(1);
-            ((TextBlock)button.Content).Text = Pages[i] == "Connected Grids" ? "Docked" : PageTitle(Pages[i]);
+            var label = (TextBlock)button.Content;
+            label.Text = ButtonTitle(Pages[i]);
+            label.TextWrapping = side ? TextWrapping.WrapWithOverflow : TextWrapping.Wrap;
             button.ToolTip = PageTitle(Pages[i]);
             target.Children.Add(button);
         }
@@ -297,6 +362,7 @@ internal sealed partial class MfdDisplayWindow : Window
 
     // Keep the saved page and telemetry key stable across versions.
     private static string PageTitle(string page) => page == "Ground Radar" ? "Topo Radar" : page;
+    private static string ButtonTitle(string page) => page == "Connected Grids" ? "Docked" : PageTitle(page);
 
     internal bool HasPageButtonsAt(MfdPageButtonPosition position) => position switch
     {
@@ -341,6 +407,8 @@ internal sealed partial class MfdDisplayWindow : Window
                 RefreshPageButtons();
                 horizontalTabs.ScrollToHorizontalOffset(0);
                 UpdateLayout();
+                if (leftDivider.IsVisible || rightDivider.IsVisible)
+                    throw new InvalidOperationException("Unexpected side divider on horizontal MFD.");
                 if (tabsRight is not { IsEnabled: true, Visibility: Visibility.Visible } || horizontalTabs.ScrollableWidth <= 0)
                     throw new InvalidOperationException("Compact horizontal MFD tabs cannot scroll to hidden pages.");
                 CapturePreview(path + $".compact-tabs-{position}.png");
@@ -383,23 +451,27 @@ internal sealed partial class MfdDisplayWindow : Window
         CapturePreview(path);
     }
 
-    private void SetPosition(int number)
+    private bool SetPosition(int number)
     {
         var left=settings.Left;
         var top=settings.Top;
-        var minX=SystemParameters.VirtualScreenLeft;
-        var minY=SystemParameters.VirtualScreenTop;
-        if (left is double x && top is double y && double.IsFinite(x) && double.IsFinite(y)
-            && x+Width>minX+36 && x<minX+SystemParameters.VirtualScreenWidth-36
-            && y>=minY && y<minY+SystemParameters.VirtualScreenHeight-28)
+        if (left is double x && top is double y && double.IsFinite(x) && double.IsFinite(y) &&
+            double.IsFinite(settings.Width) && double.IsFinite(settings.Height) &&
+            settings.Width >= MinWidth && settings.Height >= MinHeight &&
+            WindowMonitors.Restore(new Rect(x, y, settings.Width, settings.Height), settings.Monitor) is { } bounds)
         {
-            Left=x;
-            Top=y;
-            return;
+            Width = bounds.Width;
+            Height = bounds.Height;
+            Left = bounds.Left;
+            Top = bounds.Top;
+            return true;
         }
         var work=SystemParameters.WorkArea;
+        Width = Math.Max(MinWidth, Math.Min(570, work.Width));
+        Height = Math.Max(MinHeight, Math.Min(410, work.Height));
         Left=work.Left+Math.Max(0,Math.Min(24+30*(number-1),work.Width-Width));
         Top=work.Top+Math.Max(0,Math.Min(24+30*(number-1),work.Height-Height));
+        return false;
     }
 
     private void QueueLayout()
@@ -412,12 +484,18 @@ internal sealed partial class MfdDisplayWindow : Window
     internal void FlushLayout()
     {
         saveLayout.Stop();
-        if (!double.IsFinite(Left) || !double.IsFinite(Top)) return;
-        if (settings.Left==Left && settings.Top==Top && settings.Width==Width && settings.Height==Height) return;
-        settings.Left=Left;
-        settings.Top=Top;
-        settings.Width=Width;
-        settings.Height=Height;
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        if (bounds.IsEmpty || !double.IsFinite(bounds.Left) || !double.IsFinite(bounds.Top)) return;
+        bool maximized = WindowState == WindowState.Maximized;
+        var monitor = WindowMonitors.Locate(bounds);
+        if (settings.Left == bounds.Left && settings.Top == bounds.Top && settings.Width == bounds.Width &&
+            settings.Height == bounds.Height && settings.Maximized == maximized && settings.Monitor == monitor) return;
+        settings.Left = bounds.Left;
+        settings.Top = bounds.Top;
+        settings.Width = bounds.Width;
+        settings.Height = bounds.Height;
+        settings.Maximized = maximized;
+        settings.Monitor = monitor;
         changed();
     }
 
@@ -447,6 +525,7 @@ internal sealed partial class MfdDisplayWindow : Window
     private void SetPage(string page)
     {
         if (settings.Page==page) return;
+        homeReveal = null;
         settings.Page=page;
         lastPageKey=null;
         DrawPage();
@@ -495,6 +574,7 @@ internal sealed partial class MfdDisplayWindow : Window
 
     public void Refresh(JsonElement? telemetry,string message)
     {
+        if (telemetry == null) homeReveal = null;
         frame=telemetry;
         connection=message;
         var ship=String(telemetry,"Ship");
@@ -508,6 +588,10 @@ internal sealed partial class MfdDisplayWindow : Window
 
     private void DrawPage()
     {
+        var option = pageOptions?.GetValueOrDefault(settings.Page);
+        pageOptionsButton.Visibility = option == null ? Visibility.Collapsed : Visibility.Visible;
+        pageOptionsButton.ToolTip = option?.Title;
+        System.Windows.Automation.AutomationProperties.SetName(pageOptionsButton, option?.Title ?? "Page Options");
         RefreshCockpitStreamControls();
         foreach (var (name,button) in pageButtons)
         {
@@ -540,9 +624,9 @@ internal sealed partial class MfdDisplayWindow : Window
         {
             switch (settings.Page)
             {
-                case "GPS" when Member(navigationFrame, "Gps") is { ValueKind: JsonValueKind.Object }:
+                case "Autopilot":
                     radar.Stop();
-                    DrawGps(navigationFrame);
+                    DrawAutopilot(navigationFrame);
                     return;
                 case "Radio":
                     radar.Stop();
@@ -564,7 +648,7 @@ internal sealed partial class MfdDisplayWindow : Window
             if (!ReferenceEquals(pageContent.Content,radar)) pageContent.Content=radar;
             lastPageKey=null;
             radar.Update(frame, navigation?.Selected(NavigationWorld(frame)), RadarMotionForFrame());
-            radar.Start();
+            if (ActiveTelemetryPage == "Radar") radar.Start();
             return;
         }
 
@@ -573,7 +657,22 @@ internal sealed partial class MfdDisplayWindow : Window
         switch (settings.Page)
         {
             case "Damage":
-                if (IsNew("Damage",snapshot,"Top","Side","Damaged","Missing","Blocks","Damage"))
+                // A seated grid must have at least the seat itself. An empty sample can
+                // arrive while demand changes. Never flash a false all-clear on that frame.
+                string seatId=String(snapshot,"SeatId");
+                if (Number(snapshot,"Blocks")>0)
+                {
+                    lastDamageSeat=seatId;
+                    lastDamageAt=Environment.TickCount64;
+                }
+                else if (seatId.Length>0 && seatId==lastDamageSeat && Bool(snapshot,"SeatOccupied")==true &&
+                    lastPageKey?.StartsWith("Damage|",StringComparison.Ordinal)==true &&
+                    Environment.TickCount64-lastDamageAt<2500)
+                {
+                    connectionText.Text="Holding last damage scan";
+                    break;
+                }
+                if (IsNew("Damage",snapshot,"Top","Side","Damaged","Missing","Blocks","Damage","SeatId"))
                     pageContent.Content=Damage(snapshot);
                 break;
             case "Cargo":
@@ -684,7 +783,7 @@ internal sealed partial class MfdDisplayWindow : Window
     }
     internal static TextBlock Label(string text,Brush brush,double size) =>
         new() { Text=text,Foreground=brush,FontSize=size,Margin=new Thickness(0,0,0,4),TextWrapping=TextWrapping.Wrap };
-    private static void Add(Panel target,string text,Brush color,double size=13) => target.Children.Add(Label(text,color,size));
+    internal static void Add(Panel target,string text,Brush color,double size=13) => target.Children.Add(Label(text,color,size));
 
     internal static Button Button(string text,string tip,RoutedEventHandler clicked)
     {

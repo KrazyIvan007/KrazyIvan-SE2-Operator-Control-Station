@@ -81,3 +81,8 @@ All files below are generated placeholders in this review tree. Review provenanc
 - `VkbHosasControl/Assets/WheelG920.jpg`
 - `VkbHosasControl/Assets/WheelG923PS.jpg`
 - `VkbHosasControl/Assets/WheelG923Xbox.jpg`
+- `VkbHosasControl/Assets/HomeEngineerMale.png`
+- `VkbHosasControl/Assets/HomeEngineerFemale.png`
+
+Both Home portraits use the public engineer placeholder. ManualImages contains documentation examples.
+See Assets/MusicCredits.txt in the desktop project for the Home music credits.

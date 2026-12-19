@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Xml.Linq;
+using System.Text.Json;
 
 namespace VkbHosasControl;
 
@@ -54,14 +55,20 @@ internal static class Installation
     private static string StandaloneScript => Path.Combine(StandaloneFolder, "launch-standalone.ps1");
     internal static bool HasStandaloneLauncher => File.Exists(StandaloneScript);
 
-    public static async Task LaunchStandalone(bool multiplayerPlaytest = false)
+    public static async Task LaunchStandalone(bool multiplayerPlaytest = false, IEnumerable<string>? selectedPlugins = null)
     {
         if (Se2PlLaunch.HasSteamWrapper(multiplayerPlaytest ? "5568860" : Se2PlLaunch.GameId))
-            throw new InvalidOperationException("Remove the SE2PL wrapper from this edition’s Steam Launch Options before launching standalone.");
-        if (!HasStandaloneLauncher) throw new FileNotFoundException("Install the optional Standalone plugin pack.", StandaloneScript);
+            throw new InvalidOperationException("Remove the SE2PL wrapper from this edition’s Steam Launch Options before launching SE2 directly.");
+        if (!HasStandaloneLauncher) throw new FileNotFoundException("Run SE2OCS Setup again to restore the direct-launch files.", StandaloneScript);
         var info = PowerShell(StandaloneScript, redirect: true);
         info.WorkingDirectory = StandaloneFolder;
         if (multiplayerPlaytest) info.ArgumentList.Add("-MultiplayerPlaytest");
+        var plugins = selectedPlugins?.ToArray() ?? [];
+        if (plugins.Length > 0)
+        {
+            info.ArgumentList.Add("-UsePluginSelections");
+            info.Environment["SE2OCS_PLUGIN_SELECTIONS"] = JsonSerializer.Serialize(plugins);
+        }
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start the SE2 launcher.");
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();

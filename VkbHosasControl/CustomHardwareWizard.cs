@@ -76,9 +76,10 @@ internal sealed class CustomHardwareWizard : Window
     internal string ModelName { get; private set; } = "";
     internal string? PhotoPath { get; private set; }
     internal bool PhotoRemoved { get; private set; }
+    internal bool SaveProfile { get; private set; }
     internal IReadOnlyList<InputRow> Inputs { get; private set; } = [];
 
-    internal CustomHardwareWizard(string suggestedName, IEnumerable<InputRow> detected, BitmapSource? existingPhoto = null)
+    internal CustomHardwareWizard(string suggestedName, IEnumerable<InputRow> detected, BitmapSource? existingPhoto = null, Guid? deviceId = null)
     {
         rows = detected.Select(row => new EditableInput(row)).ToArray();
         Title = "Add custom hardware";
@@ -105,16 +106,20 @@ internal sealed class CustomHardwareWizard : Window
         AutomationProperties.SetName(name,"Model name");
         naming.Children.Add(name);
         intro.Children.Add(naming);
+        if (deviceId is Guid instance) intro.Children.Add(new HardwareFeedbackTest(this, instance));
         DockPanel.SetDock(intro,Dock.Top);
         shell.Children.Add(intro);
 
         var footer = new DockPanel { Margin=new Thickness(0,14,0,0), LastChildFill=true };
         var actions = new StackPanel { Orientation=Orientation.Horizontal };
         var cancel = new Button { Content="Cancel", IsCancel=true, MinWidth=78, Margin=new Thickness(0,0,6,0) };
-        var finish = new Button { Content="Create hardware", IsDefault=true, MinWidth=135 };
-        finish.Click += (_,_) => Finish();
+        var finish = new Button { Content="Create hardware", IsDefault=true, MinWidth=135, Margin=new Thickness(0,0,6,0) };
+        finish.Click += (_,_) => { SaveProfile = false; Finish(); };
+        var save = new Button { Content=MainWindow.ProfileSaveLabel, ToolTip="Create hardware and save the current profile." };
+        save.Click += (_,_) => { SaveProfile = true; Finish(); };
         actions.Children.Add(cancel);
         actions.Children.Add(finish);
+        actions.Children.Add(save);
         DockPanel.SetDock(actions,Dock.Right);
         footer.Children.Add(actions);
         status.Margin = new Thickness(0,0,12,0);

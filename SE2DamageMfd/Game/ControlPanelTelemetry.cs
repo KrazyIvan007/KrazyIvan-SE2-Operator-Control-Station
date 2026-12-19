@@ -6,6 +6,8 @@ using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
 using Keen.VRage.Core;
+using Keen.VRage.Core.Game.Data;
+using Keen.VRage.Library.Mathematics;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Extensions;
 using Keen.VRage.Library.Localization;
@@ -18,12 +20,14 @@ internal sealed record ControlPanelItem(string Id, string Name, string Type, str
 internal sealed record ControlPanelGroup(string Id, string Name, string[] ItemIds, string? ParentId);
 internal sealed record ControlPanelFootprint(int MinX, int MinZ, int MaxX, int MaxZ);
 internal sealed record ControlPanelReport(string GridId, string SeatId, ControlPanelItem[] Items,
-    ControlPanelGroup[] Groups, string? LastCommandId, string? LastCommandError, ControlPanelFootprint[] Footprint, ControlPanelToolbarAction[] ToolbarActions);
+    ControlPanelGroup[] Groups, string? LastCommandId, string? LastCommandError, ControlPanelFootprint[] Footprint,
+    ControlPanelToolbarAction[] ToolbarActions, string? RemoteToken = null);
 
 internal static class ControlPanelTelemetry
 {
     private sealed record Command(string? CommandId, string? GridId, string? SeatId,
-        string? Action, string? ItemId, string? GroupId, string? Name, string[]? ItemIds, string? Value, string[]? GroupIds, string? Expected, string? TargetId);
+        string? Action, string? ItemId, string? GroupId, string? Name, string[]? ItemIds, string? Value, string[]? GroupIds,
+        string? Expected, string? TargetId, string? RemoteToken = null);
     private sealed record BlockId(string Value);
     private sealed record Icon(string? Path);
     private sealed record CommandReceipt(string GridId, string SeatId, string Id, string? Error);
@@ -37,10 +41,10 @@ internal static class ControlPanelTelemetry
     private static readonly HashSet<Guid> ClaimedCommands = [];
     private static CommandReceipt? _lastReceipt;
 
-    internal static ControlPanelReport? Capture(CubeGridComponent? serverGrid, string? gridId, string? seatId,
-        string telemetryPath)
+    internal static ControlPanelReport? Capture(CubeGridComponent[] assembly, string? gridId, string? seatId,
+        string telemetryPath, RemoteAccess? access = null, string? remoteToken = null, Func<bool>? recheck = null)
     {
-        if (Sessions.Server is not { } server || serverGrid == null || gridId == null || seatId == null ||
+        if (Sessions.Server is not { } server || assembly.FirstOrDefault() is not { } serverGrid || gridId == null || seatId == null ||
             !ReferenceEquals(serverGrid.Entity.Scene, server.Scene) ||
             !gridId.EndsWith($"/{GridHelper.GetGridId(serverGrid.Data)}", StringComparison.Ordinal))
         {
@@ -49,11 +53,11 @@ internal static class ControlPanelTelemetry
             return null;
         }
 
-        if (ReferenceEquals(_capturedGrid, serverGrid) && _report?.SeatId == seatId &&
+        if (access == null && ReferenceEquals(_capturedGrid, serverGrid) && _report?.SeatId == seatId &&
             Environment.TickCount64 < _nextCapture)
             return _report;
 
-        if (!ReferenceEquals(_capturedGrid, serverGrid) || _report?.SeatId != seatId)
+        if (access != null || !ReferenceEquals(_capturedGrid, serverGrid) || _report?.SeatId != seatId)
             _report = null;
         _capturedGrid = serverGrid;
         _nextCapture = Environment.TickCount64 + 500;
@@ -61,16 +65,37 @@ internal static class ControlPanelTelemetry
         try
         {
             var storage = serverGrid.Entity.TryGet<BlockOctreeComponent>();
-            var groups = serverGrid.Entity.TryGet<CubeGridGroupsComponent>();
-            if (storage == null || groups == null) return null;
+            if (storage == null || serverGrid.Entity.TryGet<CubeGridGroupsComponent>() == null) return null;
+            var groupsByGrid = assembly.Select(grid => (Grid: grid, Groups: grid.Entity.TryGet<CubeGridGroupsComponent>()))
+                .Where(entry => entry.Groups != null).ToDictionary(entry => entry.Grid, entry => entry.Groups!);
 
             var equipment = new Dictionary<string, FunctionalBlockComponent>(StringComparer.Ordinal);
             var footprint = new HashSet<ControlPanelFootprint>();
-            foreach (var block in storage.GetAllCubeBlocks())
+            var seatedTransform = serverGrid.Entity.Data.GetWorldTransform();
+            Vector3D Project(CubeGridComponent grid, Vector3D cell)
+            {
+                if (ReferenceEquals(grid, serverGrid)) return cell;
+                var world = WorldTransform.Transform(cell * CubeGridCoords.CELL_SIZE, grid.Entity.Data.GetWorldTransform());
+                return Vector3D.Transform(world - seatedTransform.Position, Quaternion.Inverse(seatedTransform.Orientation))
+                    / CubeGridCoords.CELL_SIZE;
+            }
+            foreach (var grid in assembly)
+            {
+            if (grid.Entity.TryGet<BlockOctreeComponent>() is not { } blocks) continue;
+            foreach (var block in blocks.GetAllCubeBlocks())
             {
                 if (block == null) continue;
+                if (access != null && block.Entity.TryGet<FunctionalBlockComponent>() != null &&
+                    !access.AllowsBlock(block)) continue;
                 var box = block.AABB;
-                footprint.Add(new(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z));
+                if (ReferenceEquals(grid, serverGrid))
+                    footprint.Add(new(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z));
+                else
+                {
+                    var cell = Project(grid, (Vector3D)block.GetFirstOccupiedCell());
+                    int x = (int)Math.Round(cell.X), z = (int)Math.Round(cell.Z);
+                    footprint.Add(new(x, z, x, z));
+                }
                 if (block.Entity.TryGet<FunctionalBlockComponent>() is not { } functional)
                     continue;
                 var composition = functional.Entity.GetComposition();
@@ -79,6 +104,19 @@ internal static class ControlPanelTelemetry
                     continue;
                 equipment[GetItemId(functional.Entity)] = functional;
             }
+            }
+
+            // Partial groups must not expose other blocks by name or allow group-wide edits.
+            bool AllowedGroup(GridGroup group) => group.Blocks.All(entity => equipment.ContainsKey(GetItemId(entity))) &&
+                group.SubGroups.All(AllowedGroup);
+            List<ControlPanelGroup> VisibleGroups()
+            {
+                var rows = new List<ControlPanelGroup>();
+                foreach (var groups in groupsByGrid.Values)
+                    foreach (var group in groups.RootGroups)
+                        if (access == null || AllowedGroup(group)) AddGroup(group, null, equipment, rows);
+                return rows;
+            }
 
             var path = telemetryPath + ".control-panel-command.json";
             if (ReadCommand(path, out var writtenAt) is { CommandId: { } id } command &&
@@ -86,12 +124,23 @@ internal static class ControlPanelTelemetry
             {
                 string? commandError;
                 var age = DateTime.UtcNow - writtenAt;
-                if (command.GridId != gridId || command.SeatId != seatId ||
-                    age < TimeSpan.Zero || age > TimeSpan.FromSeconds(15))
+                List<ControlPanelGroup>? checkedGroups = null;
+                if (command.GridId != gridId || command.SeatId != seatId || command.RemoteToken != remoteToken ||
+                    age < TimeSpan.Zero || age > TimeSpan.FromSeconds(access == null ? 15 : 2))
                     commandError = "The request expired or the occupied control seat changed.";
+                else if (access != null && (remoteToken == null || recheck?.Invoke() != true ||
+                    (command.GroupIds ?? []).Append(command.GroupId).Any(key => !string.IsNullOrEmpty(key) &&
+                        !(checkedGroups ??= VisibleGroups()).Any(group => group.Id == key))))
+                    commandError = "SE2 could not confirm remote control access.";
                 else
                 {
-                    try { commandError = Apply(command, equipment, groups, serverGrid); }
+                    try
+                    {
+                        var targetGrid = CommandGrid(command, equipment, groupsByGrid, serverGrid);
+                        commandError = groupsByGrid.TryGetValue(targetGrid, out var groups)
+                            ? Apply(command, equipment, groups, targetGrid)
+                            : "Grid groups are unavailable.";
+                    }
                     catch (Exception ex)
                     {
                         Log.Write($"Control Panel request failed: {ex.Message}");
@@ -107,20 +156,21 @@ internal static class ControlPanelTelemetry
                 var definition = block.Definition;
                 string type = definition.LocalizableBlockTypeDisplayName.EvaluateText();
                 string name = string.IsNullOrWhiteSpace(block.DisplayName.RawText) ? type : block.DisplayName.EvaluateText();
-                var position = block.Entity.Get<CubeBlockComponent>().GetFirstOccupiedCell();
+                var cubeBlock = block.Entity.Get<CubeBlockComponent>();
+                var position = Project(cubeBlock.Grid, (Vector3D)cubeBlock.GetFirstOccupiedCell());
                 items.Add(new(itemId, name, type, Icons.GetValue(definition, ReadIcon).Path,
                     block.Entity.TryGet<PowerableBlockComponent>()?.Enabled,
-                    block.Entity.TryGet<ResourceContainerComponent>()?.Mode.ToString(), position.X, position.Z, ControlPanelSettings.Capture(block), ControlPanelToolbars.Capture(block)));
+                    block.Entity.TryGet<ResourceContainerComponent>()?.Mode.ToString(), (int)Math.Round(position.X),
+                    (int)Math.Round(position.Z), ControlPanelSettings.Capture(block), ControlPanelToolbars.Capture(block)));
             }
 
-            var groupRows = new List<ControlPanelGroup>();
-            foreach (var group in groups.RootGroups)
-                AddGroup(group, null, equipment, groupRows);
+            if (access != null && (items.Count == 0 || recheck?.Invoke() != true)) return null;
+            var groupRows = VisibleGroups();
 
             _captureError = null;
             var receipt = _lastReceipt is { } handled && handled.GridId == gridId && handled.SeatId == seatId ? handled : null;
             return _report = new(gridId, seatId, items.ToArray(), groupRows.ToArray(), receipt?.Id, receipt?.Error,
-                footprint.ToArray(), ControlPanelToolbars.AvailableActions);
+                footprint.ToArray(), ControlPanelToolbars.AvailableActions, remoteToken);
         }
         catch (Exception ex)
         {
@@ -136,8 +186,22 @@ internal static class ControlPanelTelemetry
     // Retain identities for the game process, even if the displayed grid or its snapshot changes.
     internal static bool ClaimCommand(Guid id) => ClaimedCommands.Add(id);
 
-    private static string GetItemId(Entity entity) =>
+    internal static string GetItemId(Entity entity) =>
         ItemIds.GetValue(entity, static _ => new(Guid.NewGuid().ToString("N"))).Value;
+
+    private static CubeGridComponent CommandGrid(Command command, Dictionary<string, FunctionalBlockComponent> equipment,
+        Dictionary<CubeGridComponent, CubeGridGroupsComponent> groups, CubeGridComponent seated)
+    {
+        if (command.Action == "SetToolbar" && command.ItemId is { } owner && equipment.TryGetValue(owner, out var toolbar))
+            return toolbar.Entity.Get<CubeBlockComponent>().Grid;
+        if (Guid.TryParseExact(command.GroupId ?? command.GroupIds?.FirstOrDefault(), "N", out var groupId))
+            foreach (var (grid, groupList) in groups)
+                if (groupList.TryGetGroupById(groupId) != null) return grid;
+        if (command.Action == "CreateGroup" && command.ItemIds?.FirstOrDefault() is { } item &&
+            equipment.TryGetValue(item, out var block))
+            return block.Entity.Get<CubeBlockComponent>().Grid;
+        return seated;
+    }
 
     private static Icon ReadIcon(CubeBlockDefinition definition)
     {
@@ -214,7 +278,7 @@ internal static class ControlPanelTelemetry
             return ControlPanelToolbars.Apply(owner, command.Name, command.Expected, command.Value, item, group, grid);
         }
 
-        if (command.Action is "SetEnabled" or "SetMode" or "SetSetting" or "RenameItems")
+        if (command.Action is "SetEnabled" or "SetMode" or "SetSetting" or "RenameItems" or "ApplyLocalLcdImage")
         {
             if (command.ItemIds is not { Length: > 0 } idsToSet)
                 return "Select equipment to change.";
@@ -230,6 +294,8 @@ internal static class ControlPanelTelemetry
             }
             if (command.Action == "SetSetting")
                 return ControlPanelSettings.Apply(blocks, command.Name, command.Value, command.Expected);
+            if (command.Action == "ApplyLocalLcdImage")
+                return NativeLcdImages.Apply(blocks, command.Name, command.Value);
 
             if (command.Action == "SetEnabled" && bool.TryParse(command.Value, out bool enabled))
             {
@@ -308,6 +374,8 @@ internal static class ControlPanelTelemetry
         {
             if (id == null || !equipment.TryGetValue(id, out var block))
                 return "Some selected equipment is no longer on the occupied grid.";
+            if (!ReferenceEquals(block.Entity.Get<CubeBlockComponent>().Grid, grid))
+                return "Group membership edits require equipment on the same grid as the group.";
             selected.Add(block.Entity);
         }
 

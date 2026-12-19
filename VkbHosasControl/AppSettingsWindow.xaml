@@ -3,17 +3,41 @@
  Title="App Settings" Width="560" SizeToContent="Height" ResizeMode="CanResize"
  WindowStartupLocation="CenterOwner" Background="{StaticResource Shell}" Foreground="{StaticResource Text}"
  FontFamily="Segoe UI" FontSize="13">
+ <DockPanel>
+  <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="22,10,22,16">
+   <Button IsCancel="True" Margin="0,0,8,0">Cancel</Button>
+   <Button x:Name="SaveSettings" IsDefault="True" Click="SaveClick">Save</Button>
+  </WrapPanel>
  <ScrollViewer VerticalScrollBarVisibility="Auto">
   <StackPanel Margin="22">
    <TextBlock Text="App Settings" Foreground="{StaticResource Accent}" FontSize="27" FontWeight="SemiBold" Margin="0,0,0,15"/>
    <StackPanel x:Name="Body">
+    <TextBlock Text="Appearance and audio" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <TextBlock Text="Text size" FontWeight="SemiBold"/>
     <ComboBox x:Name="SizeChoice" DisplayMemberPath="Label" SelectedValuePath="Value"
      SelectionChanged="SizeChoiceChanged" HorizontalAlignment="Left" MinWidth="130" Margin="0,6,0,7"
      AutomationProperties.Name="Text size"/>
     <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap"
      Text="Preview the change, then save to keep it for future sessions."/>
+    <CheckBox x:Name="BackgroundAudio" Foreground="{StaticResource Text}" Margin="0,12,0,4"
+     Content="Keep SE2 audio playing while an OCS window has focus"/>
+    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+     Text="SE2 uses its normal audio behavior when you switch to another app."/>
     <Separator Margin="0,16,0,12"/>
+    <TextBlock Text="MFD stream rates" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
+    <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
+     Text="Estimate a rate from your CPU, RAM and graphics card using SE2’s PC requirements. SE2 can be closed."/>
+    <Button x:Name="OptimizeRates" Click="OptimizeRatesClick" HorizontalAlignment="Left">
+     <TextBlock Text="Optimize Stream Rates for my Hardware" TextWrapping="Wrap"/>
+    </Button>
+    <TextBlock x:Name="RateHardware" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+    <StackPanel x:Name="RatePreview" Visibility="Collapsed">
+     <TextBlock x:Name="RateResult" Foreground="{StaticResource Accent}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4,0,4"/>
+     <TextBlock TextWrapping="Wrap" Text="Save applies this rate to FPS Radar across profiles. It also updates Radar discovery and tracking, Topo Radar (including Docking View) and Landing Assist on all grids in the active profile. You can adjust each rate later."/>
+     <Button Margin="0,6,0,0" HorizontalAlignment="Left" Click="ClearRatesClick">Keep current rates</Button>
+    </StackPanel>
+    <Separator Margin="0,16,0,12"/>
+    <TextBlock Text="Shortcuts" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <TextBlock Text="Steam Library" FontWeight="SemiBold"/>
     <TextBlock Text="Exit Steam completely before adding or removing the shortcut. Reopen Steam to see the change."
      TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,5,0,8"/>
@@ -30,16 +54,14 @@
      Margin="0,6,0,5">Add Desktop Shortcut</Button>
     <TextBlock x:Name="DesktopShortcutStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
     <Separator Margin="0,16,0,12"/>
+    <TextBlock Text="Diagnostics" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <WrapPanel>
-     <Button Click="OpenLogFolderClick" Margin="0,0,8,4">Open Log Folder</Button>
-     <Button Click="OpenLogFoldersClick" Margin="0,0,0,4">Open Log Folders</Button>
+     <Button Click="OpenLogFolderClick" Margin="0,0,8,4">Open Latest Log Folder</Button>
+     <Button Click="OpenLogFoldersClick" Margin="0,0,0,4">Browse Log Folders</Button>
     </WrapPanel>
     <TextBlock x:Name="LogFolderStatus" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
-    <WrapPanel HorizontalAlignment="Right" Margin="0,14,0,0">
-     <Button IsCancel="True" Margin="0,0,8,0">Cancel</Button>
-     <Button IsDefault="True" Click="SaveClick">Save</Button>
-    </WrapPanel>
    </StackPanel>
   </StackPanel>
  </ScrollViewer>
+ </DockPanel>
 </Window>

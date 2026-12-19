@@ -96,8 +96,10 @@ internal static class CargoManager
                     if (gridId >= 0)
                         foreach (var storageContainer in InventoriesOf(block, gridId))
                             pending.Add(storageContainer);
-                    if (block.Entity.TryGet<ConnectorComponent>() is { IsConnected: true, ConnectedEntity: { } remote } &&
-                        remote.TryGet<CubeBlockComponent>()?.Grid is { } peer && !seen.Contains(peer) && pendingNeighbors.Add(peer))
+                    var neighbor = MechanicalGridScope.Neighbor(block);
+                    if (neighbor == null && block.Entity.TryGet<ConnectorComponent>() is { IsConnected: true, ConnectedEntity: { } remote })
+                        neighbor = remote.TryGet<CubeBlockComponent>()?.Grid;
+                    if (neighbor is { } peer && !seen.Contains(peer) && pendingNeighbors.Add(peer))
                         neighbors.Add(peer);
                 }
                 if (committedContainers == 0 && committedNeighbors == 0 && blockIndex < blocks.Length) return false;
@@ -222,10 +224,10 @@ internal static class CargoManager
         Volatile.Write(ref protectedInventories, inventories);
     }
 
-    internal static CargoManagerReport? Capture(CubeGridComponent? current, string? context, string telemetry)
+    internal static CargoManagerReport? Capture(CubeGridComponent[] assembly, string? context, string telemetry)
     {
-        if (world == Guid.Empty || current == null || context == null || !CanEditGrid(current)) return null;
-        var grids = Scope(current).ToArray();
+        if (world == Guid.Empty || assembly.Length == 0 || context == null || !CanEditGrid(assembly[0])) return null;
+        var grids = assembly.Where(grid => GridHelper.GetGridId(grid.Data) >= 0 && CanEditGrid(grid)).ToArray();
         EnsureCatalog();
         var inventories = grids.SelectMany(Containers).ToArray();
         ApplyAssignments(telemetry, context, grids, inventories);
@@ -305,25 +307,6 @@ internal static class CargoManager
             Sessions.Server?.SessionComponents.TryGet<FactionsSessionComponent>()?.InSameFaction(identity.Value, owner.Value) == true;
     }
 
-    private static IEnumerable<CubeGridComponent> Scope(CubeGridComponent current)
-    {
-        var seen = new HashSet<CubeGridComponent> { current };
-        var peers = new List<CubeGridComponent> { current };
-        for (int index = 0; index < peers.Count; index++)
-        {
-            var root = peers[index];
-            yield return root;
-            if (root.Entity.TryGet<BlockOctreeComponent>() is not { } storage || peers.Count >= 32) continue;
-            foreach (var block in storage.GetAllCubeBlocks())
-            {
-                if (block?.Entity.TryGet<ConnectorComponent>() is not { IsConnected: true, ConnectedEntity: { } remote } ||
-                    remote.TryGet<CubeBlockComponent>()?.Grid is not { } grid || !seen.Add(grid) ||
-                    GridHelper.GetGridId(grid.Data) < 0 || !CanEditGrid(grid)) continue;
-                peers.Add(grid);
-                if (peers.Count == 32) break;
-            }
-        }
-    }
 
     private static Container[] Containers(CubeGridComponent grid)
     {

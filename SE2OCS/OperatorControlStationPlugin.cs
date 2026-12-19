@@ -18,6 +18,10 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
     private bool ownsInput;
     private bool ownsTelemetry;
     private long nextInputPump;
+    private int period = 50;
+#if SE2_PLAYTEST
+    private long nextNotesPump;
+#endif
     private volatile bool disposed;
 
     public OperatorControlStationPlugin(PluginHost host)
@@ -26,7 +30,7 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
         Log.Init("SE2OCS");
         SE2VkbHosas.EnvironmentDiagnostics.Write(Log.Write);
         Log.Write("Combined controller and telemetry plugin loaded.");
-        timer = new Timer(_ => QueueUpdate(), null, TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(50));
+        timer = new Timer(_ => QueueUpdate(), null, 2000, period);
     }
 
     private void QueueUpdate()
@@ -57,6 +61,7 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
                 installed = true;
                 ownsInput = PluginModuleGate.TryClaim(PluginModuleGate.Input, "combined OCS");
                 ownsTelemetry = PluginModuleGate.TryClaim(PluginModuleGate.Telemetry, "combined OCS");
+                if (ownsTelemetry) SE2DamageMfd.Game.RadioTelemetry.ShareFlightSensors(true);
                 if (ownsInput || ownsTelemetry)
                     Run("Install game hooks", () => Feature.InstallAll(new HarmonyLib.Harmony("se2.ocs"),
                         type => (ownsInput && type.Namespace == typeof(InputHooks).Namespace) ||
@@ -72,8 +77,20 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
                 Run("Refresh game sessions", Sessions.Refresh);
                 if (ownsInput) Run("Controller input", InputHooks.Tick);
             }
-            if (ownsTelemetry) Run("Flight telemetry", TelemetryHooks.Tick);
+            if (!ownsTelemetry) return;
+            Run("Flight telemetry", TelemetryHooks.Tick);
+            int requestedPeriod = TelemetryHooks.PumpPeriodMilliseconds;
+            if (!disposed && requestedPeriod != period && timer.Change(requestedPeriod, requestedPeriod))
+                period = requestedPeriod;
+#if SE2_PLAYTEST
+            if (now >= nextNotesPump)
+            {
+                nextNotesPump = now + 50;
+                PlaytestNotes.Tick(now);
+            }
+#endif
         }
+        catch (ObjectDisposedException) when (disposed) { }
         finally { Interlocked.Exchange(ref queued, 0); }
     }
 
@@ -139,6 +156,7 @@ public sealed class OperatorControlStationPlugin : IPlugin, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        if (ownsTelemetry) SE2DamageMfd.Game.RadioTelemetry.ShareFlightSensors(false);
         timer.Dispose();
         try { if (ownsInput) InputHooks.Close(); }
         finally { Log.Close(); }

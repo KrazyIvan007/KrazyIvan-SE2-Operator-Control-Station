@@ -29,6 +29,12 @@ internal sealed class MfdDisplayRadar : DockPanel
     private JsonElement? lastFrame;
     private Contact[] contacts = [];
     private RadarContactKinds visibleKinds;
+    private readonly CheckBox oreFilter = new();
+    internal bool OreEnabled
+    {
+        get => visibleKinds.HasFlag(RadarContactKinds.Ore);
+        set => oreFilter.IsChecked = value;
+    }
     private readonly HashSet<string> lastSelected = new(StringComparer.Ordinal);
     private bool showRadio;
     private bool showGps;
@@ -39,7 +45,7 @@ internal sealed class MfdDisplayRadar : DockPanel
         visibleKinds = visible | RadarContactKinds.Hostile;
         this.showRadio = showRadio;
         this.showGps = showGps;
-        surface.DetailKinds = details & ~RadarContactKinds.Ore;
+        surface.DetailKinds = details;
         surface.ReadPalette = readPalette;
         Background=Surface;
         var rail=new DockPanel { LastChildFill=true,Margin=new Thickness(7,3,7,3) };
@@ -74,33 +80,36 @@ internal sealed class MfdDisplayRadar : DockPanel
             }
             else
             {
-                var check = new CheckBox
-                {
-                    Content = kind.ToString(), IsChecked = visibleKinds.HasFlag(kind), Foreground = Ink,
-                    Margin = new Thickness(0, 0, 10, 3), ToolTip = $"Show or hide {kind.ToString().ToLowerInvariant()} contacts on this MFD"
-                };
-                check.Click += (_, _) =>
+                var check = kind == RadarContactKinds.Ore ? oreFilter : new CheckBox();
+                check.Content = kind.ToString();
+                check.IsChecked = visibleKinds.HasFlag(kind);
+                check.Foreground = Ink;
+                check.Margin = new Thickness(0, 0, 10, 3);
+                check.ToolTip = $"Show or hide {kind.ToString().ToLowerInvariant()} contacts on this MFD";
+                void ApplyFilter(object sender, RoutedEventArgs e)
                 {
                     SetVisibility(check.IsChecked == true ? visibleKinds | kind : visibleKinds & ~kind);
                     saveFilters?.Invoke(visibleKinds);
-                };
+                }
+                check.Checked += ApplyFilter;
+                check.Unchecked += ApplyFilter;
                 column.Children.Add(check);
             }
-            if (kind != RadarContactKinds.Ore)
+            var detail = new CheckBox
             {
-                var detail = new CheckBox
-                {
-                    Content = "Details", Foreground = Muted, IsChecked = details.HasFlag(kind),
-                    Margin = new Thickness(0, 0, 10, 3), ToolTip = $"Show name and estimated size for {kind.ToString().ToLowerInvariant()} contacts"
-                };
-                detail.Click += (_, _) =>
-                {
-                    surface.DetailKinds = detail.IsChecked == true ? surface.DetailKinds | kind : surface.DetailKinds & ~kind;
-                    surface.InvalidateVisual();
-                    saveDetails?.Invoke(surface.DetailKinds);
-                };
-                column.Children.Add(detail);
-            }
+                Content = kind == RadarContactKinds.Ore ? "Ore names" : "Details",
+                Foreground = Muted, IsChecked = details.HasFlag(kind),
+                Margin = new Thickness(0, 0, 10, 3),
+                ToolTip = kind == RadarContactKinds.Ore ? "Show detected ore names" :
+                    $"Show name and estimated size for {kind.ToString().ToLowerInvariant()} contacts"
+            };
+            detail.Click += (_, _) =>
+            {
+                surface.DetailKinds = detail.IsChecked == true ? surface.DetailKinds | kind : surface.DetailKinds & ~kind;
+                surface.InvalidateVisual();
+                saveDetails?.Invoke(surface.DetailKinds);
+            };
+            column.Children.Add(detail);
             filters.Children.Add(column);
         }
         foreach (bool isRadio in new[] { true, false })
@@ -190,6 +199,8 @@ internal sealed class MfdDisplayRadar : DockPanel
         var gravity = Bool(radar,"InGravity");
         coordinates.Text += "\nAbove Ground Level: " + (altitude is double height ? Distance(height) :
             gravity == false ? "(none)" : "Unavailable");
+        double? speed = OptionalNumber(radar,"SpeedMetersPerSecond");
+        coordinates.Text += "\nShip speed   " + (speed is double v && double.IsFinite(v) && v>=0 ? $"{v:0.0} m/s" : "— m/s");
         location.Text = $"System: {Location(radar,"System")}\nSector: {Location(radar,"Sector")}\nPlanet: {Location(radar,"Planet",Bool(radar,"PlanetKnown")==true)}";
         FilterContacts();
     }
@@ -199,20 +210,25 @@ internal sealed class MfdDisplayRadar : DockPanel
         double? radarX = OptionalNumber(contact, "RadarX");
         double? radarY = OptionalNumber(contact, "RadarY");
         double? radarZ = OptionalNumber(contact, "RadarZ");
-        if (radarX == null || radarY == null || radarZ == null)
+        // GPS world positions stay fixed. Their older cached offsets must not
+        // override the pose delivered by the existing-contact stream.
+        if (layer == "GPS" || radarX == null || radarY == null || radarZ == null)
         {
             var origin = Member(radar, "WorldPosition");
-            if (OptionalNumber(contact, "X") is not { } x || OptionalNumber(contact, "Y") is not { } y ||
-                OptionalNumber(contact, "Z") is not { } z || OptionalNumber(origin, "X") is not { } ox ||
-                OptionalNumber(origin, "Y") is not { } oy || OptionalNumber(origin, "Z") is not { } oz) return;
-            radarX = Project("Right");
-            radarY = Project("Backward");
-            radarZ = Project("Up");
-            double? Project(string axis)
+            if (OptionalNumber(contact, "X") is { } x && OptionalNumber(contact, "Y") is { } y &&
+                OptionalNumber(contact, "Z") is { } z && OptionalNumber(origin, "X") is { } ox &&
+                OptionalNumber(origin, "Y") is { } oy && OptionalNumber(origin, "Z") is { } oz)
             {
-                var direction = Member(radar, axis);
-                return OptionalNumber(direction, "X") is { } dx && OptionalNumber(direction, "Y") is { } dy &&
-                    OptionalNumber(direction, "Z") is { } dz ? (x - ox) * dx + (y - oy) * dy + (z - oz) * dz : null;
+                if (Project("Right") is { } projectedX && Project("Backward") is { } projectedY &&
+                    Project("Up") is { } projectedZ)
+                    (radarX, radarY, radarZ) = (projectedX, projectedY, projectedZ);
+
+                double? Project(string axis)
+                {
+                    var direction = Member(radar, axis);
+                    return OptionalNumber(direction, "X") is { } dx && OptionalNumber(direction, "Y") is { } dy &&
+                        OptionalNumber(direction, "Z") is { } dz ? (x - ox) * dx + (y - oy) * dy + (z - oz) * dz : null;
+                }
             }
         }
         if (radarX is not { } rx || radarY is not { } ry || radarZ is not { } rz ||
@@ -249,7 +265,7 @@ internal sealed class MfdDisplayRadar : DockPanel
             throw new System.IO.InvalidDataException("Radar range did not filter both contact types.");
 
         using var targets = JsonDocument.Parse("""
-            {"Radar":{"Range":5000,"System":"Sol","Sector":"Orbit","PlanetKnown":true,"InGravity":false,"Contacts":[
+            {"Radar":{"Range":5000,"System":"Sol","SpeedMetersPerSecond":49.83,"Sector":"Orbit","PlanetKnown":true,"InGravity":false,"Contacts":[
               {"X":0.01,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true,"Name":"Locked ship","LengthMeters":90,"Static":false,
                "HasSeatedPlayer":true,"PlayerNames":["Crewmate"]},
               {"X":0.03,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true},
@@ -262,7 +278,8 @@ internal sealed class MfdDisplayRadar : DockPanel
         if (radar.surface.Contacts.Length != 3 || radar.surface.Contacts[0].MarkerColor != "LockedPlayer" ||
             radar.surface.Contacts[0].Caption != "Locked ship · Large-Sh · Crewmate" ||
             radar.surface.Contacts[1].MarkerColor != "Locked" || radar.contacts[2].MarkerColor != "Player" ||
-            !radar.location.Text.Contains("Planet: None",StringComparison.Ordinal) ||
+            !radar.coordinates.Text.Contains($"{49.83:0.0} m/s",StringComparison.Ordinal) ||
+                !radar.location.Text.Contains("Planet: None",StringComparison.Ordinal) ||
             !radar.coordinates.Text.Contains("Above Ground Level: (none)",StringComparison.Ordinal))
             throw new System.IO.InvalidDataException("Radar target overrides, player marker styles, or location captions were incorrect.");
         using var longRange = JsonDocument.Parse("""
@@ -289,7 +306,7 @@ internal sealed class MfdDisplayRadar : DockPanel
                 {"Id":"beta","Name":"Beta","RadarX":0,"RadarY":10000,"RadarZ":10},
                 {"Id":"gamma","Name":"Gamma","RadarX":50,"RadarY":0,"RadarZ":0}]},
              "Gps":{"Points":[
-                {"Name":"Camp","X":300,"Y":10,"Z":-40,"Visible":true},
+                {"Name":"Camp","X":300,"Y":10,"Z":-40,"Visible":true,"RadarX":200,"RadarY":-40,"RadarZ":10},
                 {"Name":"Hidden","X":350,"Y":0,"Z":100,"Visible":false}]}}
             """);
         var selected = new HashSet<string>(["alpha", "beta"]);
@@ -299,6 +316,17 @@ internal sealed class MfdDisplayRadar : DockPanel
             !radar.surface.Contacts.Any(c => c is { Name: "Camp", X: 200, Y: -40, Z: 10, Layer: "GPS" }) ||
             !radar.surface.Contacts.Any(c => c is { Name: "Beta", Layer: "Radio" }))
             throw new System.IO.InvalidDataException("Radio selection or active GPS projection failed.");
+        using var motion = JsonDocument.Parse("""
+            {"Range":5000,"WorldPosition":{"X":200,"Y":0,"Z":0},
+             "Right":{"X":0,"Y":0,"Z":1},"Backward":{"X":-1,"Y":0,"Z":0},"Up":{"X":0,"Y":1,"Z":0},
+             "Contacts":[{"X":0.004,"Y":0.006,"Z":-0.002,"Kind":"Ore"}]}
+            """);
+        radar.Update(frame.RootElement, selected, motion.RootElement);
+        if (!radar.surface.Contacts.Any(c => c is { Name: "Camp", X: -40, Y: -100, Z: 10, Layer: "GPS" }) ||
+            !radar.surface.Contacts.Any(c => c is { IsOre: true, X: 20, Y: 30, Z: -10 }))
+            throw new System.IO.InvalidDataException("GPS and existing ore did not follow the latest radar motion frame.");
+        if (OreMarkerY(150, -75, 200) >= OreMarkerY(150, -95, 200))
+            throw new System.IO.InvalidDataException("Deep ore markers stopped moving near the radar boundary.");
         selected.Remove("alpha");
         radar.Update(frame.RootElement, selected);
         if (radar.surface.Contacts.Length != 2)
@@ -312,6 +340,15 @@ internal sealed class MfdDisplayRadar : DockPanel
         radar.FilterContacts();
         if (radar.surface.Contacts is not [{ Name: "Beta" }])
             throw new System.IO.InvalidDataException("The GPS filter affected the Radio overlay.");
+    }
+
+    private static double OreMarkerY(double baseY, double lift, double height)
+    {
+        // Keep underground markers moving even when their uncompressed vertical
+        // projection would put them below the display and pin them to its edge.
+        double available = lift >= 0 ? baseY - 9 : height - 9 - baseY;
+        if (available <= 0) return Math.Clamp(baseY, 9, height - 9);
+        return baseY - available * Math.Tanh(lift / available);
     }
     private void SetVisibility(RadarContactKinds kinds)
     {
@@ -432,7 +469,8 @@ internal sealed class MfdDisplayRadar : DockPanel
                 var style = GetMarkerPens(colors,contact.MarkerColor);
                 double lift = Math.Clamp((contact.Z ?? 0)/scale, -1, 1)*ry*1.7;
                 if (Math.Abs(lift)>0.000001) lift = Math.CopySign(Math.Max(12,Math.Abs(lift)),lift);
-                var marker = new WpfPoint(point.X,Math.Clamp(point.Y-lift,9,height-9));
+                double markerY = contact.IsOre ? OreMarkerY(point.Y, lift, height) : Math.Clamp(point.Y - lift, 9, height - 9);
+                var marker = new WpfPoint(point.X, markerY);
                 if (lift!=0)
                 {
                     drawing.DrawEllipse(style.Brush,null,point,2,2);
@@ -455,6 +493,8 @@ internal sealed class MfdDisplayRadar : DockPanel
                     drawing.PushTransform(new TranslateTransform(marker.X,marker.Y));
                     drawing.DrawGeometry(Surface,style.Outline,OreShape);
                     drawing.Pop();
+                    if (DetailKinds.HasFlag(RadarContactKinds.Ore) && !string.IsNullOrWhiteSpace(contact.Name))
+                        markers.Add((contact, marker, style.Brush));
                 }
                 else
                 {

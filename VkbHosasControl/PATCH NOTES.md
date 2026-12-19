@@ -1,11 +1,68 @@
 # Patch Notes
 
-## 1.5.5 · Local test build
+## 1.6.0
+
+Changes since v1.5.10
+
+### Highlights
+
+- **Live radar on cockpit LCDs.** Stream Radar, Topo Radar with Docking View, or Landing Assist to an in-game screen at up to 24 fps in Single Player. **Multiplayer Play Test cockpit feeds (experimental)** appear only on the OCS pilot’s occupied seat, locally on that PC. Identify screens by name and number. The feed stays live when you switch pages or hide MFDs.
+- **Faster, clearer radar.** Set all five telemetry targets together from 5–60 Hz (default 20 Hz) or tune them individually. Preview hardware recommendations and compare actual rates on Home. Smoother terrain, continuous decks and distinct colors make stations and mobile grids easier to tell apart.
+- **GPS Autopilot (experimental).** Check fuel, power, gravity and lift before departure. Plan around planets and gravity wells, follow the route and level out when thrust allows. Assign crew alerts or walk aboard in Single Player with separation braking. **Take Me Home (experimental)** starts a checked flight to your saved Home in one click. Escape Gravity works independently of GPS.
+- **Redesigned OCS.** Home puts your profile, controllers, plugins and live telemetry in one place. Browse tools from side menus in Grid Management, Player Management and MFD Setup. Each profile remembers its engineer, starfield and music settings.
+- **Image-to-LCD.** Import or drop a PNG or JPEG, crop and scale it for the selected screen, then apply it in full color without the Mod SDK. Keep a library and load history per profile.
+- **Video-to-LCD.** Preview and loop up to four seconds at 24 fps. An optional sound block plays its own start cue. The video soundtrack plays in the desktop preview. Images and videos stay on the local Single Player PC.
+- **OCS-LCDs.** Drag readings into display order, add bars and warning thresholds, and save reusable Logic Setups. Apply live native text or a styled snapshot with individual fonts and colors.
+- **FPS Radar.** Scan 10–100 m around the engineer on foot. Follow conveyor bends, spot isolated lines, find cargo access points and see the direction of incoming fire.
+- **Asteroid scans.** Orbit a rock in Solid, Contour or Wireframe. Select **Show Ore Hotspots** in Inspect Scan to see green detector contacts and experimental amber hints in Single Player. Name a GPS marker on the sampled surface in Single Player or copy the coordinates in the Multiplayer Play Test.
+- **Topo Radar and docking.** Save a terrain view per grid and set a default for new grids. Read pitch, bank, altitude and speed in gravity. Docking View hides the horizon and tracks both connectors, including on moving ships.
+- **Native SE2 keybind editor.** Search by familiar terms like Run or Dock, edit either keyboard or mouse slot, reset defaults and spot conflicts between actions available at the same time. Save directly with SE2 closed or apply live when the plugin is available.
+- **Player Management.** Manage GPS points here, even on foot. Review session history, exploration and death locations. Keep formatted Personal Notes for each save, edit them offline and exchange RTF files. The Multiplayer Play Test adds experimental faction notebooks and a notes inbox.
+- **One installer for both launch options.** Install SE2OCS once. Choose Launch SE2 Directly or Launch through SE2PL on Home with the same profile. Setup includes direct-launch plugins. The optional SE2 Plugin Loader manages its own plugins.
+
+### Updates and refinements
+
+- Standard Radar shows ship speed in m/s. Topo Radar remembers separate ranges for space and gravity per profile, including a 100 m close-up in space.
+- Inspect Scan remembers its window and style. When your rock leaves range, a 15-second countdown gives you time to return before OCS selects the nearest rock or clears the view.
+- Try Autopilot in a separate save. Bind Cancel Autopilot, check the route and take over to land or dock. OCS aims for 10 km clearance from detected hostiles. Late detection can reduce that margin.
+- Select Set as Home in Player Management → GPS or Autopilot to save one marker per profile and world. Autopilot lists active markers only. Take Me Home can reveal a hidden Home and shows a red explanation if flight is refused.
+- GPS Flight and Take Me Home slow for arrival at any cruise setting. OCS aims for 250 m above ground or about 250 m from the hull at a verified asteroid destination. It rechecks the route around passing asteroids with a 2 km clearance target. Station clearance is unchanged.
+- Escape Gravity continues past the gravity boundary before braking. In gravity, steady cruise preserves lift while reducing opposing thrust. STOP FLIGHT brakes and Cancel Autopilot returns control to a seated pilot.
+- Hold for ship Boost responds immediately while reserves are ready. Reuse single, double and long presses on foot. OCS warns before a seated action conflicts with Boost and keeps your original binding if you cancel. Existing Boost bindings retain jetpack boost.
+- Assign Primary and Alternate MFD shortcuts from each setup page. Use single, double or long presses (0.6 seconds) on digital controls. Toggle individual displays, the seated set or FPS Radar without losing the layout.
+- Drag a vertical MFD button divider to resize it or double-click to fit. Widths save per profile, grid and display. MFD Home can save seat defaults and lock individual layouts.
+- Move or replace a cockpit feed without a confirmation dialog. Leaving the seat restores the previous display. Returning to the seat resumes the saved feed. Unused telemetry streams pause.
+- Landing Assist saves a 1–100% maneuvering thrust limit (default 5%) per grid and profile. Auto and manual Docking View share a 20 m–5 km range, hull transparency and a saved camera per seat.
+- FPS Radar shows the engineer walking only when you move on foot. Customize the steel blue and teal grid colors. Topo Radar shows 20 m contours on planets and 3 m contours on asteroids and in Docking View.
+- Grid Management includes hinge, rotor and piston subgrids in Control Panel, Cargo Manager and Power Management. Zoom and pan the ship map. Remote access remains disabled.
+- Head tracking continues when another window has focus. The toggle remembers its state after a restart. App Settings can keep SE2 audio playing while you use OCS.
+- Plugin Manager keeps separate direct-launch selections for Single Player and Multiplayer Play Test. Setup supports Play Test build 4.2.0.1565.
+- Hardware Setup adds force-feedback and vibration diagnostics. Bind grid power to toggle, on or off. Radar can display ore names.
+- Added the KIV Logics Patreon page. Choose Donate to Development on Home or visit https://www.patreon.com/cw/KIVLogics
+
+### Bug fixes
+
+- Radar skips contacts with unavailable positions. Interrupted telemetry readers retry independently so one missing contact need no longer shut down the MFD feed.
+- Clean Install now keeps your choice to hear SE2 when you Alt-Tab to OCS.
+- Fixed a shared Boost control waiting for the double-press window or firing a long press instead of sustaining reserve thrust.
+- Fixed recurring speed dips during steady flight in gravity. Autopilot excludes your ship and pilot from clearance checks, reads cancellation shortcuts directly in SE2 and retries status updates after a file lock.
+- Reduced flashing on Landing Assist and cockpit LCDs during movement and game refreshes. Topo Radar can send a fresh frame through a second file when Windows locks the first.
+- Fixed a black LCD after reloading a saved local image. Moving a graphical feed restores its former screen without disturbing other assignments.
+- Fixed an FPS Radar startup crash and reduced gaps when zooming out. Scans retain up to 4,096 blocks per grid within 10 m and 4,096 farther out.
+- FPS Radar fades foreground rock near the engineer and hides terrain behind floors and walls. GPS and ore markers follow movement more closely.
+- Reduced lag near connectors and improved port tracking at the edge of Docking View.
+- Restored cockpit display positions after leaving a seat and FPS Radar placement and visibility after a restart.
+- SE2 Keybinds no longer flags actions exclusive to on-foot and flight controls as conflicting. If live changes cannot be applied, OCS queues them until SE2 closes.
+
+## 1.5.10
 
 - One OCS app offers direct SE2 launch and launch through SE2PL from Home. Standalone Setup installs the required game plugins automatically. SE2PL Setup installs the desktop app, and SE2PL manages the game plugins.
 
 - Renamed Ground Radar to Topo Radar and added a 500 m detection setting. Saved page selections carry forward.
 - Topo Radar overlays static grids and directly docked ships in pale green. Static-grid connectors pulse green within 500 m of the grid.
+- Topo Radar automatically switches to a 3D Docking View when Landing Assist detects a connector in range. It shows ship and station block geometry, highlights the docking connectors, and adjusts the zoom to keep the player ship in frame. Brief telemetry gaps and small distance changes near the range limit do not switch the view back and forth.
+- Topo Radar draws your ship at its flight elevation so it appears at the correct height relative to station connectors.
+- Topo Radar uses occupied block bounds for a more recognizable station and docked-ship silhouette when detailed geometry is available.
 
 ## 1.5.1
 

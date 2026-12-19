@@ -1,49 +1,71 @@
 # OCS roadmap
 
-## In progress
+## New features
 
-Continue Control Panel parity across the remaining block types. Verify that equipment settings stay synchronized between SE2 and OCS.
+These tools have yet to be built.
 
-## Available for local testing
+### Grid Project Manager
 
-The Home dashboard and dedicated Keybindings screen are in the v1.4.24 local build. Keybindings retains profile management, imports, and Save Changes. A sidebar Save Changes button appears when profile edits are pending.
+Save templates and estimates for ore, parts and power. Link a grid to track progress, adjust forecasts and compare with the original.
 
-## Multiplayer Play Test
+### 3D Mesh Flight View
 
-Verify Grid Management in hosted and joined sessions. Investigate terminal requests and access checks for remote edits. Keep GPS sharing exclusive to the Playtest and retire the separate Playtest launch option once multiplayer ships in regular SE2.
+Toggle between normal flight and a live 3D mesh of your surroundings, like night vision.
 
-## Next public SE2PL release
+### Automated Mining
 
-Enable the plugin’s desktop setup prompt for missing or older OCS installations. Test clean install, update, cancellation, retry, and launching with a current or newer desktop build.
+Automate mining on stations and ships.
 
-## When the regular game supports native multiplayer
+### Production quotas
 
-Revisit GPS recipient scopes as Keen exposes them. The current Play Test uses the native faction GPS list. Also revisit shared grid settings and cargo automation, and check how grid permissions govern editing.
+Set stock targets by container or grid. Assemble shortages and optionally dismantle surplus.
 
-## Blueprints
+### Custom keybind wizard
 
-Explore a Grid Management tab for renaming blueprints, attaching screenshots and thumbnails, and updating local blueprints and Steam Workshop listings.
+Chain actions on one button. Add delays, check conflicts and stop invalid sequences.
 
-## Player Management
+### Blueprints
 
-Verify activity totals, observed deaths, save type, and current objectives in live sessions. Extend the sidebar screen with mission history and Almagest sector and system progress when those data can be verified.
+Edit names, screenshots and Workshop listings. Use blueprints to start or update build plans.
 
-## Power Management
+### Tablet companion
 
-Verify whole-grid generation, requested demand, spare capacity, battery and gas storage, drain, and connector transfers in live sessions.
+Plan builds offline on a phone or tablet. Resume on PC. View MFDs and use touch controls.
 
-## Fabrication and Refining
+### Airtightness checker
 
-Explore production quotas for a specific container or the grid. Have eligible assemblers replenish stock as items are used. Evaluate optional disassembly of surplus without creating conflicting production jobs.
+Find leaks when SE2 exposes room sealing data.
 
-## Tablet companion
+## Planned enhancements
 
-Explore a paired local-network browser dashboard for iPad and Android with SE2 and OCS running on the Windows PC. Start with read-only MFDs and evaluate optional touch commands or a dedicated tablet app.
+These build on tools already in OCS.
 
-## Cockpit displays
+### Autopilot
 
-Test text streams and saved LCD assignments in single-player. Prototype native graphics rendering for Radar and Landing Assist. Verify multiplayer display ownership before enabling streams in joined sessions.
+Improve fuel and power forecasts using flight data. Explore automatic landing, docking and permissions for walking aboard in multiplayer.
 
-## Airtightness checker
+### LCD Images, OCS-LCDs and LCD Videos
 
-Once SE2 supports airtightness, show sealed and leaking rooms on the grid map and mark where air escapes. Explore an optional in-game leak marker if SE2 exposes the location.
+Edit images already on a panel and add live readings. Explore sharing pictures, video and synchronized audio with other players, including those without OCS.
+
+### Force feedback and vibration
+
+Build on hardware test pulses with effects for atmospheric entry and exit, shaking, impacts, explosions and damage to the occupied grid.
+
+### Player progress
+
+Extend Session History and the Exploration Journal with mission history and progress by sector and system as SE2 makes the data available.
+
+### Multiplayer collaboration
+
+Extend the Play Test’s Faction Manager to native multiplayer. Explore dedicated hosting, note recovery, editing roles and shared grid settings.
+
+### Cockpit displays
+
+Explore more graphical MFDs, opt-in Radar viewing for authorized observers and handing a screen to the next pilot while preserving the original contents.
+
+## Disabled preview
+
+### Remote grid access
+
+The menu is disabled. Access requires SE2 to confirm an active antenna link and permission to control the grid.

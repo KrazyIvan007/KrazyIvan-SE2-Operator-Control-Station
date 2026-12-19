@@ -206,24 +206,43 @@ internal static class ConnectedTelemetry
         return true;
     }
 
-    internal static GridElectricalPower? ReadElectricalPower(CubeGridComponent grid, HashSet<DEntityContext> batteries, string? unit)
+    internal static GridElectricalPower? ReadAssemblyElectricalPower(CubeGridComponent[] grids,
+        HashSet<DEntityContext> batteries, string? unit, HashSet<DEntityContext> electricalBlocks)
+    {
+        if (grids.Length == 0) return null;
+        var seen = new HashSet<DEntityContext>();
+        GridElectricalPower total = new(0, 0, 0, 0, 0, 0, unit);
+        long started = Stopwatch.GetTimestamp();
+        foreach (var grid in grids)
+        {
+            var part = ReadElectricalPower(grid, batteries, seen, started, total.Unit, electricalBlocks);
+            if (part == null) return null;
+            total = new(total.Generation + part.Generation, total.BatteryDischarge + part.BatteryDischarge,
+                total.Demand + part.Demand, total.Served + part.Served, total.Available + part.Available, 0, part.Unit);
+        }
+        return total with { Spare = Math.Max(0, total.Available - total.Demand) };
+    }
+
+    private static GridElectricalPower? ReadElectricalPower(CubeGridComponent grid, HashSet<DEntityContext> batteries,
+        HashSet<DEntityContext> seen, long started, string? unit, HashSet<DEntityContext> electricalBlocks)
     {
         var distributor = grid.Entity.TryGet<ResourceDistributorComponent>();
-        if (distributor == null ||
-            ResourceNodes?.GetValue(distributor) is not HashSetDictionary<DEntity, DEntity> index)
+        if (distributor == null) return new(0, 0, 0, 0, 0, 0, unit);
+        if (ResourceNodes?.GetValue(distributor) is not HashSetDictionary<DEntity, DEntity> index)
             return null;
 
-        long started = Stopwatch.GetTimestamp();
         double generation = 0, batteryDischarge = 0, demand = 0, served = 0, available = 0;
         bool hasElectricalNodes = false;
-        foreach (var (_, entities) in index)
+        foreach (var (parent, entities) in index)
         {
             foreach (var entity in entities)
             {
                 if (Expired(started)) return null;
                 var node = new DEntityContext(grid.Entity.Scene, entity);
+                if (!seen.Add(node)) continue;
                 if (!node.TryGet<ResourceNode>(out var resource)) return null;
                 if (resource.ResourceType != Electricity) continue;
+                electricalBlocks.Add(new DEntityContext(grid.Entity.Scene, parent));
 
                 hasElectricalNodes = true;
                 bool battery = batteries.Contains(node);

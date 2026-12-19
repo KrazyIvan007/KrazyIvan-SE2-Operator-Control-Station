@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>KrazyIvan.SE2Controls</AssemblyName>
-    <ReleaseDate>December 13, 2026</ReleaseDate>
+    <ReleaseDate>December 18, 2026</ReleaseDate>
     <Deterministic>true</Deterministic>
     <PathMap>$(MSBuildProjectDirectory)=/_/VkbHosasControl</PathMap>
     <Product>KrazyIvan's SE2 Controls</Product>
@@ -19,11 +19,22 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
-    <Resource Include="Assets\*.jpg;Assets\DashboardArtwork.png;Assets\LaunchEngineer.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
+    <Resource Include="Assets\*.jpg;Assets\DashboardArtwork.png;Assets\LaunchEngineer.png;Assets\HomeEngineerMale.png;Assets\HomeEngineerFemale.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
     <None Update="PATCH NOTES.md;Operator's Manual.pdf;Operator's Manual.version" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Assets\HomeAmbience.mp3;Assets\MusicCredits.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\SE2VkbHosas\VkbDevices.cs" Link="VkbDevices.cs" />
+    <Compile Include="..\SE2VkbHosas\ButtonGesture.cs" Link="ButtonGesture.cs" />
     <Compile Include="..\SE2VkbHosas\TobiiDirectSession.cs" Link="TobiiDirectSession.cs" />
     <Compile Include="..\SE2VkbHosas\HeadDeadZone.cs" Link="HeadDeadZone.cs" />
+    <Compile Include="..\SE2VkbHosas\TrackingShortcut.cs" Link="TrackingShortcut.cs" />
+    <Compile Include="..\SE2OCS\FactionExchange.cs" Link="FactionExchange.cs" />
+    <Compile Include="..\SE2OCS\FactionPeer.cs" Link="FactionPeer.cs" />
+    <Compile Include="..\SE2DamageMfd\RemoteGridFeature.cs" Link="RemoteGridFeature.cs" />
+    <Compile Include="..\SE2DamageMfd\LcdLayout.cs" Link="LcdLayout.cs" />
+    <Compile Include="..\SE2DamageMfd\LcdVideoLoop.cs" Link="LcdVideoLoop.cs" />
+    <Compile Include="..\SE2DamageMfd\RockRaster.cs" Link="RockRaster.cs" />
+    <Compile Include="..\SE2DamageMfd\TopoFrameFiles.cs" Link="TopoFrameFiles.cs" />
+    <Compile Include="..\SE2DamageMfd\LcdRadarView.cs" Link="LcdRadarView.cs" />
     <Reference Include="SharpDX"><HintPath>$(Game2Dir)\SharpDX.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="SharpDX.DirectInput"><HintPath>$(Game2Dir)\SharpDX.DirectInput.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>

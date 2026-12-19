@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 
 namespace VkbHosasControl;
@@ -54,7 +55,21 @@ internal sealed class PatchNotesWindow : Window
             }
             else
             {
-                text.Text = line.StartsWith("- ", StringComparison.Ordinal) ? "•  " + line[2..] : line;
+                var bullet = line.StartsWith("- ", StringComparison.Ordinal);
+                var content = bullet ? line[2..] : line;
+                var end = content.StartsWith("**", StringComparison.Ordinal)
+                    ? content.IndexOf("**", 2, StringComparison.Ordinal) : -1;
+                if (end > 2)
+                {
+                    if (bullet) text.Inlines.Add("•  ");
+                    text.Inlines.Add(new Run(content[2..end])
+                    {
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = (Brush)Application.Current.FindResource("Accent")
+                    });
+                    text.Inlines.Add(content[(end + 2)..]);
+                }
+                else text.Text = bullet ? "•  " + content : content;
             }
             body.Children.Add(text);
         }

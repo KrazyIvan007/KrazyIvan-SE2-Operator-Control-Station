@@ -120,7 +120,7 @@ internal sealed class ProfileManagerWindow : Window
         Reload();
     }
 
-    private static void OpenFolder(string folder)
+    internal static void OpenFolder(string folder)
     {
         Directory.CreateDirectory(folder);
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });

@@ -1,14 +1,9 @@
-# SE2OCS on SE2 Plugin Loader
+# Windows release files
 
-Download and install the **OCS SE2PL Setup** desktop installer from the [official GitHub Releases page](https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases). The desktop app is required for bindings, MFDs, and Grid Management.
+Build **one SE2OCS Setup for Windows x64**. The same installation, settings and profiles serve both launch buttons on Home. Keep the installer ID and installation paths stable so upgrades find existing installations.
 
-In SE2PL, enable **SE2 Operator Control Station** and launch the selected game edition. SE2PL builds, installs, and updates both plugin variants. The desktop installer contains the app and its Windows runtime.
+Generate the manual before building the self-contained win-x64 desktop project. Include both launch scripts, the manual and version stamp, patch notes, license and runtime notices, and music credits.
 
-| Game edition | Catalog build | Project path | Main DLL |
-| --- | --- | --- | --- |
-| Regular SE2 | Standard | `SE2OCS/SE2OCS.csproj` | `SE2OCS.dll` |
-| Multiplayer Playtest | Build for SE2 Playtest Beta | `SE2OCS.Playtest/SE2OCS.Playtest.csproj` | `SE2OCS.dll` |
+Pass ReleaseVersion, PayloadDir, StandalonePayloadDir and ReleaseDir to Inno Setup. StandalonePayloadDir is the required internal folder for the direct-launch files. Include the separate retail input and telemetry plugins, the combined Multiplayer Play Test plugin in Playtest, the matching Harmony dependencies, notices and built-for.txt files. Keep these in the existing direct-launch folder.
 
-Submit both versions to the same listing with the same full GitHub commit SHA. The Playtest project explicitly enables the Playtest adapter. The plugin can open an installed OCS app and records the GitHub Releases link if the desktop app is absent.
-
-The desktop installer includes both launch buttons. The separately labeled Standalone Setup includes game plugins for direct Steam launch. Catalog users should download SE2PL Setup, which contains no game plugin DLLs. The catalog plugin does not download or run Setup.
+The GitHub release contains one setup EXE and an optional ZIP with that same setup, manual and notes. [SE2PL](SE2PL-README.md) builds its own game plugins from the shared source revision. Both catalog entries use the same Windows app.

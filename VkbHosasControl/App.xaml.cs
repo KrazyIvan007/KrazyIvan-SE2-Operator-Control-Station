@@ -9,6 +9,7 @@ namespace VkbHosasControl;
 
 public partial class App : Application
 {
+    private void DialogLoaded(object sender, RoutedEventArgs args) => OcsWindowChrome.Apply(sender,args);
     internal const string ProductName = "KrazyIvan's SE2 Controls";
 
     private void Start(object sender, StartupEventArgs e)
@@ -38,13 +39,14 @@ public partial class App : Application
                 window.Left = -3000;
                 window.Top = 20;
                 window.Show();
-                void Render(string path, bool includeChrome = false)
+                void Render(string path, bool includeChrome = false, Window? target = null)
                 {
-                    window.UpdateLayout();
-                    var content = (FrameworkElement)window.Content;
-                    var visual = includeChrome ? window : content;
-                    var width = includeChrome ? (int)Math.Ceiling(window.ActualWidth) : (int)Math.Max(1350, content.ActualWidth + 44);
-                    var height = includeChrome ? (int)Math.Ceiling(window.ActualHeight) : (int)Math.Max(900, content.ActualHeight + 44);
+                    var host = target ?? window;
+                    host.UpdateLayout();
+                    var content = (FrameworkElement)host.Content;
+                    var visual = includeChrome ? host : content;
+                    var width = includeChrome ? (int)Math.Ceiling(host.ActualWidth) : (int)Math.Max(1350, content.ActualWidth + 44);
+                    var height = includeChrome ? (int)Math.Ceiling(host.ActualHeight) : (int)Math.Max(900, content.ActualHeight + 44);
                     var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(visual);
                     var png = new PngBitmapEncoder();
@@ -54,9 +56,58 @@ public partial class App : Application
                 }
 
                 MfdCoordinator.CheckWindowIsolation(screenshot);
+                GroundRadarView.CheckHullOutline();
+                GroundRadarView.CheckDockingCameraContinuity();
+                if (File.Exists(screenshot+".space.json"))
+                {
+                    var topo = new GroundRadarView();
+                    var frame = System.Text.Json.JsonSerializer.Deserialize<GroundRadarView.Snapshot>(
+                        File.ReadAllText(screenshot+".space.json"));
+                    topo.Update(frame,DateTimeOffset.Now);
+                    var detail=topo.Inspect(window) ?? throw new InvalidDataException("No asteroid detail.");
+                    detail.WindowStartupLocation=WindowStartupLocation.Manual;
+                    detail.Left=-3000;
+                    detail.Top=20;
+                    detail.ShowActivated=false;
+                    detail.Show();
+                    try { Render(screenshot+".inspect.png",true,detail); }
+                    finally { detail.Close(); }
+                }
+                WindowMonitors.CheckRestore();
                 MfdDisplayRadar.CheckContactTypes();
                 MfdDisplayRadar.CheckNavigationLayers();
                 window.VerifyDashboardLayout();
+                File.WriteAllText(screenshot+".checks.log","Dashboard passed. Checking remote panel.\n");
+                GridControlPanelWindow.CheckRemotePanel(screenshot);
+                GridControlPanelWindow.CheckLcdImages((host, label) => Render(screenshot + ".lcd-" + label + ".png", true, host));
+                File.AppendAllText(screenshot+".checks.log","LCD image library, grid targets and profile isolation passed.\n");
+                File.AppendAllText(screenshot+".checks.log","Remote panel passed. Checking modal outline.\n");
+                var warning = new BoostConflict(new InputId("left", "Button", "3"), "Parking Brake").Dialog(window);
+                foreach (var modal in new Window[] { new Window { Title="Modal check",Width=360,Height=220 },
+                                                     new AppSettingsWindow(100,_=>{}), warning })
+                {
+                modal.Owner = window;
+                modal.WindowStartupLocation = WindowStartupLocation.Manual;
+                modal.Left = -3000;
+                modal.Top = 20;
+                modal.ShowInTaskbar = false;
+                bool outlined = false;
+                modal.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    try {
+                        modal.UpdateLayout();
+                        var edge = modal.Template?.FindName("ModalOutline",modal) as FrameworkElement;
+                        outlined = edge?.IsVisible == true;
+                        if (modal == warning) Render(screenshot + ".boost-conflict.png", true, modal);
+                        File.AppendAllText(screenshot+".checks.log",$"Modal loaded {modal.IsLoaded}, edge {edge?.Visibility}, style {modal.WindowStyle}, modal {System.Windows.Interop.ComponentDispatcher.IsThreadModal}.\n");
+                    }
+                    finally { modal.Close(); }
+                }));
+                modal.ShowDialog();
+                if (!outlined || window.Template.FindName("ModalOutline",window) is FrameworkElement { IsVisible:true })
+                    throw new InvalidDataException($"Only the blocking dialog should have a modal outline ({modal.Title}).");
+                }
+                File.AppendAllText(screenshot+".checks.log","Modal outline passed.\n");
                 var installedVersion = Version.Parse(typeof(App).Assembly.GetName().Version!.ToString(3));
                 window.ApplyReleaseVersion(new Version(installedVersion.Major, installedVersion.Minor, installedVersion.Build + 1));
                 if (!Equals(window.ReleaseStatusButton.Content, "OCS Update Available") ||
@@ -75,11 +126,43 @@ public partial class App : Application
                     window.ReleaseStatusButton.Foreground is not SolidColorBrush previewBrush ||
                     previewBrush.Color != Color.FromRgb(255, 222, 113) || !window.ReleaseStatusButton.IsEnabled)
                     throw new InvalidDataException("The update button did not indicate a build ahead of the public release.");
+                window.CheckHomeProfiles();
+                File.AppendAllText(screenshot+".checks.log","Home profile switch, defaults, zero volume and restart passed.\n");
+                MfdCoordinator.CheckNotes(screenshot);
+                File.AppendAllText(screenshot+".checks.log","Personal notes and Player Management passed.\n");
                 var activeProfileLabel = window.DashboardProfile.Text;
                 var status = window.Status.Text;
                 window.DashboardProfile.Text = "Example HOSAS profile";
+                window.ShowDashboardSample();
                 window.Status.Text = "Profile loaded.";
+                window.EngineerChoice.SelectedIndex = 1;
+                Render(screenshot + ".female.png", includeChrome: true);
+                window.EngineerChoice.SelectedIndex = 0;
                 Render(screenshot, includeChrome: true);
+                window.CheckMfdSetupLayout((setup, page) => Render(screenshot + ".mfd-" + page + ".png", true, setup));
+                window.ProfilesNav.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (!window.ProfilesPage.IsVisible || window.DashboardPage.IsVisible ||
+                    !ReferenceEquals(window.HomeProfiles.ItemsSource, window.ProfileLibraryList.ItemsSource))
+                    throw new InvalidDataException("The Profiles page did not open with the same library as Home.");
+                Render(screenshot + ".profiles.png", includeChrome: true);
+                var aboutProfiles = window.CreateAboutProfilesDialog();
+                aboutProfiles.ShowActivated = false;
+                aboutProfiles.ShowInTaskbar = false;
+                aboutProfiles.WindowStartupLocation = WindowStartupLocation.Manual;
+                aboutProfiles.Left = -2900;
+                aboutProfiles.Top = 40;
+                aboutProfiles.Show();
+                aboutProfiles.UpdateLayout();
+                var aboutImage = new RenderTargetBitmap((int)aboutProfiles.ActualWidth, (int)aboutProfiles.ActualHeight,
+                    96, 96, PixelFormats.Pbgra32);
+                aboutImage.Render(aboutProfiles);
+                var aboutPng = new PngBitmapEncoder();
+                aboutPng.Frames.Add(BitmapFrame.Create(aboutImage));
+                using (var stream = File.Create(screenshot + ".about-profiles.png")) aboutPng.Save(stream);
+                aboutProfiles.Close();
+                window.HomeNav.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (!window.DashboardPage.IsVisible || window.ProfilesPage.IsVisible)
+                    throw new InvalidDataException("Home did not restore after visiting Profiles.");
                 window.DashboardProfile.Text = activeProfileLabel;
                 window.Status.Text = status;
                 window.ShowKeybindings(true);
@@ -169,6 +252,15 @@ public partial class App : Application
                 using(var trackingFile=File.Create(screenshot+".tobii.png")) trackingPng.Save(trackingFile);
                 tracking.Close();
                 var bindings = Se2Bindings.Read();
+                var sprint = bindings.Rows.Single(row => row.Assignment.Contains("SpeedBoost"));
+                var park = bindings.Rows.Single(row => row.Assignment.Contains("ToggleParkingBrakes"));
+                if (!NativeBindingSearch.Find(bindings.Rows, null, "  RUN ").Contains(sprint) ||
+                    !NativeBindingSearch.Find(bindings.Rows, "All sections", "dock").Contains(park) ||
+                    !NativeBindingSearch.Find(bindings.Rows, park.Section, "landing gear").Contains(park) ||
+                    NativeBindingSearch.Find(bindings.Rows, sprint.Section, "dock").Contains(park) ||
+                    !NativeBindingSearch.Find(bindings.Rows, null, "").SequenceEqual(bindings.Rows))
+                    throw new InvalidDataException("Native control synonym or section search failed.");
+                File.AppendAllText(screenshot+".checks.log",$"Native search passed. Run → {sprint.Action}, Dock → {park.Action}.\n");
                 if (bindings.Culture == "en-US" && (!bindings.Sections.Contains("Movement Common")
                     || !bindings.Sections.Contains("Movement Character") || !bindings.Sections.Contains("Movement Flight")
                     || !bindings.Rows.Any(row => row.Action == "Camera Distance" && row.Assignment.Contains("ThirdPersonZoomChange"))))
@@ -183,7 +275,7 @@ public partial class App : Application
                         "Modifiers":[{"InputId":"Keyboard::Alt"}]}}}]}}
                         """.Replace("MOVE_ID",move.Id.ToString("D"),StringComparison.Ordinal));
                     var sample = Se2Bindings.Read(savedControls);
-                    if (sample.CustomCount != 1 || !sample.Rows.Any(row => row.Assignment == GameActions.Display(move.Token)
+                    if (sample.CustomCount != 1 || !NativeBindingSearch.Find(sample.Rows,null,"F7").Any(row => row.Assignment == GameActions.Display(move.Token)
                         && row.Primary == "F7" && row.Secondary.EndsWith(" + Mouse Right",StringComparison.Ordinal)))
                         throw new InvalidDataException("SE2 customized keyboard and mouse assignments did not override defaults.");
                 }

@@ -41,7 +41,8 @@ namespace SE2DamageMfd.Game;
 
 internal sealed record BlockSetting(string Id, string Label, string Value, string[]? Choices = null,
     double? Minimum = null, double? Maximum = null, int? TextLimit = null,
-    Dictionary<string, string>? ChoiceLabels = null);
+    Dictionary<string, string>? ChoiceLabels = null, int? SurfaceWidth = null, int? SurfaceHeight = null,
+    bool SupportsLocalImages = false);
 
 internal static class ControlPanelSettings
 {
@@ -203,8 +204,14 @@ internal static class ControlPanelSettings
                 var state = lcd.GetSurfaceState(surface);
                 string name = lcd.GetSurfaceEffectiveDisplayName(surface);
                 string prefix = $"LCD {surface + 1} ({name})";
-                yield return Text($"lcd-{surface}-text", prefix + " text", state.Text ?? "", 16384,
+                var text = Text($"lcd-{surface}-text", prefix + " text", state.Text ?? "", 16384,
                     value => lcd.SetSurfaceText(surface, value));
+                var resolution = lcd.Definition.Surfaces[surface].Resolution;
+                yield return text with
+                {
+                    Setting = text.Setting with { SurfaceWidth = (int)resolution.X, SurfaceHeight = (int)resolution.Y,
+                        SupportsLocalImages = NativeLcdImages.SupportsLocalImages }
+                };
                 yield return Text($"lcd-{surface}-name", prefix + " name", state.DisplayName ?? "", 128,
                     value => lcd.SetSurfaceDisplayName(surface, value));
                 yield return EnumChoice($"lcd-{surface}-content", prefix + " content", state.Content,

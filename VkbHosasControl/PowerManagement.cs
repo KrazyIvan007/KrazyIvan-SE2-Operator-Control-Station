@@ -17,8 +17,9 @@ internal sealed class PowerManagementPane : ScrollViewer
         string? StorageUnit, string? FlowUnit);
     private sealed record ElectricalReading(double Generation, double BatteryDischarge, double Demand, double Served,
         double Available, double Spare, string? Unit);
+    private sealed record ManagedGrid(int Id, string Name, string[] Blocks);
     private sealed record Snapshot(long Sample, Reading Battery, Reading Hydrogen, Reading Oxygen,
-        ElectricalReading? Electricity);
+        ElectricalReading? Electricity, ManagedGrid[]? Grids);
 
     private readonly TextBlock output = new()
     {
@@ -39,7 +40,9 @@ internal sealed class PowerManagementPane : ScrollViewer
         var id = String(frame, "GridId");
         var current = Member(frame, "Power") is { ValueKind: JsonValueKind.Object } element
             ? element.Deserialize<Snapshot>() : null;
-        string? key = current != null && id.Length > 0 ? $"{String(frame, "WorldId")}/{id}" : null;
+        string? key = current != null && id.Length > 0
+            ? $"{String(frame, "WorldId")}/{id}/{string.Join(",", (current.Grids ?? []).Select(grid => grid.Id).Order())}"
+            : null;
         if (scope != key)
         {
             baseline = null;
@@ -60,7 +63,7 @@ internal sealed class PowerManagementPane : ScrollViewer
                 lines.Add($"Generation {electricity.Generation:N2} {unit}  ·  Battery discharge {electricity.BatteryDischarge:N2} {unit}");
                 lines.Add($"Demand {electricity.Demand:N2} {unit}  ·  Served {electricity.Served:N2} {unit}");
                 lines.Add($"Available output {electricity.Available:N2} {unit}  ·  Spare capacity {electricity.Spare:N2} {unit}");
-                lines.Add("Demand includes current battery charging. Spare capacity is available output after local demand. See Docked grids for transfers.");
+                lines.Add("Totals cover the seated grid and its mechanical subgrids. Demand includes current battery charging.");
             }
             else lines.Add("Grid electrical totals unavailable");
             lines.Add("");
@@ -93,20 +96,16 @@ internal sealed class PowerManagementPane : ScrollViewer
             }
             if (elapsed >= 3 || elapsed < 0) baseline = current;
         }
-        lines.Add("Docked grids");
-        var connected = Member(frame, "Connected");
-        if (Member(connected, "Grids") is { ValueKind: JsonValueKind.Array } grids && grids.GetArrayLength() > 0)
+        if (current?.Grids is { Length: > 0 } grids)
         {
-            foreach (var grid in grids.EnumerateArray())
+            lines.Add("Grid resource blocks");
+            foreach (var grid in grids)
             {
-                lines.Add($"{String(grid, "Name")}  ·  {String(grid, "Ownership")}");
-                lines.Add($"Power {String(grid, "Power")}  ·  Hydrogen {String(grid, "Hydrogen")}  ·  Oxygen {String(grid, "Oxygen")}");
-                if (Member(grid, "Links") is { ValueKind: JsonValueKind.Array } links)
-                    foreach (var link in links.EnumerateArray())
-                        lines.Add($"{String(link, "LocalName")} ↔ {String(link, "RemoteName")}");
+                lines.Add(string.IsNullOrWhiteSpace(grid.Name) ? $"Grid {grid.Id}" : grid.Name);
+                if (grid.Blocks.Length == 0) lines.Add("  No resource blocks reported");
+                foreach (var name in grid.Blocks) lines.Add($"  {name}");
             }
         }
-        else lines.Add(String(connected, "Status") is { Length: > 0 } status ? status : "Unavailable");
         var text = string.Join(Environment.NewLine, lines);
         if (output.Text != text) output.Text = text;
     }

@@ -121,8 +121,8 @@ internal sealed partial class MfdDisplayWindow
         var content = new StackPanel();
         boostBody = new StackPanel();
         content.Children.Add(boostBody);
-        Add(content, "In the SE2 terminal, group the reserve thrusters as Boost Thrusters. Assign Boost to a peripheral button in the Control Station.", Ink, 12);
-        Add(content, "While Boost is enabled, the grouped thrusters stay off until you hold Boost and command movement they can assist. Boost thrust follows the throttle or stick position for each direction.", Muted, 12);
+        Add(content, "Name the reserve group Boost Thrusters in SE2. In OCS Keybindings, select a button or key and check Hold for ship Boost.", Ink, 12);
+        Add(content, "Hold and steer to use reserve thrust. Boost follows movement input immediately. Release to stop. On foot, the same control uses its normal press assignments.", Muted, 12);
         boostPage = StatePanel("Boost", header, content);
     }
 

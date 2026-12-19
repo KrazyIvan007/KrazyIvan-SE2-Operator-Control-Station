@@ -22,7 +22,8 @@ internal static class CleanInstallPreferences
             catch (JsonException) { } // A clean launch should still work with a damaged workspace file.
         }
         var restored = new JsonObject();
-        foreach (string key in new[] { "LastActiveProfile", "LastActiveProfileUsedUtc", "BackupFolder", "Hardware" })
+        foreach (string key in new[] { "LastActiveProfile", "LastActiveProfileUsedUtc", "BackupFolder", "Hardware",
+            "OcsBackgroundAudio", "MuteMusic", "MusicVolume", "DisableHomeMotion", "HomeEngineer" })
             if (previous[key] is { } value) restored[key] = value.DeepClone();
 
         if (!File.Exists(Text(restored, "LastActiveProfile")))

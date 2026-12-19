@@ -119,7 +119,7 @@ internal sealed class Profile
     public static string Library => Path.Combine(Root, "profiles");
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
     private static readonly string[] AxisFunctions = ["Strafe","Forward","Lift","Pitch","Yaw","Roll","Steering"];
-    private static readonly string[] ButtonFunctions = ["Dampeners","Lights","ParkingBrake","Power","ExitSeat","Boost","Target",
+    private static readonly string[] ButtonFunctions = ["Dampeners","Lights","ParkingBrake","Power","GridPowerOn","GridPowerOff","ExitSeat","Boost","Target",
         "ThirdPersonZoomIn","ThirdPersonZoomOut"];
     public JsonObject Data { get; }
     private JsonObject Axes => (JsonObject)Data["Axes"]!;
@@ -134,11 +134,11 @@ internal sealed class Profile
             ? bindings.Deserialize<List<MfdBinding>>() ?? []
             : [];
 
-    internal void SetMfdBinding(int display, string action, MfdBinding? binding)
+    internal void SetMfdBinding(int display, string action, MfdBinding? binding, bool alternate = false)
     {
         var bindings = ReadMfdBindings();
-        bindings.RemoveAll(item => item.Display == display && item.Action == action);
-        if (binding != null) bindings.Add(binding);
+        bindings.RemoveAll(item => item.Display == display && item.Action == action && item.Alternate == alternate);
+        if (binding != null) bindings.Add(binding with { Alternate = alternate });
         Data["MfdBindings"] = JsonSerializer.SerializeToNode(bindings);
     }
 
@@ -328,6 +328,7 @@ internal sealed class Profile
 
     public void SetTracking(bool enabled,bool ship,bool vehicle,bool onFoot)
     {
+        if (Tracking.Enabled != enabled) Data.Remove("TrackingShortcutEnabled");
         Data["TobiiSetup"] ??= new JsonObject();
         var tracking=Data["TobiiSetup"]!;
         tracking["Enabled"]=enabled; tracking["Ship"]=ship; tracking["Vehicle"]=vehicle; tracking["OnFoot"]=onFoot;
@@ -516,9 +517,16 @@ internal sealed class Profile
     private bool IsDevice(JsonNode? binding, InputId input)
     {
         var alias = (string?)binding?["Device"];
-        if (alias == input.Device) return true;
-        return alias != null && string.Equals(DeviceSelector(alias), DeviceSelector(input.Device), StringComparison.OrdinalIgnoreCase);
+        return alias != null && SameDevice(alias, input.Device);
     }
+
+    private bool SameDevice(string first, string second) => first == second ||
+        DeviceSelector(first) is { Length: > 0 } selector &&
+        string.Equals(selector, DeviceSelector(second), StringComparison.OrdinalIgnoreCase);
+
+    internal bool SameControl(InputId first, InputId second) =>
+        first.Kind == second.Kind && first.Value == second.Value && first.Angle == second.Angle &&
+        (first.Kind == "Keyboard" || SameDevice(first.Device, second.Device));
 
     private bool Matches(JsonNode? binding, InputId input) => IsDevice(binding, input) && input.Kind switch
     {
@@ -530,6 +538,12 @@ internal sealed class Profile
 
     private static bool IsPress(JsonNode? binding,string press)
         => string.Equals((string?)binding?["Press"] ?? "Single",press,StringComparison.OrdinalIgnoreCase);
+
+    internal bool HasShipHold(InputId? input) => input is { Kind: "Button" or "Keyboard" or "Hat" } &&
+        Assignments(input, ButtonGesture.ShipHold).Contains("Boost",StringComparer.OrdinalIgnoreCase);
+
+    internal bool HasBoostPress(InputId input) =>
+        new[] { "Single", "Double", "Long" }.Any(p => Assignments(input,p).Contains("Boost",StringComparer.OrdinalIgnoreCase));
 
     public string[] Assignments(InputId? input,string press="Single")
     {
@@ -609,8 +623,24 @@ internal sealed class Profile
         binding["Invert"] = invert; binding["Deadzone"] = deadzone; binding["Exponent"] = curve;
     }
 
+    internal static void SaveField(string activePath, string? namedPath, string key, JsonNode value)
+    {
+        void Patch(string path)
+        {
+            var saved = File.Exists(path) ? Open(path) : Empty();
+            saved.Data[key] = value.DeepClone();
+            saved.Save(path);
+        }
+        Patch(activePath);
+        if (namedPath != null && !string.Equals(namedPath,activePath,StringComparison.OrdinalIgnoreCase)
+            && File.Exists(namedPath)) Patch(namedPath);
+    }
+
     public void Save(string path,bool overwrite = true)
     {
+        if (Data["MfdRadarProfileId"] is JsonValue key && key.TryGetValue<string>(out var id) &&
+            TrackingShortcut.Read(id,Tracking.Enabled) is bool tracking)
+            Data["TrackingShortcutEnabled"] = tracking;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try

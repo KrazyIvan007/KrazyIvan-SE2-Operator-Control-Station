@@ -4,32 +4,36 @@
  Background="{DynamicResource Shell}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
  <Window.Resources>
   <Style x:Key="DashboardNav" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="HorizontalContentAlignment" Value="Left"/>
+   <Setter Property="HorizontalContentAlignment" Value="Center"/>
    <Setter Property="Padding" Value="12,9"/>
    <Setter Property="Margin" Value="0,0,0,6"/>
    <Setter Property="MinHeight" Value="38"/>
   </Style>
-  <Style x:Key="DashboardCard" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-   <Setter Property="VerticalContentAlignment" Value="Stretch"/>
-   <Setter Property="Padding" Value="18"/>
-   <Setter Property="Foreground" Value="#F4FAFF"/>
-   <Setter Property="Background" Value="#102337"/>
-   <Setter Property="BorderBrush" Value="#597D9D"/>
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="Button">
-      <Border x:Name="CardFrame" CornerRadius="8" Padding="{TemplateBinding Padding}"
-       BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" Background="{TemplateBinding Background}">
-       <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
-      </Border>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CardFrame" Property="BorderBrush" Value="#91DEFF"/></Trigger>
-       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CardFrame" Property="BorderBrush" Value="#91DEFF"/><Setter TargetName="CardFrame" Property="Background" Value="#193C58"/></Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
+  <Style x:Key="SidebarHeading" TargetType="TextBlock">
+   <Setter Property="FontSize" Value="12"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Foreground" Value="#8AC9DE"/>
+   <Setter Property="Margin" Value="3,0,0,7"/>
+   <Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="DashboardBand" TargetType="Border">
+   <Setter Property="CornerRadius" Value="8"/>
+   <Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="Background" Value="#101F30"/>
+   <Setter Property="BorderBrush" Value="#29465F"/>
+   <Setter Property="Padding" Value="20,16"/>
+  </Style>
+  <Style x:Key="DashboardLabel" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#8FB4CC"/>
+   <Setter Property="FontFamily" Value="Consolas"/>
+   <Setter Property="FontSize" Value="13"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="DashboardHeading" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#F1F8FF"/>
+   <Setter Property="FontSize" Value="18"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
  </Window.Resources>
  <Grid UseLayoutRounding="True" Background="{DynamicResource Shell}">
@@ -37,123 +41,274 @@
   <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
   <Border Grid.RowSpan="2" Background="#101E2F" BorderBrush="#34506A" BorderThickness="0,0,1,0">
    <DockPanel>
-    <Ellipse DockPanel.Dock="Bottom" Height="62" Width="140" Margin="14,14,0,14" HorizontalAlignment="Left" AutomationProperties.Name="Krazy Ivan">
+    <Ellipse DockPanel.Dock="Bottom" Height="62" Width="140" Margin="14" HorizontalAlignment="Center" AutomationProperties.Name="Krazy Ivan">
      <Ellipse.Fill><ImageBrush ImageSource="Assets/KrazyIvanLogo.jpg" Viewbox="0.07265,0.3,0.8679,0.38553" Stretch="Fill"/></Ellipse.Fill>
     </Ellipse>
-   <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel x:Name="DashboardSidebar" Margin="14">
+   <ScrollViewer x:Name="SidebarScroll" VerticalScrollBarVisibility="Auto">
+    <Grid MinHeight="{Binding ViewportHeight, ElementName=SidebarScroll}">
+     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*" MinHeight="12"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*" MinHeight="12"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*" MinHeight="12"/>
+      <RowDefinition Height="Auto"/>
+     </Grid.RowDefinitions>
+    <StackPanel x:Name="DashboardSidebar" Margin="14,14,14,0">
+    <TextBlock Style="{StaticResource SidebarHeading}" Text="Workspace"/>
     <Button x:Name="HomeNav" Style="{StaticResource DashboardNav}" Click="HomeClick"><TextBlock Text="Home" TextWrapping="Wrap"/></Button>
+    <Button x:Name="ProfilesNav" Style="{StaticResource DashboardNav}" Click="ProfilesClick"><TextBlock Text="Profiles" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="AppSettingsClick" Background="#204453" BorderBrush="#376477">App Settings</Button>
+    </StackPanel>
+    <Separator Grid.Row="1" VerticalAlignment="Center" Margin="14,0"/>
+    <StackPanel x:Name="DashboardSidebarGame" Grid.Row="2" Margin="14,0">
+    <TextBlock Style="{StaticResource SidebarHeading}" Text="In-Game Tools"/>
     <Button Style="{StaticResource DashboardNav}" Click="ControlPanelClick"><TextBlock Text="Grid Management" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="PlayerManagementClick"><TextBlock Text="Player Management" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="MfdClick"><TextBlock Text="MFD Setup and Options" TextWrapping="Wrap"/></Button>
-    <Button x:Name="BindingsNav" Style="{StaticResource DashboardNav}" Click="KeybindingsClick"><TextBlock Text="Keybindings" TextWrapping="Wrap"/></Button>
+    </StackPanel>
+    <Separator Grid.Row="3" VerticalAlignment="Center" Margin="14,0"/>
+    <StackPanel x:Name="DashboardSidebarSetup" Grid.Row="4" Margin="14,0">
+    <TextBlock Style="{StaticResource SidebarHeading}" Text="OCS Setup"/>
+    <Button x:Name="BindingsNav" Style="{StaticResource DashboardNav}" Click="KeybindingsClick"><TextBlock Text="OCS Keybindings" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="Se2BindingsClick"><TextBlock Text="SE2 Keybinds" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="HardwareClick"><TextBlock Text="Hardware Setup" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="TobiiClick"><TextBlock Text="Head Tracking" TextWrapping="Wrap"/></Button>
-     <Separator Margin="0,6,0,9"/>
-     <Button Style="{StaticResource DashboardNav}" Click="PatchNotesClick">Patch Notes</Button>
-     <Button Style="{StaticResource DashboardNav}" Click="ManualClick">Operator's Manual</Button>
-     <Button Style="{StaticResource DashboardNav}" Click="AppSettingsClick">App Settings</Button>
-     <Button x:Name="DashboardSave" Style="{StaticResource DashboardNav}" Background="#285374" Click="SaveChangesClick" Visibility="Collapsed">Save Changes</Button>
+    <Button Style="{StaticResource DashboardNav}" Click="PluginManagerClick"><TextBlock Text="Plugin Manager" TextWrapping="Wrap"/></Button>
     </StackPanel>
+    <Separator Grid.Row="5" VerticalAlignment="Center" Margin="14,0"/>
+    <StackPanel x:Name="DashboardSidebarUtilities" Grid.Row="6" Margin="14,0,14,0">
+     <TextBlock Style="{StaticResource SidebarHeading}" Text="Help &amp; Updates"/>
+     <Button Style="{StaticResource DashboardNav}" Click="ManualClick">Operator's Manual</Button>
+     <Button Style="{StaticResource DashboardNav}" Click="PatchNotesClick">Patch Notes</Button>
+     <Button x:Name="DashboardSave" Style="{StaticResource DashboardNav}" Background="#285374" Click="SaveChangesClick" Visibility="Collapsed"><TextBlock Text="Save changes to profile" TextAlignment="Center" TextWrapping="Wrap"/></Button>
+     <Button Style="{StaticResource DashboardNav}" Click="OpenFeedbackClick"><TextBlock x:Name="FeedbackLabel" TextWrapping="Wrap"><Run Text="Submit Feedback or"/><LineBreak/><Run Text="Bug Report"/></TextBlock></Button>
+     <Separator Margin="0,6,0,0"/>
+    </StackPanel>
+    </Grid>
    </ScrollViewer>
    </DockPanel>
   </Border>
-  <ScrollViewer x:Name="DashboardPage" Grid.Column="1" Margin="18" VerticalScrollBarVisibility="Auto">
-   <Grid x:Name="DashboardGrid" Height="{Binding ViewportHeight, ElementName=DashboardPage}" MinHeight="500">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Grid Grid.Column="1" ClipToBounds="True" IsHitTestVisible="False">
+   <Border Margin="-80,-30">
+    <Border.Background><ImageBrush ImageSource="Assets/LaunchStarfield.png" Stretch="UniformToFill" AlignmentX="Right"/></Border.Background>
+    <Border.RenderTransform><TranslateTransform x:Name="StarDrift"/></Border.RenderTransform>
+   </Border>
+   <Border>
+    <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+     <GradientStop Color="#3A061321" Offset="0"/><GradientStop Color="#76071320" Offset=".54"/><GradientStop Color="#AB071321" Offset="1"/>
+    </LinearGradientBrush></Border.Background>
+   </Border>
+   <Border Background="#8C071321">
+    <Border.Style><Style TargetType="Border"><Style.Triggers>
+     <DataTrigger Binding="{Binding IsVisible, ElementName=DashboardPage}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+    </Style.Triggers></Style></Border.Style>
+   </Border>
+  </Grid>
+  <Grid x:Name="DashboardPage" Grid.Column="1" Margin="20,16,20,0">
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <Grid x:Name="DashboardGrid">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions>
-     <RowDefinition Height="Auto"/><RowDefinition Height="18"/>
-     <RowDefinition Height="Auto"/><RowDefinition Height="18"/>
-     <RowDefinition Height="1.15*" MinHeight="164"/><RowDefinition Height="18"/><RowDefinition Height="*" MinHeight="138"/>
+     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+     <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <TextBlock Text="Operator Control Station" FontSize="30" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
-    <StackPanel Grid.Column="2">
-     <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="17" FontWeight="SemiBold" MinHeight="44" Background="#14548D" BorderBrush="#75C7FA">Launch Space Engineers 2</Button>
-     <Button Click="LaunchThroughSe2PlClick" Margin="0,6,0,0">Launch through SE2PL</Button>
-    </StackPanel>
-    <Border Grid.Row="2" CornerRadius="5" BorderBrush="#597D9D" BorderThickness="1" Padding="12,9" Background="#102337">
-     <DockPanel><TextBlock DockPanel.Dock="Left" Text="Active profile" Foreground="#C4D9EB" Margin="0,0,12,0"/>
-      <TextBlock x:Name="DashboardProfile" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-     </DockPanel>
+    <Grid Grid.ColumnSpan="3" MinHeight="224" ClipToBounds="True">
+     <Border CornerRadius="8">
+      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+       <GradientStop Color="#F20A1C30" Offset="0"/><GradientStop Color="#B10A1C30" Offset=".38"/><GradientStop Color="#000A1C30" Offset=".74"/>
+      </LinearGradientBrush></Border.Background>
+     </Border>
+     <Grid HorizontalAlignment="Right" Width="470" IsHitTestVisible="False">
+      <Ellipse Height="331" Width="331" Stroke="#597FE2FF" StrokeThickness="1" Margin="102,6,0,-113"/>
+      <Ellipse Height="365" Width="365" Stroke="#709BD9EF" StrokeThickness="3" StrokeDashArray=".35,3.3" Margin="102,6,0,-113"/>
+      <Border Margin="0,10,0,0" RenderTransformOrigin=".5,.5">
+       <Border.RenderTransform><ScaleTransform ScaleX="-1"/></Border.RenderTransform>
+       <Border.Background><ImageBrush x:Name="HomeEngineer" Stretch="UniformToFill" AlignmentY="Top"/></Border.Background>
+      </Border>
+      <Grid.OpacityMask><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+       <GradientStop Color="Transparent" Offset="0"/><GradientStop Color="#FF000000" Offset=".38"/>
+      </LinearGradientBrush></Grid.OpacityMask>
+     </Grid>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="70*"/><ColumnDefinition Width="30*"/></Grid.ColumnDefinitions>
+      <StackPanel Margin="24,20,0,22" VerticalAlignment="Center">
+       <StackPanel Orientation="Horizontal">
+        <Ellipse x:Name="SignalDot" Width="8" Height="8" Fill="#8EC9FF" Margin="0,0,9,0"/>
+        <TextBlock x:Name="DashboardGame" Style="{StaticResource DashboardLabel}" Foreground="#A6DEF7" Text="SPACE ENGINEERS 2   /   STANDBY"/>
+       </StackPanel>
+       <TextBlock x:Name="StationTitle" FontSize="34" FontWeight="SemiBold" Text="Operator Control Station" TextTrimming="CharacterEllipsis" Margin="0,9,0,2" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+       <TextBlock x:Name="StationDetail" Text="Choose a launch method to start your session." Foreground="#BCD5EB" TextWrapping="Wrap" FontSize="15"/>
+       <StackPanel HorizontalAlignment="Left" Margin="0,16,0,0">
+        <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="18" FontWeight="SemiBold" MinHeight="50" MinWidth="254" Background="#7FE2F5" Foreground="#061B2C" BorderBrush="#B9F1FF" Padding="22,10">
+         <StackPanel Orientation="Horizontal"><Path Data="M0,0 L10,6 L0,12 Z" Fill="#09243A" VerticalAlignment="Center" Margin="0,0,11,0"/><TextBlock Text="Launch SE2 Directly"/></StackPanel>
+        </Button>
+        <Button x:Name="LoaderLaunchButton" Click="LaunchThroughSe2PlClick" FontSize="13" FontWeight="SemiBold" Margin="0,8,0,0" HorizontalAlignment="Left" MinHeight="32" Background="#EB162E46" BorderBrush="#5983A1" Padding="13,5">Launch through SE2PL</Button>
+       </StackPanel>
+      </StackPanel>
+     </Grid>
+    </Grid>
+    <Border Grid.ColumnSpan="3" Grid.Row="1" Style="{StaticResource DashboardBand}" Margin="0,12,0,0" Background="#EA0E2134" Padding="18,12">
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+       <TextBlock Style="{StaticResource DashboardLabel}" Text="ACTIVE PROFILE"/>
+       <TextBlock x:Name="DashboardProfile" FontWeight="SemiBold" FontSize="17" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+       <TextBlock Text="Switch profile" VerticalAlignment="Center" Margin="0,0,10,0"/>
+       <ComboBox x:Name="HomeProfiles" Width="188" Margin="0,0,10,0" SelectionChanged="ProfileSelected"
+        AutomationProperties.Name="Switch profile" ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}"/>
+       <Button Click="SaveChangesClick">Save changes to profile</Button>
+      </StackPanel>
+     </Grid>
     </Border>
-    <Border Grid.Row="2" Grid.Column="2" CornerRadius="5" BorderBrush="#597D9D" BorderThickness="1" Padding="12,9" Background="#102337">
-     <DockPanel><TextBlock DockPanel.Dock="Left" Text="SE2 status" Foreground="#C4D9EB" Margin="0,0,12,0"/>
-      <TextBlock x:Name="DashboardGame" FontWeight="SemiBold" Text="Not running"/>
-     </DockPanel>
+    <Border Grid.ColumnSpan="3" Grid.Row="2" x:Name="AttentionPanel" Visibility="Collapsed" BorderBrush="#AB7D45" Background="#F42B241D" BorderThickness="3,0,0,0" Padding="14,9" Margin="0,12,0,0">
+     <TextBlock x:Name="AttentionText" Foreground="#FFD399" TextWrapping="Wrap"/>
     </Border>
-     <Button Grid.Row="4" Grid.Column="0" Style="{StaticResource DashboardCard}" Click="ControlPanelClick">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-       <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="Grid Management" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="Control Panel and Cargo Manager" Foreground="#C4D9EB" TextWrapping="Wrap" Margin="0,8,0,0"/>
-       </StackPanel>
-       <Border Grid.Column="1" Margin="8,0,0,0" MaxWidth="210" MaxHeight="160" IsHitTestVisible="False">
-        <Border.Background><ImageBrush ImageSource="Assets/DashboardArtwork.png" Viewbox=".401,.348,.16,.238" Stretch="Fill"/></Border.Background>
-       </Border>
+    <Border Grid.Row="3" Style="{StaticResource DashboardBand}" Margin="0,16,0,0" Background="#EA101F30">
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel>
+      <DockPanel>
+       <TextBlock x:Name="ControllerCount" DockPanel.Dock="Right" Style="{StaticResource DashboardLabel}" Foreground="#82DDEF"/>
+       <TextBlock Style="{StaticResource DashboardHeading}" Text="Controllers"/>
+      </DockPanel>
+      <StackPanel x:Name="ControllerRows" Margin="0,10,0,0"/>
+      <Border Height="1" Background="#2D475F" Margin="0,15"/>
+      <TextBlock Style="{StaticResource DashboardHeading}" Text="Direct launch plugins" Margin="0,0,0,9"/>
+      <TextBlock Text="Single Player" Style="{StaticResource DashboardLabel}"/>
+      <TextBlock x:Name="SinglePlugins" Margin="0,3,0,8" TextWrapping="Wrap"/>
+      <TextBlock Text="Multiplayer Play Test" Style="{StaticResource DashboardLabel}"/>
+      <TextBlock x:Name="MultiPlugins" Margin="0,3,0,8" TextWrapping="Wrap"/>
+      <TextBlock Text="SE2PL uses its own plugin selections." Foreground="#99B7CE" TextWrapping="Wrap"/>
+     </StackPanel>
+     <Border Grid.Row="1" BorderThickness="0,1,0,0" BorderBrush="#2D475F" Margin="0,14,0,0" Padding="0,13,0,0">
+      <WrapPanel VerticalAlignment="Center" AutomationProperties.Name="Developed by KIV Logics" ToolTip="Developed by KIV Logics">
+       <TextBlock VerticalAlignment="Center" Foreground="#AEC7D6" Text="Developed by" Margin="0,0,12,0"/>
+       <!-- Vector lettering from the horizontal Patreon wordmark. -->
+       <Viewbox Width="132" Height="25" Stretch="Uniform" AutomationProperties.Name="KIV Logics">
+        <Canvas Width="606" Height="112">
+         <Path Fill="#45C3CC" Data="M0 0 H23 V112 H0 Z M34 52 L80 0 H106 L60 52 L110 112 H81 Z M122 0 H145 V112 H122 Z M159 0 H184 L215 78 L247 0 H272 L224 112 H206 Z"/>
+         <Path Fill="#E4EEF6" Data="M301 16 H312 V65 H339 V75 H301 Z M351 36 C351 7 398 7 398 36 V55 C398 83 351 83 351 55 Z M362 36 V55 C362 71 387 71 387 55 V36 C387 20 362 20 362 36 Z M459 36 H448 C448 20 424 20 424 36 V55 C424 71 448 71 448 55 V54 H436 V45 H459 V75 H451 L450 69 C440 82 413 77 413 55 V36 C413 7 459 7 459 36 Z M475 16 H486 V75 H475 Z M548 37 H537 C537 20 513 20 513 36 V55 C513 71 537 71 537 54 H548 C548 84 502 84 502 55 V36 C502 7 548 7 548 37 Z M604 36 H593 C593 21 571 22 571 32 C571 43 605 37 605 58 C605 83 560 82 560 56 H571 C571 71 594 70 594 59 C594 48 561 53 561 33 C561 9 604 9 604 36 Z"/>
+        </Canvas>
+       </Viewbox>
+      </WrapPanel>
+     </Border>
+     </Grid>
+    </Border>
+    <Border Grid.Row="3" Grid.Column="2" Style="{StaticResource DashboardBand}" Margin="0,16,0,0" Background="#EA101F30">
+     <StackPanel>
+      <DockPanel>
+       <Path DockPanel.Dock="Right" Stroke="#7FDCFA" StrokeThickness="1.5" Data="M0,9 L9,9 13,4 17,15 21,0 25,9 37,9" VerticalAlignment="Center"/>
+       <TextBlock Text="MFD telemetry" Style="{StaticResource DashboardHeading}"/>
+      </DockPanel>
+      <TextBlock x:Name="DisplaySummary" TextWrapping="Wrap" Foreground="#B6CFE2" Margin="0,5,0,10"/>
+      <DockPanel x:Name="FlightStrip" Visibility="Collapsed" Margin="0,0,0,10">
+       <Button DockPanel.Dock="Right" Content="STOP FLIGHT" Click="StopFlightClick" Padding="9,5" Margin="8,0,0,0"/>
+       <TextBlock x:Name="FlightSummary" TextWrapping="Wrap" Foreground="#8CE4FF" VerticalAlignment="Center"/>
+      </DockPanel>
+      <DockPanel>
+       <TextBlock DockPanel.Dock="Right" Style="{StaticResource DashboardLabel}" Text="RECEIVED / TARGET"/>
+       <TextBlock Style="{StaticResource DashboardLabel}" Text="STREAM"/>
+      </DockPanel>
+      <StackPanel x:Name="StreamRows"/>
+      <TextBlock Text="Rates show recent arrivals at OCS. Hidden displays pause unused feeds. Topo Radar and Docking View share one stream." TextWrapping="Wrap" Foreground="#99B7CE" Margin="0,12,0,0"/>
+      <DockPanel Margin="0,10,0,0" ToolTip="Sets Radar discovery and tracking, Landing Assist on all grids, Topo Radar and FPS Radar. FPS Radar's rate is shared across profiles.">
+       <TextBlock Text="All streams" VerticalAlignment="Center" FontWeight="SemiBold"/>
+       <TextBlock x:Name="AllRatesValue" DockPanel.Dock="Right" Text="20 Hz" FontFamily="Consolas"
+                  Foreground="{StaticResource Accent}" TextAlignment="Right" MinWidth="54" VerticalAlignment="Center"/>
+       <Slider x:Name="AllRates" Margin="12,0,6,0" VerticalAlignment="Center" AutomationProperties.Name="All stream rates in Hz"
+               TickFrequency="1" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" SmallChange="1" LargeChange="5"/>
+      </DockPanel>
+      <Grid Margin="0,14,0,0">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+       <Button x:Name="DashboardOptimizeRates" Click="AppSettingsClick" Padding="8,7"
+               AutomationProperties.Name="Optimize Stream Rates for my Hardware">
+        <TextBlock Text="Optimize Stream Rates&#10;for my Hardware" TextAlignment="Center" TextWrapping="Wrap"/>
+       </Button>
+       <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#B6CFE2" TextWrapping="Wrap"
+         Text="Preview a rate based on your CPU, graphics card and RAM. Choose Save to apply it."/>
       </Grid>
-     </Button>
-     <Button Grid.Row="4" Grid.Column="2" Style="{StaticResource DashboardCard}" Click="MfdClick">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-       <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="MFD Setup and Options" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="Radar, Landing Assist, and more" Foreground="#C4D9EB" TextWrapping="Wrap" Margin="0,8,0,0"/>
-       </StackPanel>
-       <Border Grid.Column="1" Margin="8,0,0,0" MaxWidth="160" MaxHeight="160" IsHitTestVisible="False">
-        <Border.Background><ImageBrush ImageSource="Assets/DashboardArtwork.png" Viewbox=".81,.342,.165,.265" Stretch="Fill"/></Border.Background>
-       </Border>
-      </Grid>
-     </Button>
-     <Button Grid.Row="6" Grid.Column="0" Style="{StaticResource DashboardCard}" Click="KeybindingsClick">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-       <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="Keybindings" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="Map controls, switch profiles, and import bindings" Foreground="#C4D9EB" TextWrapping="Wrap" Margin="0,8,0,0"/>
-       </StackPanel>
-       <Border Grid.Column="1" Margin="8,0,0,0" MaxWidth="210" MaxHeight="160" IsHitTestVisible="False">
-        <Border.Background><ImageBrush ImageSource="Assets/DashboardArtwork.png" Viewbox=".424,.692,.119,.228" Stretch="Fill"/></Border.Background>
-       </Border>
-      </Grid>
-     </Button>
-     <Button Grid.Row="6" Grid.Column="2" Style="{StaticResource DashboardCard}" Click="HardwareClick">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-       <StackPanel VerticalAlignment="Center">
-        <TextBlock Text="Hardware Setup" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="Identify devices and test inputs" Foreground="#C4D9EB" TextWrapping="Wrap" Margin="0,8,0,0"/>
-       </StackPanel>
-       <Border Grid.Column="1" Margin="8,0,0,0" MaxWidth="210" MaxHeight="160" IsHitTestVisible="False">
-        <Border.Background><ImageBrush ImageSource="Assets/DashboardArtwork.png" Viewbox=".802,.704,.173,.21" Stretch="Fill"/></Border.Background>
-       </Border>
-      </Grid>
-     </Button>
+     </StackPanel>
+    </Border>
    </Grid>
+   </ScrollViewer>
+    <Border x:Name="HomePreferencesBar" Grid.Row="1" Background="#D60A1828" Padding="16,10" CornerRadius="7" Margin="0,12,0,12">
+     <WrapPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,22,0">
+       <TextBlock Text="Engineer" VerticalAlignment="Center" Margin="0,0,9,0"/>
+       <ComboBox x:Name="EngineerChoice" Width="102" AutomationProperties.Name="Home screen engineer">
+        <ComboBoxItem Content="Male"/>
+        <ComboBoxItem Content="Female"/>
+       </ComboBox>
+      </StackPanel>
+      <CheckBox x:Name="DisableHomeMotion" Content="Disable Home Screen Animations" Margin="0,5,24,5" VerticalAlignment="Center"/>
+      <CheckBox x:Name="MuteMusic" Content="Mute Music" Margin="0,5,20,5" VerticalAlignment="Center"/>
+      <StackPanel Orientation="Horizontal" Margin="0,3,14,3">
+       <TextBlock Text="Music volume" VerticalAlignment="Center"/>
+       <Slider x:Name="MusicVolume" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" Value="75" Width="134" Margin="10,0" VerticalAlignment="Center" AutomationProperties.Name="Music volume"/>
+       <TextBlock Width="42" VerticalAlignment="Center" Foreground="#A4E7FF" Text="{Binding Value, ElementName=MusicVolume, StringFormat={}{0:0}%}"/>
+      </StackPanel>
+      <TextBlock x:Name="MusicState" Style="{StaticResource DashboardLabel}" Margin="0,5,0,5"/>
+     </WrapPanel>
+    </Border>
+  </Grid>
+  <ScrollViewer x:Name="ProfilesPage" Grid.Column="1" Margin="18" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+   <StackPanel>
+    <TextBlock Text="Profiles" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12"/>
+    <Border CornerRadius="5" BorderBrush="#597D9D" BorderThickness="1" Padding="12,9" Background="#102337" Margin="0,0,0,16">
+     <DockPanel>
+      <TextBlock DockPanel.Dock="Left" Text="Active profile" Foreground="#C4D9EB" Margin="0,0,12,0"/>
+      <TextBlock Text="{Binding Text, ElementName=DashboardProfile}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+     </DockPanel>
+    </Border>
+    <WrapPanel Margin="0,0,0,12">
+    <Button Click="SaveChangesClick" Margin="0,0,8,4">Save changes to profile</Button>
+     <Button Click="CreateProfileClick" Margin="0,0,8,4">Create New Profile</Button>
+     <Button Click="Backup" Margin="0,0,8,4">Export Profile</Button>
+     <Button Click="LoadBackup" Margin="0,0,8,4">Load Profile File</Button>
+    </WrapPanel>
+    <TextBlock Text="Saved profiles" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    <ListBox x:Name="ProfileLibraryList" MinHeight="100" MaxHeight="280" Background="#102337" Foreground="White" SelectionChanged="ProfileLibrarySelectionChanged"
+       BorderBrush="#597D9D" AutomationProperties.Name="Saved profiles" Margin="0,0,0,8"/>
+    <WrapPanel Margin="0,0,0,16">
+     <Button x:Name="LoadSelectedProfileButton" Click="LoadSelectedProfileClick" Margin="0,0,8,4" IsEnabled="False">Load Selected</Button>
+     <Button Click="ProfileManagerClick" Margin="0,0,8,4">Profile Manager</Button>
+     <Button Click="AboutProfilesClick" Margin="0,0,8,4">About Profiles</Button>
+     <Button Click="ImportBindingsClick" Margin="0,0,8,4">Import Bindings</Button>
+    </WrapPanel>
+    <TextBlock Text="Profile and backup folders" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    <WrapPanel>
+     <Button Click="OpenProfilesFolderClick" Margin="0,0,8,4">Open Profile Folder</Button>
+     <Button Click="OpenProfileBackupFolderClick" Margin="0,0,8,4">Open Backup Folder</Button>
+     <Button Click="ChooseProfileBackupFolderClick" Margin="0,0,8,4">Choose Backup Folder</Button>
+    </WrapPanel>
+   </StackPanel>
   </ScrollViewer>
   <Grid x:Name="KeybindingsPage" Grid.Column="1" Margin="18" Visibility="Collapsed">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-   <TextBlock Text="Keybindings" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12"/>
+   <TextBlock Text="OCS Keybindings" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12"/>
   <WrapPanel x:Name="ProfileStrip" Grid.Row="1" Margin="0,0,0,12">
    <TextBlock Text="Saved profiles" VerticalAlignment="Center" Margin="0,0,8,0"/>
    <ComboBox x:Name="Profiles" Width="170" SelectionChanged="ProfileSelected" Margin="0,0,8,0"
     ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}" ToolTipOpening="ProfileToolTipOpening"/>
-   <Button Click="SaveChangesClick" Margin="0,0,6,0" Background="#283F52">Save Changes</Button>
-   <Button Click="CreateProfileClick" Margin="0,0,6,0">Create New Profile</Button>
-   <Button Click="Backup" Margin="0,0,6,0">Save Profile As</Button>
-   <Button Click="LoadBackup" Margin="0,0,6,0">Load Saved Profile</Button>
-   <Button Click="ProfileManagerClick" Margin="0,0,6,0">Profile Manager</Button>
+   <Button Click="SaveChangesClick" Margin="0,0,6,0" Background="#283F52">Save changes to profile</Button>
+   <Button Click="ProfilesClick" Margin="0,0,6,0">Profiles</Button>
+   <Button Click="MfdBindingsClick" Margin="0,0,6,0">MFD Bindings</Button>
    <Button Click="ReviewBindingsClick" Margin="0,0,6,0">Review Bindings</Button>
   </WrapPanel>
-  <WrapPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,12">
-   <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,0"/>
-   <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,0"/>
-   <Button Click="HardwareClick" Margin="0,0,8,0">Hardware setup</Button>
-   <Button Click="CustomHardwareClick" Margin="0,0,8,0">Add Custom Hardware…</Button>
-   <Button Click="ImportBindingsClick" Margin="0,0,8,0">Import Star Citizen / Elite Dangerous Bindings…</Button>
-   <Button Click="TobiiClick" Margin="0,0,8,0">Eye Tracker Setup</Button>
+  <WrapPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,8">
+   <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
+   <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
+   <Button Click="HardwareClick" Margin="0,0,8,6" VerticalAlignment="Center">Hardware Setup</Button>
+   <Button Click="CustomHardwareClick" Margin="0,0,8,6" VerticalAlignment="Center">Add Custom Hardware…</Button>
+   <Button Click="ImportBindingsClick" Margin="0,0,8,6" VerticalAlignment="Center">Import Bindings…</Button>
+   <Button Click="TobiiClick" Margin="0,0,8,6" VerticalAlignment="Center">Head Tracking</Button>
     <ToggleButton x:Name="InputTestToggle" MinHeight="46"
-        Margin="0,0,8,0" MinWidth="108" Click="InputTestClick" Foreground="White"
+        Margin="0,0,8,6" MinWidth="108" Click="InputTestClick" Foreground="White"
         ToolTip="Highlight detected inputs on the current diagram as you use them.">
      <ToggleButton.Style>
       <Style TargetType="ToggleButton">
@@ -186,9 +341,10 @@
      </StackPanel>
     </ToggleButton>
 
-   <Button Click="Se2BindingsClick" Margin="0,0,8,0">SE2 Native Bindings Reference</Button>
-   <TextBlock Text="Cockpit mode" VerticalAlignment="Center" Margin="12,0,8,0"/>
-   <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
+   <StackPanel Orientation="Horizontal" Margin="0,0,8,6" VerticalAlignment="Center">
+    <TextBlock Text="Cockpit mode" VerticalAlignment="Center" Margin="0,0,8,0"/>
+    <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
+   </StackPanel>
   </WrapPanel>
   <Grid Grid.Row="3">
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="250"/></Grid.ColumnDefinitions>
@@ -209,6 +365,10 @@
       <Button x:Name="CaptureButton" Click="CaptureClick" IsEnabled="False" Margin="0,12,0,5">Detect input</Button>
       <Button x:Name="EditAsHat" Click="EditAsHatClick" IsEnabled="False" Margin="0,2,0,5">Edit hat directions</Button>
             <StackPanel x:Name="PressOptions" Visibility="Collapsed" Margin="0,8,0,4">
+       <CheckBox x:Name="ShipBoostHold" Content="Hold for ship Boost" Click="ShipBoostHoldClick" Margin="0,0,0,4"
+         ToolTip="Hold this control to use reserve thrust in a ship. Keep the press assignments below for use on foot."/>
+       <TextBlock x:Name="ShipBoostHint" TextWrapping="Wrap" Foreground="{DynamicResource Accent}"
+         FontSize="12" Margin="0,0,0,8" Visibility="Collapsed"/>
        <TextBlock Text="Single press" Margin="0,0,0,3"/>
        <DockPanel>
         <Button x:Name="ClearSingle" DockPanel.Dock="Right" Click="ClearPressClick" Padding="6,3" Margin="5,0,0,0">Clear</Button>
@@ -219,7 +379,12 @@
         <Button x:Name="ClearDouble" DockPanel.Dock="Right" Click="ClearPressClick" Padding="6,3" Margin="5,0,0,0">Clear</Button>
         <ComboBox x:Name="DoublePress" SelectionChanged="PressBindingChanged"/>
        </DockPanel>
-       <TextBlock Text="With both assigned, the single press waits 350 ms for a second press."
+       <TextBlock x:Name="LongLabel" Text="Long press" Margin="0,8,0,3"/>
+       <DockPanel x:Name="LongOptions">
+        <Button x:Name="ClearLong" DockPanel.Dock="Right" Click="ClearPressClick" Padding="6,3" Margin="5,0,0,0">Clear</Button>
+        <ComboBox x:Name="LongPress" SelectionChanged="PressBindingChanged"/>
+       </DockPanel>
+       <TextBlock x:Name="PressHelp" Text="Double within 350 ms. Hold 0.6 seconds for a long press. A single press waits only if another gesture is assigned."
         TextWrapping="Wrap" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,7,0,0"/>
       </StackPanel>
       <ComboBox x:Name="CurrentBinding" SelectionChanged="CurrentBindingChanged" Margin="0,8,0,0"/>
@@ -239,17 +404,21 @@
   </Grid>
 
   </Grid>
-  <DockPanel x:Name="StatusStrip" Grid.Row="1" Grid.Column="1" Margin="18,0,18,12">
-   <TextBlock x:Name="VersionLabel" DockPanel.Dock="Right" Foreground="{DynamicResource Muted}"
-    FontFamily="Bahnschrift SemiCondensed, Segoe UI" Margin="16,0,0,0" AutomationProperties.Name="App version"/>
-   <Button DockPanel.Dock="Right" Click="AboutClick" Padding="8,3" Margin="12,0,0,0">About</Button>
-   <Button x:Name="ReleaseStatusButton" DockPanel.Dock="Right" Click="CheckUpdatesClick" Padding="8,3" Margin="12,0,0,0"
-    ToolTip="Open the SE2 Controls releases page in your web browser">Check GitHub for updates</Button>
-   <Button DockPanel.Dock="Right" IsEnabled="False" Padding="8,3" Margin="12,0,0,0"
-    Background="#26313C" Foreground="#A0AAB4"
-    ToolTip="Coming Soon" ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="Coming Soon"
-    Content="Donate to Development"/>
-   <TextBlock x:Name="Status" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
-  </DockPanel>
+  <Grid x:Name="StatusStrip" Grid.Row="1" Grid.Column="1" Margin="20,8" SizeChanged="ArrangeFooter">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+   <WrapPanel x:Name="FooterActions" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+    <Button Click="OpenPatreonClick" Padding="8,3" Margin="12,2,0,2"
+     ToolTip="Support OCS development on Patreon" Content="Donate to Development"/>
+    <Button x:Name="ReleaseStatusButton" Click="CheckUpdatesClick" Padding="8,3" Margin="12,2,0,2"
+     ToolTip="Open the SE2 Controls releases page in your web browser">Check GitHub for updates</Button>
+    <Button Click="OpenWebsiteClick" Padding="8,3" Margin="12,2,0,2"
+     ToolTip="Open the SE2OCS website in your browser">SE2OCS.dev</Button>
+    <Button Click="AboutClick" Padding="8,3" Margin="12,2,0,2">About</Button>
+    <TextBlock x:Name="VersionLabel" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"
+     FontFamily="Bahnschrift SemiCondensed, Segoe UI" Margin="16,2,0,2" AutomationProperties.Name="App version"/>
+   </WrapPanel>
+  </Grid>
  </Grid>
 </Window>

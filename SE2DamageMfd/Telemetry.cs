@@ -11,7 +11,7 @@ internal sealed record CargoReport(string Status, double Used, double Capacity, 
 internal sealed record SystemStatus(string Name, string Detail, double? Percent);
 internal sealed record RadarContact(double X, double Y, double Z, string Relation, string Kind = "Grid", string? Name = null, double? LengthMeters = null, bool? Static = null, bool LockedTarget = false, bool HasSeatedPlayer = false, string[]? PlayerNames = null);
 internal sealed record WorldPosition(double X, double Y, double Z);
-internal sealed record RadarReport(double Range, WorldPosition WorldPosition, RadarContact[] Contacts, double? AltitudeAgl = null, bool? InGravity = null, string? System = null, string? Sector = null, string? Planet = null, bool? PlanetKnown = null, TargetScan? CombatScan = null, WorldPosition? Right = null, WorldPosition? Backward = null, WorldPosition? Up = null);
+internal sealed record RadarReport(double Range, WorldPosition WorldPosition, RadarContact[] Contacts, double? AltitudeAgl = null, bool? InGravity = null, string? System = null, string? Sector = null, string? Planet = null, bool? PlanetKnown = null, TargetScan? CombatScan = null, WorldPosition? Right = null, WorldPosition? Backward = null, WorldPosition? Up = null, double? SpeedMetersPerSecond = null);
 internal sealed record TargetScan(bool CrosshairAvailable, ScanResult? Crosshair, ScanResult? ShipForward);
 internal sealed record ScanResult(double Angle, TargetReport Grid);
 internal sealed record TargetReport(string? Name, double? LengthMeters, bool? Static, double DistanceMeters,
@@ -24,20 +24,34 @@ internal sealed record Frame(string Status, string Ship, int Blocks, int Damaged
     public PlayerActivity? Player { get; init; }
     public PowerStorage? Power { get; init; }
     public CockpitStreamReport? CockpitStreams { get; init; }
+    public bool? SeatOccupied { get; init; }
+#if SE2_PLAYTEST
+    public bool MultiplayerPlaytest => true;
+#else
+    public bool MultiplayerPlaytest => false;
+#endif
 }
 
 internal sealed record PlayerActivity(string Identity, long Sample, string? Grid, bool? OnFoot,
     string? Sector, string? Planet, bool? InGravity, string? SaveName, string? WorldType, string? Mission,
-    bool? Alive, PlayerObjective[]? Objectives);
+    bool? Alive, PlayerObjective[]? Objectives, WorldPosition? Position = null);
 internal sealed record PlayerObjective(string Id, string State);
 internal sealed record PowerStorage(long Sample, ResourceStorage Battery, ResourceStorage Hydrogen, ResourceStorage Oxygen,
-    GridElectricalPower? Electricity = null);
+    GridElectricalPower? Electricity = null, GridPowerScope[]? Grids = null);
+internal sealed record GridPowerScope(int Id, string Name, string[] Blocks);
 internal sealed record GridElectricalPower(double Generation, double BatteryDischarge, double Demand, double Served,
     double Available, double Spare, string? Unit);
 internal sealed record ResourceStorage(double Stored, double Capacity, double Inflow, double Outflow,
     string? StorageUnit, string? FlowUnit);
 
-internal sealed record LandingReport(LandingPair? Nearest, LandingPair? Parking, bool Complete);
+internal sealed record LandingReport(LandingPair? Nearest, LandingPair? Parking, bool Complete,
+    LandingConnector[]? Connectors = null, string? SelectedConnectorId = null, LandingPair? Selected = null)
+{
+    internal LandingPair? Pair(string? connectorId, bool namedOnly) => !string.IsNullOrEmpty(connectorId)
+        ? SelectedConnectorId == connectorId ? Selected : null
+        : !string.IsNullOrEmpty(SelectedConnectorId) ? null : namedOnly ? Parking : Nearest;
+}
+internal sealed record LandingConnector(string Id, string Name);
 internal sealed record CargoManagerReport(Guid World, int ProcessId, string Context, CargoSortGrid[] Grids, CargoSortItem[] Catalog, string? CommandId, string? Status);
 internal sealed record CargoSortGrid(int Id, string Name, bool Enabled, CargoSortContainer[] Containers);
 internal sealed record CargoSortContainer(string Id, string Name, bool Connected, string[] Categories, string[] Items,
@@ -48,6 +62,8 @@ internal sealed record LandingPair(string Name, double Distance, double Right, d
 {
     public LandingFace? Face { get; init; }
     public bool? PrecisionReady { get; init; }
+    // Only a docking scan requests this simulation-side link. It never goes on the wire.
+    internal LandingTelemetry.DockingLink? Link { get; init; }
 }
 
 internal sealed record LandingFace(double RightX, double RightY, double RightDepth,

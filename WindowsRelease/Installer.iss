@@ -1,17 +1,17 @@
 #ifndef ReleaseVersion
-  #define ReleaseVersion "1.5.5"
+  #define ReleaseVersion "1.6.0"
 #endif
 #ifndef PayloadDir
-  #define PayloadDir "..\..\work\1.5.5-payload"
+  #define PayloadDir "..\..\work\" + ReleaseVersion + "-payload"
 #endif
 #ifndef ReleaseDir
-  #define ReleaseDir "..\..\work\1.5.5-release"
+  #define ReleaseDir "..\..\work\" + ReleaseVersion + "-release"
 #endif
   #define ProductName "KrazyIvan's SE2 Controls"
   #define SetupId "D4596136-E9E8-4AF1-95A8-0B4CB7EA2016"
   #define InstallFolder "SE2 Controls"
-#ifndef SetupPrefix
-  #define SetupPrefix "KrazyIvan-SE2-Controls"
+#ifndef StandalonePayloadDir
+  #error "SE2OCS Setup requires the bundled direct-launch files for both game editions."
 #endif
   #define EditionIcon "ControlStation.ico"
 
@@ -35,13 +35,12 @@ SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\VkbHosasControl\Assets\{#EditionIcon}
 OutputDir={#ReleaseDir}
-OutputBaseFilename={#SetupPrefix}-{#ReleaseVersion}-Windows-x64-Setup
+OutputBaseFilename=KrazyIvan-SE2-Controls-{#ReleaseVersion}-Windows-x64-Setup
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "*.pdb"
-#ifdef StandalonePayloadDir
-Source: "{#StandalonePayloadDir}\*"; DestDir: "{localappdata}\KrazyIvan\SE2OCS\Standalone"; Flags: ignoreversion recursesubdirs createallsubdirs
-#endif
+Source: "{#StandalonePayloadDir}\*"; DestDir: "{localappdata}\KrazyIvan\SE2OCS\Standalone"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "launch-standalone.ps1"
+Source: "Standalone\launch-standalone.ps1"; DestDir: "{localappdata}\KrazyIvan\SE2OCS\Standalone"; Flags: ignoreversion
 
 [InstallDelete]
 Type: files; Name: "{app}\SE2VkbHosas\SE2VkbHosas.dll"

@@ -46,7 +46,7 @@ using SE2Core;
 namespace SE2DamageMfd.Game;
 
 [FeatureDeclarations]
-internal static class Hooks
+internal static partial class Hooks
 {
     private static FieldInfo _observedBlock = null!;
     private static Feature _main = null!;
@@ -62,23 +62,118 @@ internal static class Hooks
     private static bool _damageSampling;
     private static (CubeGridComponent Grid, BlockOctreeComponent? Storage, string Id)? _landingSource;
     private static int _landingPublishing;
-    private static long _nextRadarFrame;
-    private static long _nextLandingFrame;
-    private static long _nextRadarSample;
+    private static double _nextRadarFrame, _nextLandingFrame, _nextRadarSample;
+    private static long _nextRadarDetails;
+    private static Task<MotionRead>? _optionsRead;
+    private readonly record struct MotionRead(MotionOptions? Options, long WrittenAt, DateTime Modified = default);
+    private const int RequestTimeoutMs = 2000;
+    private const int DisplayTimeoutMs = 4000;
+    private static long _lastOptionsWrite;
+    private static DateTime _lastOptionsModified;
+    private static bool _holdingDisplay;
+    private static long _optionsReadStarted;
     private static long _nextMotionOptions;
     private sealed record MotionOptions(int ProcessId, int Landing, int Discovery, int Radar, bool GroundRadar = false,
-        int GroundRadarKm = 1, string[]? Pages = null, bool GridManagement = false, int? GroundRadarMeters = null);
-    private static MotionOptions _rates = new(0, 0, 0, 0, Pages: []);
+        int GroundRadarKm = 1, string[]? Pages = null, bool GridManagement = false, int? GroundRadarMeters = null,
+        int GroundRadarDockingMeters = 0, bool LandingNamedOnly = false, string? LandingConnectorId = null,
+        bool GroundRadarManualDocking = false, int FpsRadarMeters = 0, int FpsRadarHz = 20,
+        bool FpsRadarHideSeated = true, bool RemotePanelVisible = false,
+        string? RemoteGridId = null, string? RemoteSeatId = null, int GroundRadarHz = 20,
+        string? RadarContext = null, Ocs.Lcd.LcdRadarView[]? LcdRadars = null, string? RadarProfile = null);
+#if SE2_PLAYTEST
+    private sealed class ClientWorld { internal readonly Guid Id = Guid.NewGuid(); }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ClientWorld> ClientWorlds = new();
+#endif
+    private static string? _radarProfile;
+    private static readonly MotionOptions Inactive = new(0, 0, 0, 0, Pages: []);
+    private static MotionOptions _rates = Inactive;
+    private const int MaxStreamHz = 60;
+
+    // Service fractional deadlines twice per interval to allow for timer jitter.
+    // Inactive channels must not speed up the normal 50 ms housekeeping timer.
+    internal static int PumpPeriodMilliseconds
+    {
+        get
+        {
+            int fastest = Math.Max(_rates.Landing, _rates.Radar);
+            if (_rates.Radar > 0 || _rates.GroundRadar) fastest = Math.Max(fastest, _rates.Discovery);
+            if (_rates.GroundRadar) fastest = Math.Max(fastest, _rates.GroundRadarHz);
+            if (_rates.FpsRadarMeters > 0) fastest = Math.Max(fastest, _rates.FpsRadarHz);
+            if (NativeLcdImages.RadarActive) fastest = MaxStreamHz;
+#if !SE2_PLAYTEST
+            if (NativeLcdImages.PlayingVideo) fastest = MaxStreamHz;
+#endif
+            return 500 / Math.Clamp(fastest, 10, MaxStreamHz);
+        }
+    }
     private static CubeBlockComponent? _motionSeat;
     private static LandingReport? _landingMotion;
     private static long _landingMeasuredAt;
-    private static long _nextGroundRadar;
+    private static double _nextGroundRadar, _nextDesktopGround;
+    private static GroundRadarReport? _lastTopo;
+    private static long _lastDockingInRange;
+    private static int _lastDockingRange;
+    private static long _nextDockingTargetScan;
+    private static (string? Connector, bool NamedOnly) _dockingSelection;
+    private static LandingTelemetry.DockingLink? _dockingPair;
     private static long _nextGroundRadarWarning;
     private static int _groundRadarPublishing;
     private static readonly GroundRadarTelemetry GroundRadar = new();
     private static (RadarContact Contact, Vector3D Position, string? Id)[] _groundSignals = [];
     private static (RadarReport Report, RadarTrack[] Tracks, TargetReport? Target)? _radarMotion;
-    private sealed record RadarTrack(RadarContact Contact, Entity? Entity, Vector3D Anchor);
+    private sealed record RadarTrack(RadarContact Contact, Entity? Entity, Vector3D Anchor)
+    {
+        // An unloaded entity can retain its grid component until the next detail pass.
+        // Retire this track once instead of querying its missing transform every frame.
+        private bool retired;
+        internal bool TryPosition(out Vector3D position)
+        {
+            position = Anchor;
+            if (Entity == null) return true;
+            if (retired) return false;
+            if (!TryRadarPose(Entity,out var pose,gridContact:true))
+            {
+                retired = true;
+                return false;
+            }
+            position = pose.Position;
+            return true;
+        }
+    }
+
+    private static long _nextPoseWarning;
+
+    // Limit recovery to the native lookup. A grid or seat may lose its transform
+    // before SE2 removes it from the enumerator or clears the occupied seat.
+    private static bool TryRadarPose(Entity? entity, out WorldTransform pose, bool gridContact=false)
+    {
+        pose = default;
+        if (entity == null) return false;
+        try
+        {
+            if (gridContact && entity.TryGet<CubeGridComponent>() == null) return false;
+            pose = entity.Data.GetWorldTransform();
+            return double.IsFinite(pose.Position.LengthSquared());
+        }
+        catch (Exception error) when (error is NullReferenceException or InvalidOperationException)
+        {
+            long now = Environment.TickCount64;
+            if (now >= _nextPoseWarning)
+            {
+                _nextPoseWarning = now + 10000;
+                Log.Write($"Radar skipped unavailable {(gridContact ? "contact" : "reference")} transform ({error.GetType().Name}).");
+            }
+            return false;
+        }
+    }
+
+    private static IEnumerable<(RadarContact Contact,Vector3D Position,string? Id)> TopoContacts()
+    {
+        if (_radarMotion is not { } scan) yield break;
+        foreach (var track in scan.Tracks)
+            if ((track.Contact.Kind == "Ore" || track.Contact.Static == true) && track.TryPosition(out var position))
+                yield return (track.Contact,position,null);
+    }
     private static readonly string LandingFile = Path.Combine(Path.GetDirectoryName(Telemetry)!, "landing.json");
     private static readonly string GroundRadarFile = Path.Combine(Path.GetDirectoryName(Telemetry)!, "ground-radar.json");
 
@@ -90,6 +185,8 @@ internal static class Hooks
             feature.Postfix(typeof(CockpitInputHandlerComponent), "Activate", typeof(Hooks), nameof(Enter));
             feature.Postfix(typeof(CockpitInputHandlerComponent), "Deactivate", typeof(Hooks), nameof(Leave));
         });
+        DeclareFpsHitIndicator();
+        NativeLcdImages.Declare();
     }
 
     private static void Enter(CockpitInputHandlerComponent __instance) => Volatile.Write(ref _pilot, __instance);
@@ -97,35 +194,130 @@ internal static class Hooks
     private static void Leave(CockpitInputHandlerComponent __instance) =>
         Interlocked.CompareExchange(ref _pilot, null, __instance);
 
+    // Each reader recovers on the engine queue, independently. The outer
+    // compatibility guard remains in force for broken hooks and fatal faults.
+    private static readonly TelemetryFeed SessionFeed = new("Session telemetry");
+    private static readonly TelemetryFeed MotionFeed = new("Ship instruments");
+    private static readonly TelemetryFeed TopoFeed = new("Topo Radar");
+    private static readonly TelemetryFeed FpsFeed = new("FPS Radar");
+    private static readonly TelemetryFeed MediaFeed = new("LCD playback");
+    private static readonly TelemetryFeed ImageFeed = new("LCD registration");
+    private static readonly TelemetryFeed OptionsFeed = new("Display settings");
+    private static readonly TelemetryFeed ControlsFeed = new("Native control updates");
+    private static readonly TelemetryFeed RemoteFeed = new("Remote panel");
+
     public static void Tick() => _main?.Run(() =>
     {
         long now = Environment.TickCount64;
-        if (now >= _nextMotionOptions)
+        MediaFeed.Poll(now, NativeLcdImages.RefreshImages);
+        if (!OptionsFeed.Poll(now, ReadOptions))
         {
-            _nextMotionOptions = now + 333;
-            _rates = ReadMotionOptions();
+            _holdingDisplay = false;
+            _rates = Inactive;
         }
         if (now >= _nextFullFrame)
         {
             _nextFullFrame = now + 1000;
-            long started = Stopwatch.GetTimestamp();
-            Update(out var timing);
-            double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            if (elapsed >= 10 && now >= _nextSlowFrameWarning)
-            {
-                _nextSlowFrameWarning = now + 10000;
-                string pages = _rates.Pages == null ? "legacy" : string.Join(", ", _rates.Pages);
-                Log.Write($"MFD full telemetry update took {elapsed:F1} ms on the game thread. Visible desktop pages: [{pages}]. " +
-                    $"Cargo sorting {timing.Cargo:F1} ms, player and cockpit requests {timing.Player:F1} ms, " +
-                    $"grid {timing.Grid:F1} ms, GPS {timing.Gps:F1} ms, cockpit display {timing.Cockpit:F1} ms.");
-            }
+            ImageFeed.Poll(now, static _ => NativeLcdImages.RegisterSavedImages());
+            ControlsFeed.Poll(now, NativeControlUpdates.Tick);
+            if (!SessionFeed.Poll(now, PublishSession, ResetShipReaders))
+                _landingSource = null;
         }
-        PublishLanding();
+        RemoteFeed.Poll(now, TickRemotePanel);
+        MotionFeed.Poll(now, static _ => PublishLanding(), ResetShipReaders);
+        FpsFeed.Poll(now, static tick => PublishFpsRadar(_rates.FpsRadarMeters, _rates.FpsRadarHz,
+            _rates.FpsRadarHideSeated, tick), ResetFpsRadar);
     });
+
+    private static void ResetShipReaders()
+    {
+        _motionSeat = null;
+        _landingMotion = null;
+        _landingMeasuredAt = 0;
+        _nextLandingFrame = 0;
+        ClearRadarTracks();
+        ResetGroundRadar();
+    }
+
+    private static void ReadOptions(long now)
+    {
+        if (_optionsRead is { IsCompleted: true } pending)
+        {
+            _optionsRead = null;
+            var result = pending.IsCompletedSuccessfully && now - _optionsReadStarted < RequestTimeoutMs
+                ? pending.Result : default;
+            SetMotionOptions(ResolveMotion(result, now, _motionSeat != null));
+        }
+        if (_optionsRead == null && now >= _nextMotionOptions)
+        {
+            _optionsReadStarted = now;
+            _nextMotionOptions = now + (_rates.RemotePanelVisible ? 200 : 333);
+            _optionsRead = Task.Run(ReadMotionOptions);
+        }
+        if (_rates != Inactive && now - _lastOptionsWrite >= (_holdingDisplay ? DisplayTimeoutMs : RequestTimeoutMs))
+            SetMotionOptions(ResolveMotion(default, now, _motionSeat != null));
+    }
+
+    private static void PublishSession(long now)
+    {
+        long started = Stopwatch.GetTimestamp();
+        Update(out var timing);
+        double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (elapsed >= 10 && now >= _nextSlowFrameWarning)
+        {
+            _nextSlowFrameWarning = now + 10000;
+            string pages = _rates.Pages == null ? "legacy" : string.Join(", ", _rates.Pages);
+            Log.Write($"MFD full telemetry update took {elapsed:F1} ms on the game thread. Visible desktop pages: [{pages}]. " +
+                $"Cargo sorting {timing.Cargo:F1} ms, player and cockpit requests {timing.Player:F1} ms, " +
+                $"grid {timing.Grid:F1} ms, GPS {timing.Gps:F1} ms, cockpit display {timing.Cockpit:F1} ms.");
+        }
+    }
+
+    private static void SetMotionOptions(MotionOptions requested)
+    {
+        if (requested == Inactive) _holdingDisplay = false;
+        // Hidden MFDs and transient desktop disconnects do not end the LCD assignment.
+        if (Guid.TryParseExact(requested.RadarProfile,"N",out _) && _radarProfile != requested.RadarProfile)
+        {
+            if (_radarProfile != null) CockpitStreams.LeaveSeat();
+            _radarProfile = requested.RadarProfile;
+        }
+        if (!RemoteGridFeature.Available && (requested.RemotePanelVisible || requested.RemoteGridId != null || requested.RemoteSeatId != null))
+            requested = requested with { RemotePanelVisible = false, RemoteGridId = null, RemoteSeatId = null };
+        if (_rates.GroundRadar && !requested.GroundRadar
+            && NativeLcdImages.TopoMeters == 0
+        ) ResetGroundRadar();
+        if (requested.GroundRadarHz != _rates.GroundRadarHz) _nextGroundRadar = 0;
+        if ((_rates.Radar > 0 || _rates.GroundRadar) && requested.Radar <= 0 && !requested.GroundRadar
+            && !NativeLcdImages.RadarActive
+            )
+            ClearRadarTracks();
+        if (requested.Radar != _rates.Radar) _nextRadarSample = 0;
+        if (requested.Discovery != _rates.Discovery) _nextRadarFrame = 0;
+        if (requested.Landing != _rates.Landing || requested.LandingConnectorId != _rates.LandingConnectorId)
+        {
+            _nextLandingFrame = 0;
+            _landingMotion = null;
+        }
+        _rates = requested;
+    }
 
     private static void PublishLanding()
     {
-        if (_landingSource is not { } source || ReadOccupiedSeat() is not { } seat || !ReferenceEquals(source.Grid, seat.Grid))
+        bool lcdRadar = false, lcdDue = false, lcdStandard = false, lcdManual = false;
+        int lcdMeters = 0, lcdDock = 0;
+        if (_rates.Landing <= 0 && _rates.Radar <= 0 && !_rates.GroundRadar && !NativeLcdImages.HasRadarScreens) return;
+        var seat = ReadOccupiedSeat();
+        if (_holdingDisplay && (seat == null || !ReferenceEquals(seat, _motionSeat)))
+            SetMotionOptions(Inactive);
+        lcdDue = NativeLcdImages.CheckRadar(_landingSource.HasValue ? seat : null,_rates.RadarContext,_rates.LcdRadars,
+            _lastTopo is { Altitude:null, Flight:null, Range:>0 });
+        lcdMeters = NativeLcdImages.TopoMeters;
+        lcdDock = NativeLcdImages.DockMeters;
+        lcdManual = NativeLcdImages.ManualTopo;
+        lcdStandard = NativeLcdImages.StandardRadar;
+        lcdRadar = lcdStandard || lcdMeters > 0;
+        if (_landingSource is not { } source || seat == null || !ReferenceEquals(source.Grid, seat.Grid))
         {
             _motionSeat = null;
             return;
@@ -133,29 +325,47 @@ internal static class Hooks
         PrepareMotionSeat(seat);
         long now = Environment.TickCount64;
         bool canPublishMotion = Volatile.Read(ref _landingPublishing) == 0;
-        bool landingDue = canPublishMotion && _rates.Landing > 0 && now >= _nextLandingFrame;
-        bool radarDue = canPublishMotion && _rates.Radar > 0 && now >= _nextRadarSample;
-        bool groundDue = _rates.GroundRadar && now >= _nextGroundRadar;
-        if (!_rates.GroundRadar) GroundRadar.Reset();
-        bool discoveryDue = (_rates.Radar > 0 || _rates.GroundRadar) && (now >= _nextRadarFrame || _radarMotion == null);
-        if (!landingDue && !radarDue && !discoveryDue && !groundDue) return;
+        bool landingDue = canPublishMotion && _rates.Landing > 0 && now >= Math.Round(_nextLandingFrame);
+        bool radarDue = canPublishMotion && _rates.Radar > 0 && now >= Math.Round(_nextRadarSample);
+        bool groundDue = (_rates.GroundRadar || lcdMeters > 0) && now >= Math.Round(_nextGroundRadar);
+        if (!_rates.GroundRadar && lcdMeters == 0 && _lastTopo != null) ResetGroundRadar();
+        bool discoveryDue = (_rates.Radar > 0 || _rates.GroundRadar || lcdRadar) &&
+            (now >= Math.Round(_nextRadarFrame) || _radarMotion == null);
+        if (!landingDue && !radarDue && !discoveryDue && !groundDue && !lcdDue) return;
         if (landingDue)
         {
-            _nextLandingFrame = NextMotion(now, _nextLandingFrame, Math.Clamp(_rates.Landing, 5, 20));
-            _landingMotion = LandingTelemetry.Capture(source.Storage, seat);
+            _nextLandingFrame = NextMotion(now, _nextLandingFrame, _rates.Landing);
+            _landingMotion = LandingTelemetry.Capture(source.Storage, seat, _rates.LandingConnectorId);
             _landingMeasuredAt = Environment.TickCount64;
         }
         if (discoveryDue)
         {
-            _nextRadarFrame = NextMotion(now, _nextRadarFrame, Math.Clamp(_rates.Discovery, 1, 5));
-            ReadRadar(source.Grid, seat, ContactTelemetry.LockedTarget(source.Grid), out _, captureTracks: true,
-                simulationGrid: source.Storage);
+            _nextRadarFrame = NextMotion(now, _nextRadarFrame, _rates.Discovery);
+            if (_radarMotion == null || now >= _nextRadarDetails)
+                ReadRadar(source.Grid, seat, ContactTelemetry.LockedTarget(source.Grid), out _, captureTracks: true,
+                    simulationGrid: source.Storage);
+            else DiscoverNewContacts(seat);
         }
-        if (radarDue) _nextRadarSample = NextMotion(now, _nextRadarSample, Math.Clamp(_rates.Radar, 4, 20));
+        if (radarDue) _nextRadarSample = NextMotion(now, _nextRadarSample, _rates.Radar);
         var landing = _rates.Landing > 0 ? _landingMotion : null;
-        var radar = radarDue ? SampleRadarMotion(seat) : null;
-        if (groundDue) PublishGroundRadar(seat, source.Id, now);
-        if (!canPublishMotion || (landing == null && radar == null)) return;
+        var sample = radarDue || lcdDue && lcdStandard ? SampleRadarMotion(seat,source.Storage) : null;
+        if (groundDue) PublishGroundRadar(seat, source.Id, source.Storage, now, lcdMeters, lcdDock, lcdManual);
+        if (lcdDue)
+        {
+            // One connector scan serves all panels. Reuse a recent desktop
+            // measurement when possible. LCD-only draws never publish motion files.
+            LandingReport? forDisplay = null;
+            if (NativeLcdImages.LandingView is { } assist)
+            {
+                bool shared = _landingMotion != null && now - _landingMeasuredAt < 42 &&
+                    string.Equals(_rates.LandingConnectorId ?? "",assist.ConnectorId ?? "",StringComparison.Ordinal);
+                forDisplay = shared ? _landingMotion : LandingTelemetry.Capture(source.Storage,seat,assist.ConnectorId);
+            }
+            NativeLcdImages.DrawRadars(sample,_lastTopo,forDisplay);
+        }
+        var radar = radarDue ? sample : null;
+
+        if (!canPublishMotion || (!landingDue && radar == null)) return;
         var captured = DateTimeOffset.UtcNow;
         var measuredAt = _landingMeasuredAt;
         var cell = seat.AABB.Min;
@@ -172,7 +382,7 @@ internal static class Hooks
                     ProcessId = Environment.ProcessId, CapturedUtc = captured, GridId = source.Id, SeatId = seatId,
                     LandingMeasuredAt = measuredAt, Landing = landing, Radar = radar
                 }));
-                File.Move(staging, LandingFile, overwrite: true);
+                PublishMotionFile(staging,LandingFile);
             }
             catch (IOException) { }
             catch (Exception ex) { Log.Write($"Landing telemetry output: {ex.Message}"); }
@@ -180,19 +390,104 @@ internal static class Hooks
         });
     }
 
-    private static void PublishGroundRadar(CubeBlockComponent seat, string gridId, long now)
+    // Background file writers only. Retry short sharing conflicts without
+    // truncating the last valid sample or waiting on the simulation thread.
+    private static void PublishMotionFile(string staging,string destination)
     {
-        if (Volatile.Read(ref _groundRadarPublishing) != 0) return;
-        _nextGroundRadar = NextMotion(now, _nextGroundRadar, 10);
+        for (int attempt = 0; ; attempt++)
+        {
+            try { File.Move(staging,destination,overwrite:true); return; }
+            catch (Exception ex) when (attempt < 5 && (ex is UnauthorizedAccessException ||
+                ex is IOException && (ex.HResult & 0xffff) is 5 or 32 or 33))
+            {
+                if (attempt == 0) Thread.Yield();
+                else Thread.Sleep(1 << (attempt - 1));
+            }
+        }
+    }
+
+    private static GroundFlight? ReadGroundFlight(CubeGridComponent grid, BlockOctreeComponent? storage,
+        Quaternion orientation, double? altitude)
+    {
+        // The local simulation can own the physics components instead of the rendered grid.
+        var data = grid.Data;
+        if (!data.TryGet<GravityEffectData>(out var effect) &&
+            (storage == null || !storage.Entity.Data.TryGet<GravityEffectData>(out effect))) return null;
+        var down = Vector3D.Transform(new Vector3D(effect.GravitySum), Quaternion.Inverse(orientation));
+        return GroundFlight.FromGravity(down.X, down.Y, down.Z, ReadShipSpeed(grid,storage), altitude);
+    }
+
+    private static double? ReadShipSpeed(CubeGridComponent grid, BlockOctreeComponent? storage)
+    {
+        if (!grid.Data.TryGet<RigidBodyData>(out var body) &&
+            (storage == null || !storage.Entity.Data.TryGet<RigidBodyData>(out body))) return null;
+        double speed = new Vector3D(body.LinearVelocity).Length();
+        return double.IsFinite(speed) ? speed : null;
+    }
+
+    private static void PublishGroundRadar(CubeBlockComponent seat, string gridId, BlockOctreeComponent? storage,
+        long now, int lcdMeters, int lcdDock, bool lcdManual)
+    {
+        bool desktop = _rates.GroundRadar && Volatile.Read(ref _groundRadarPublishing) == 0;
+        if (lcdMeters == 0 && !desktop || !TopoFeed.Ready(now)) return;
+        int desktopHz = _rates.GroundRadar ? Math.Clamp(_rates.GroundRadarHz, 5, MaxStreamHz) : 0;
+        int hz = Math.Max(lcdMeters > 0 ? 24 : 0, desktopHz);
+        _nextGroundRadar = NextMotion(now, _nextGroundRadar, hz);
+        // Spread the old ten scan slices per second over faster pose updates.
+        // At lower rates keep each slice bounded so one tick cannot stall the game.
+        double scanFraction = Math.Min(1, 10d / hz);
         try
         {
-            var transform = seat.Entity.Data.GetWorldTransform();
-            var sample = GroundRadar.Capture(transform.Position,
+            TopoFeed.Begin(ResetGroundRadar);
+            if (!TryRadarPose(seat.Entity,out var transform)) return;
+            var sample = GroundRadar.Capture(transform.Position, transform.Orientation,
                 Vector3D.Transform(Vector3D.Forward, transform.Orientation), Vector3D.Transform(Vector3D.Right, transform.Orientation),
-                Math.Clamp(_rates.GroundRadarMeters ?? _rates.GroundRadarKm * 1000, 500, 10000),
-                (_radarMotion?.Tracks ?? []).Where(track => track.Contact.Kind == "Ore" || track.Contact.Static == true)
-                .Select(track => (track.Contact, track.Entity?.Data.GetWorldTransform().Position ?? track.Anchor, (string?)null))
-                .Concat(_groundSignals), GridHelper.GetGridId(seat.Grid.Data));
+                Math.Max(lcdMeters,_rates.GroundRadar ? _rates.GroundRadarMeters == 100 ? 100 : Math.Clamp(_rates.GroundRadarMeters ?? _rates.GroundRadarKm * 1000, 500, 10000) : 0),
+                TopoContacts().Concat(_groundSignals), GridHelper.GetGridId(seat.Grid.Data), scanFraction);
+            sample = sample with
+            {
+                InSafeZone = GroundRadarTelemetry.IsFullyInSafeZone(seat.Grid),
+                Flight = ReadGroundFlight(seat.Grid, storage, transform.Orientation,
+                    sample.Altitude ?? _radarMotion?.Report.AltitudeAgl)
+            };
+            int range = Math.Max(lcdDock, _rates.GroundRadar && _rates.GroundRadarDockingMeters > 0
+                ? Math.Clamp(_rates.GroundRadarDockingMeters, 20, 5000) : 0);
+            var selection = (_rates.LandingConnectorId, _rates.LandingNamedOnly);
+            if (_lastDockingRange != range || _dockingSelection != selection)
+            {
+                _lastDockingRange = range;
+                _dockingSelection = selection;
+                _lastDockingInRange = 0;
+                _nextDockingTargetScan = 0;
+                _dockingPair = null;
+            }
+            if (range > 0)
+            {
+                // Enter at the selected range and allow a small margin on exit to absorb distance jitter.
+                bool recentlyInRange = _lastDockingInRange != 0 && now - _lastDockingInRange < 1500;
+                double exitRange = range + Math.Clamp(range * .05, 1, 5);
+                if (now >= _nextDockingTargetScan)
+                {
+                    _nextDockingTargetScan = now + 330;
+                    var ports = LandingTelemetry.Capture(storage, seat, _rates.LandingConnectorId, exitRange, trackDocking: true);
+                    var link = ports?.Pair(_rates.LandingConnectorId, _rates.LandingNamedOnly)?.Link;
+                    // The live link still validates both entities and their separation below.
+                    if (link != null || ports?.Complete == true || !recentlyInRange) _dockingPair = link;
+                }
+                var pair = _dockingPair?.Read();
+                bool automatic = pair?.InRange(recentlyInRange ? exitRange : range) == true;
+                if (automatic)
+                    _lastDockingInRange = now;
+                if (automatic || lcdManual || _rates.GroundRadar && _rates.GroundRadarManualDocking)
+                {
+                    sample = sample with { Docking = GroundRadar.CaptureDocking(seat, range, automatic ? pair : null, automatic, scanFraction) };
+                }
+            }
+            _lastTopo = sample;
+            TopoFeed.Succeeded(now);
+            // LCD-only demand does not write desktop frames or raise a low desktop file rate.
+            if (!desktop || desktopHz < hz && now < Math.Round(_nextDesktopGround)) return;
+            _nextDesktopGround = NextMotion(now,_nextDesktopGround,desktopHz);
             var captured = DateTimeOffset.UtcNow;
             Volatile.Write(ref _groundRadarPublishing, 1);
             _ = Task.Run(() =>
@@ -200,12 +495,11 @@ internal static class Hooks
                 try
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(GroundRadarFile)!);
-                    var staging = GroundRadarFile + "." + Environment.ProcessId + ".tmp";
-                    File.WriteAllText(staging, JsonSerializer.Serialize(new
+                var frame = JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         ProcessId = Environment.ProcessId, CapturedUtc = captured, GridId = gridId, GroundRadar = sample
-                    }));
-                    File.Move(staging, GroundRadarFile, overwrite: true);
+                });
+                Ocs.Telemetry.TopoFrameFiles.Publish(GroundRadarFile,frame);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
@@ -214,7 +508,11 @@ internal static class Hooks
                 finally { Volatile.Write(ref _groundRadarPublishing, 0); }
             });
         }
-        catch (Exception error) { LogGroundRadarError(error); }
+        catch (Exception error) when (TelemetryFeed.Recoverable(error))
+        {
+            _lastTopo = null;
+            TopoFeed.Failed(now,error);
+        }
     }
 
     private static void LogGroundRadarError(Exception error)
@@ -225,32 +523,87 @@ internal static class Hooks
         Log.Write($"Ground Radar: {error.Message}");
     }
 
-    private static long NextMotion(long now, long previous, int rate) => Math.Max(now - 49, previous) + 1000 / rate;
+    private static double NextMotion(long now, double previous, int rate)
+    {
+        double interval = 1000d / Math.Clamp(rate, 5, MaxStreamHz);
+        return (previous <= 0 || now - previous >= interval ? now : previous) + interval;
+    }
 
-    private static MotionOptions ReadMotionOptions()
+    // A busy desktop can miss several 400 ms refreshes. Only an already active
+    // display may bridge that delay. Read new measurements from the same seat,
+    // never extend the timestamp of an old measurement or a control request.
+    private static MotionOptions ResolveMotion(MotionRead read, long now, bool sameSeat)
+    {
+        if (read.Options is { } options)
+        {
+            if (options.ProcessId != Environment.ProcessId || read.WrittenAt > now)
+            {
+                _holdingDisplay = false;
+                return Inactive;
+            }
+            if (now - read.WrittenAt < RequestTimeoutMs)
+            {
+                _lastOptionsWrite = read.WrittenAt;
+                _lastOptionsModified = read.Modified;
+                _holdingDisplay = false;
+                return options;
+            }
+            // A newer, already expired request may have hidden a page.
+            if (read.Modified != _lastOptionsModified) return Inactive;
+        }
+        if (!sameSeat || _rates == Inactive || now - _lastOptionsWrite >= DisplayTimeoutMs ||
+            (_rates.Landing <= 0 && !_rates.GroundRadar && _rates.Radar <= 0))
+            return Inactive;
+
+        if (_holdingDisplay) return _rates;
+        _holdingDisplay = true;
+        return _rates with
+        {
+            GridManagement = false, RemotePanelVisible = false, RemoteGridId = null, RemoteSeatId = null,
+            FpsRadarMeters = 0, FpsRadarHz = 0,
+            Pages = _rates.Pages?.Where(p => p is "Landing Assist" or "Ground Radar" or "Radar").ToArray() ?? []
+        };
+    }
+
+    private static MotionRead ReadMotionOptions()
     {
         string path = Path.Combine(Path.GetDirectoryName(LandingFile)!, "motion-options.json");
         try
         {
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromSeconds(2) &&
-                JsonSerializer.Deserialize<MotionOptions>(File.ReadAllText(path)) is { } options && options.ProcessId == Environment.ProcessId)
-                return options;
+            using var stream = File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite | FileShare.Delete);
+            var modified = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+            var age = DateTime.UtcNow - modified;
+            long written = Environment.TickCount64 - (long)age.TotalMilliseconds;
+            if (age < TimeSpan.Zero || age.TotalMilliseconds >= DisplayTimeoutMs) return new(Inactive,0);
+            return new(JsonSerializer.Deserialize<MotionOptions>(stream) ?? Inactive, written, modified);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        return new(0, 0, 0, 0, Pages: []);
+        catch (FileNotFoundException) { return new(Inactive,0); }
+        catch (DirectoryNotFoundException) { return new(Inactive,0); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        { return default; }
+    }
+
+    private static void ResetGroundRadar()
+    {
+        GroundRadar.Reset();
+        _nextDesktopGround = 0;
+        _lastTopo = null;
+        _groundSignals = [];
+        _nextGroundRadar = 0;
+        _lastDockingInRange = 0;
+        _nextDockingTargetScan = 0;
+        _dockingPair = null;
     }
 
     private static void PrepareMotionSeat(CubeBlockComponent seat)
     {
         if (ReferenceEquals(_motionSeat, seat)) return;
         _motionSeat = seat;
-        GroundRadar.Reset();
-        _groundSignals = [];
-        _nextGroundRadar = 0;
+        ResetGroundRadar();
         _landingMotion = null;
         _landingMeasuredAt = 0;
-        _radarMotion = null;
-        _nextLandingFrame = _nextRadarFrame = _nextRadarSample = 0;
+        _nextLandingFrame = 0;
+        ClearRadarTracks();
     }
 
     private static void Update(out (double Cargo, double Player, double Grid, double Gps, double Cockpit) timing)
@@ -276,6 +629,11 @@ internal static class Hooks
         var save = Sessions.Client?.SessionComponents.TryGet<GameSaveInfoSessionComponent>() ??
             Sessions.Server?.SessionComponents.TryGet<GameSaveInfoSessionComponent>();
         var worldId = save?.PersistentID ?? Guid.Empty;
+#if SE2_PLAYTEST
+        // Never reuse a missing world identifier across unrelated servers.
+        if (worldId == Guid.Empty && Sessions.Client is { } clientSession)
+            worldId = ClientWorlds.GetValue(clientSession, static _ => new()).Id;
+#endif
         long phaseStarted = Stopwatch.GetTimestamp();
         try { CargoManager.Tick(worldId); }
         catch (Exception error) { Log.Write($"Cargo sorting: {error.Message}"); }
@@ -286,7 +644,7 @@ internal static class Hooks
         string? requestedSeat = occupiedSeat == null ? null : SeatKey(occupiedSeat, GridKey(occupiedSeat.Grid, worldId));
         if (pages != null)
         {
-            try { pages.UnionWith(CockpitStreams.RequestedPages(requestedSeat, player)); }
+            try { pages.UnionWith(CockpitStreams.RequestedPages(requestedSeat, player, _radarProfile)); }
             catch (Exception error) { LogCockpitError(error); }
         }
         timing.Player = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
@@ -297,11 +655,12 @@ internal static class Hooks
         phaseStarted = Stopwatch.GetTimestamp();
         Frame frame = gridFrame with
         {
+            SeatOccupied = occupiedSeat != null,
             WorldId = worldId == Guid.Empty ? null : worldId.ToString("N"),
             Player = player,
-            Gps = GpsTelemetry.Capture(worldId, Telemetry, cockpit?.Entity.Data.GetWorldTransform())
+            Gps = GpsTelemetry.Capture(worldId, Telemetry, TryRadarPose(cockpit?.Entity,out var cockpitPose) ? cockpitPose : null)
         };
-        if (occupiedSeat != null && _rates.GroundRadar)
+        if (occupiedSeat != null && (_rates.GroundRadar || pages?.Contains("LCD Radar") == true))
             _groundSignals = (frame.Gps?.Points ?? []).Where(point => point.Visible)
                 .Select(point => (new RadarContact(0, 0, 0, "", "GPS", point.Name), new Vector3D(point.X, point.Y, point.Z), (string?)point.Id))
                 .Concat((frame.Radio?.Contacts ?? []).Where(contact => contact.Static)
@@ -312,7 +671,7 @@ internal static class Hooks
         if (occupiedSeat == null) CockpitStreams.LeaveSeat();
         else
         {
-            try { frame = frame with { CockpitStreams = CockpitStreams.Update(frame, occupiedSeat, _landingSource?.Storage, Telemetry) }; }
+            try { frame = frame with { CockpitStreams = CockpitStreams.Update(frame, occupiedSeat, _landingSource?.Storage, Telemetry, _radarProfile) }; }
             catch (Exception error) { LogCockpitError(error); }
         }
         timing.Cockpit = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
@@ -414,7 +773,8 @@ internal static class Hooks
             Environment.TickCount64, seat?.Grid?.DisplayName.ToString(),
             seat != null ? false : character != null ? true : null, sector ?? radar?.Sector,
             location.Planet ?? radar?.Planet, location.InGravity ?? radar?.InGravity, saveName, save?.WorldType, missionStatus,
-            character?.TryGet<CharacterLifeComponent>()?.IsAlive, objectives);
+            character?.TryGet<CharacterLifeComponent>()?.IsAlive, objectives,
+            position is { } pointPosition ? new WorldPosition(pointPosition.X, pointPosition.Y, pointPosition.Z) : null);
     }
 
     private static string? GridKey(CubeGridComponent? grid, Guid worldId) =>
@@ -434,21 +794,32 @@ internal static class Hooks
         bool damage = Wants("Damage"), boost = Wants("Boost"), systemsPage = Wants("Systems");
         bool combat = Wants("Combat"), mining = Wants("Mining"), inventory = Wants("Cargo") || mining;
         bool ground = Wants("Ground Radar"), radarPage = Wants("Radar");
-        bool radio = Wants("Radio") || radarPage || ground;
+        bool lcdRadar = pages?.Contains("LCD Radar") == true;
+        bool radio = Wants("Radio") || radarPage || ground || lcdRadar;
         bool management = _rates.GridManagement || pages == null;
+        bool lcdPower = pages?.Contains("LCD Power") == true;
+        bool readPower = management || lcdPower;
         bool storageNeeded = inventory || systemsPage || combat || management || radio || Wants("Connected Grids") ||
             Wants("Landing Assist") || _rates.Landing > 0 || (pages?.Count ?? 0) > 0;
         if (damage && !_damageSampling) Tracker.Clear();
         _damageSampling = damage;
 
         var samples = new List<BlockSample>();
+        bool scanIncomplete = false;
         var started = Stopwatch.GetTimestamp();
         var span = (damage || boost) && grid.Entity.TryGet<BlockOctreeComponent>() is { } blocks
             ? blocks.GetAllCubeBlocks() : default;
         for (int i = 0; i < span.Length; i++)
         {
             if ((i & 63) == 0 && (i >= 10000 || Stopwatch.GetElapsedTime(started).TotalMilliseconds > 5))
-                return Tracker.Empty("Grid exceeds scan budget");
+            {
+                if (!lcdRadar && pages?.Contains("LCD Landing") != true) return Tracker.Empty("Grid exceeds scan budget");
+                // A partial damage inventory cannot establish missing blocks.
+                // The seat, screen identities and Radar scan are still valid.
+                scanIncomplete = true;
+                damage = boost = false;
+                break;
+            }
             if (span[i] is not { } block)
                 continue;
 
@@ -467,7 +838,10 @@ internal static class Hooks
         }
 
         var serverBlocks = storageNeeded ? FindServerBlocks(grid) : null;
-        var cargo = ReadCargo(serverBlocks, inventory, systemsPage || management, management,
+        var serverGrid = serverBlocks?.Entity.TryGet<CubeGridComponent>();
+        var assembly = (readPower || pages?.Contains("LCD Cargo") == true) && serverGrid != null
+            ? MechanicalGridScope.Collect(serverGrid) : [];
+        var cargo = ReadCargo(serverBlocks, assembly, inventory, systemsPage || readPower, readPower,
             out var systems, out var energy, out var power);
         RadarReport? radar = null;
         TargetReport? target = null;
@@ -476,7 +850,7 @@ internal static class Hooks
             PrepareMotionSeat(cockpit);
             if (_radarMotion is not { } radarScan || (_rates.Radar <= 0 && !_rates.GroundRadar))
             {
-                _nextRadarFrame = Environment.TickCount64 + 333;
+                _nextRadarFrame = NextMotion(Environment.TickCount64, 0, _rates.Discovery);
                 radar = ReadRadar(grid, cockpit, ContactTelemetry.LockedTarget(grid), out target, captureTracks: true,
                     simulationGrid: serverBlocks);
             }
@@ -498,16 +872,17 @@ internal static class Hooks
         var systemRows = systemsPage ? systems.Concat(ContactTelemetry.FlightStatus(grid, serverBlocks, cockpit)).ToArray() : [];
         string ship = grid.DisplayName.ToString();
         var baseline = damage ? Tracker.Update(ship, samples, thrust, cargo, radar, systemRows)
-            : Tracker.Empty("") with { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows };
-        var serverGrid = serverBlocks?.Entity.TryGet<CubeGridComponent>();
+            : Tracker.Empty(scanIncomplete ? "Grid exceeds scan budget" : "") with
+                { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows };
         return baseline with
         {
             Details = details, GridId = gridId, SeatId = seatId, Target = target,
             TargetTelemetryAvailable = combat && ContactTelemetry.TargetAvailable(grid),
-            Connected = management || Wants("Connected Grids") ? ConnectedTelemetry.Capture(serverGrid) : null,
+            Connected = Wants("Connected Grids") ? ConnectedTelemetry.Capture(serverGrid) : null,
             Power = power,
-            ControlPanel = management && seatOccupied ? ControlPanelTelemetry.Capture(serverGrid, gridId, seatId, Telemetry) : null,
-            CargoManager = management && seatOccupied ? ReadCargoManager(serverBlocks, gridId) : null,
+            ControlPanel = management && seatOccupied && _rates.RemoteGridId == null
+                ? ControlPanelTelemetry.Capture(assembly, gridId, seatId, Telemetry) : null,
+            CargoManager = management && seatOccupied ? ReadCargoManager(assembly, gridId) : null,
             GridManagementUnavailable = seatOccupied && Sessions.Server == null
                 ? "Grid Management requires access to the server simulation. Use the in-game terminal in this session."
                 : null,
@@ -517,9 +892,9 @@ internal static class Hooks
         };
     }
 
-    private static CargoManagerReport? ReadCargoManager(BlockOctreeComponent? blocks, string? gridId)
+    private static CargoManagerReport? ReadCargoManager(CubeGridComponent[] assembly, string? gridId)
     {
-        try { return CargoManager.Capture(blocks?.Entity.TryGet<CubeGridComponent>(), gridId, Telemetry); }
+        try { return CargoManager.Capture(assembly, gridId, Telemetry); }
         catch (Exception error) { Log.Write($"Cargo manager telemetry: {error.Message}"); return null; }
     }
 
@@ -557,7 +932,7 @@ internal static class Hooks
         return matching?.Entity.TryGet<BlockOctreeComponent>();
     }
 
-    private static CargoReport ReadCargo(BlockOctreeComponent? storage, bool inventoryRequested,
+    private static CargoReport ReadCargo(BlockOctreeComponent? storage, CubeGridComponent[] assembly, bool inventoryRequested,
         bool systemsRequested, bool powerRequested, out SystemStatus[] systems,
         out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy, out PowerStorage? power)
     {
@@ -577,17 +952,31 @@ internal static class Hooks
         ResourceStorage batteryFlow = new(0, 0, 0, 0, null, null);
         ResourceStorage hydrogenFlow = batteryFlow, oxygenFlow = batteryFlow;
         var batteryNodes = new HashSet<DEntityContext>();
+        var resourceBlocks = new Dictionary<DEntityContext, (CubeGridComponent Grid, string Name, bool StoresResource)>();
         int thrusters = 0, workingThrusters = 0, lights = 0, workingLights = 0;
         int doors = 0, openDoors = 0, movingDoors = 0;
         var electrical = Guid.Parse("bcded093-f5c0-4997-af3a-a6fbd853ad66");
         var hydrogen = Guid.Parse("a0e12811-7f81-4735-aef4-b74ef0c2d395");
         int blockIndex = 0;
-        foreach (var block in storage.GetAllCubeBlocks())
+        var gridStorage = new List<BlockOctreeComponent> { storage };
+        foreach (var subgrid in assembly.Skip(1))
+            if (subgrid.Entity.TryGet<BlockOctreeComponent>() is { } attached)
+                gridStorage.Add(attached);
+        foreach (var scan in gridStorage)
+        foreach (var block in scan.GetAllCubeBlocks())
         {
             if ((++blockIndex & 31) == 0 && Stopwatch.GetElapsedTime(started).TotalMilliseconds > 7)
                 return new("Cargo scan exceeds time budget", 0, 0, []);
             if (block == null)
                 continue;
+            bool onSeatedGrid = block.Grid.Entity == storage.Entity;
+            if (powerRequested)
+            {
+                string? name = (block as FunctionalBlockComponent)?.DisplayName.EvaluateText();
+                resourceBlocks[block.Data] = (block.Grid,
+                    string.IsNullOrWhiteSpace(name) ? block.Definition.LocalizableBlockTypeDisplayName.EvaluateText() : name,
+                    false);
+            }
 
             bool thruster = false, light = false;
             bool working = block is FunctionalBlockComponent { Working: true };
@@ -613,6 +1002,11 @@ internal static class Hooks
                 }
                 if (systemsRequested && component is ResourceContainerComponent store)
                 {
+                    if (powerRequested)
+                    {
+                        var entry = resourceBlocks[block.Data];
+                        resourceBlocks[block.Data] = (entry.Grid, entry.Name, true);
+                    }
                     if (store.ResourceType.Guid == electrical && IsBattery(block))
                     {
                         battery += (double)store.CurrentChargeValue;
@@ -634,7 +1028,7 @@ internal static class Hooks
                         oxygenFlow = AccumulateFlow(oxygenFlow, store);
                     }
                 }
-                if (!inventoryRequested || component is not InventoryComponent inventory)
+                if (!onSeatedGrid || !inventoryRequested || component is not InventoryComponent inventory)
                     continue;
                 if (!classified)
                 {
@@ -682,12 +1076,19 @@ internal static class Hooks
         }
 
         energy = (battery, batteryMax, fuel, fuelMax);
-        if (powerRequested) power = new(Environment.TickCount64,
+        if (powerRequested)
+        {
+            var electricalBlocks = new HashSet<DEntityContext>();
+            var electricalPower = ConnectedTelemetry.ReadAssemblyElectricalPower(assembly, batteryNodes, batteryFlow.FlowUnit, electricalBlocks);
+            var byGrid = resourceBlocks.Where(pair => pair.Value.StoresResource || electricalBlocks.Contains(pair.Key))
+                .Select(pair => pair.Value).ToLookup(block => block.Grid, block => block.Name);
+            power = new(Environment.TickCount64,
             batteryFlow with { Stored = battery, Capacity = batteryMax },
             hydrogenFlow with { Stored = fuel, Capacity = fuelMax },
             oxygenFlow with { Stored = oxygen, Capacity = oxygenMax },
-            storage.Entity.TryGet<CubeGridComponent>() is { } serverGrid
-                ? ConnectedTelemetry.ReadElectricalPower(serverGrid, batteryNodes, batteryFlow.FlowUnit) : null);
+            electricalPower, assembly.Select(grid => new GridPowerScope(GridHelper.GetGridId(grid.Data),
+                grid.DisplayName.EvaluateText(), byGrid[grid].Order(StringComparer.CurrentCultureIgnoreCase).ToArray())).ToArray());
+        }
         systems =
         [
             Stored("Battery", battery, batteryMax),
@@ -750,6 +1151,60 @@ internal static class Hooks
     private static SystemStatus Working(string name, int working, int total) =>
         new(name, total == 0 ? "None fitted" : $"{working} / {total} working", null);
 
+    private static readonly HashSet<Entity> KnownGrids = [];
+    private static readonly HashSet<Vector3D> KnownOres = [];
+
+    private static void ClearRadarTracks()
+    {
+        _radarMotion = null;
+        _nextRadarFrame = _nextRadarSample = _nextRadarDetails = 0;
+        KnownGrids.Clear();
+        KnownOres.Clear();
+    }
+
+    // Between detail passes, only classify new returns. No repeated seat searches,
+    // line-of-sight queries or altitude calculations for already known contacts.
+    private static void DiscoverNewContacts(CubeBlockComponent seat)
+    {
+        if (Sessions.Client is not { } client || _radarMotion is not { } scan) return;
+        long start = Stopwatch.GetTimestamp();
+        if (!TryRadarPose(seat.Entity,out var seatPose)) return;
+        var origin = seatPose.Position;
+        double rangeSquared = scan.Report.Range * scan.Report.Range;
+        List<RadarTrack>? additions = null;
+        int grids = 0, ores = 0;
+        foreach (var track in scan.Tracks)
+            if (track.Entity != null) grids++; else ores++;
+        foreach (var entity in client.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (grids >= 64 || Stopwatch.GetElapsedTime(start).TotalMilliseconds >= .35) break;
+            if (KnownGrids.Contains(entity)) continue;
+            if (!TryRadarPose(entity,out var contactPose)) continue;
+            double distance = (contactPose.Position - origin).LengthSquared();
+            if (!double.IsFinite(distance) || distance > rangeSquared) continue;
+            var details = ContactTelemetry.Describe(entity, Math.Sqrt(distance), start, 0);
+            (additions ??= []).Add(new(new(0, 0, 0, RadarRelation(entity), Name: details.Name,
+                LengthMeters: details.LengthMeters, Static: details.Static), entity, default));
+            KnownGrids.Add(entity);
+            grids++;
+        }
+        foreach (var entity in client.GetEntitiesOfType<OreDetectorLocalHUDComponent>())
+        {
+            if (ores >= 64 || Stopwatch.GetElapsedTime(start).TotalMilliseconds >= .6) break;
+            if (entity.TryGet<OreDetectorLocalHUDComponent>() is not { } detector) continue;
+            foreach (var marker in detector.Markers)
+            {
+                if (ores >= 64 || Stopwatch.GetElapsedTime(start).TotalMilliseconds >= .6) break;
+                if ((marker.Position - origin).LengthSquared() > rangeSquared || !KnownOres.Add(marker.Position)) continue;
+                (additions ??= []).Add(new(new(0, 0, 0, "", "Ore", Name: marker.Name), null, marker.Position));
+                ores++;
+            }
+        }
+        if (additions != null) _radarMotion = (scan.Report, [..scan.Tracks, ..additions], scan.Target);
+    }
+
+    private static string RadarRelation(Entity entity) => RadioTelemetry.RadarRelation(entity);
+
     private static RadarReport? ReadRadar(CubeGridComponent grid, CubeBlockComponent cockpit, Entity? locked,
         out TargetReport? target, bool captureTracks = false, BlockOctreeComponent? simulationGrid = null)
     {
@@ -760,12 +1215,13 @@ internal static class Hooks
         if (client == null)
             return null;
 
-        var player = client.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerIdentity;
-        var relations = Sessions.Server?.SessionComponents.TryGet<RelationsSessionComponent>();
-        var factions = Sessions.Server?.SessionComponents.TryGet<FactionsSessionComponent>();
-        var transform = cockpit.Entity.Data.GetWorldTransform();
+        if (!TryRadarPose(cockpit.Entity,out var transform) || !TryRadarPose(grid.Entity,out var gridPose))
+        {
+            if (captureTracks) ClearRadarTracks();
+            return null;
+        }
         var inverse = Quaternion.Inverse(transform.Orientation);
-        var shipForward = grid.Entity.Data.GetWorldTransform().Orientation.GetForward();
+        var shipForward = gridPose.Orientation.GetForward();
         var cameraEntity = client.SessionComponents.TryGet<ClientPlayersSessionComponent>()?
             .LocalPlayerController.CameraSystem.RenderCameraEntity;
         var view = ReadRenderedView(cameraEntity);
@@ -780,9 +1236,9 @@ internal static class Hooks
         var directForward = DirectScan(physics, ownShip, transform.Position, shipForward, targetScanRange);
         var contacts = new List<(double Distance, RadarTrack Track)>();
         TargetReport? lockedData = null;
-        if (locked != null)
+        if (locked != null && TryRadarPose(locked,out var lockPose))
         {
-            double targetDistance = (locked.Data.GetWorldTransform().Position - transform.Position).Length();
+            double targetDistance = (lockPose.Position - transform.Position).Length();
             if (double.IsFinite(targetDistance))
                 lockedData = ContactTelemetry.Describe(locked, targetDistance, Stopwatch.GetTimestamp(), 2);
         }
@@ -796,7 +1252,7 @@ internal static class Hooks
             bool lockedHere = ReferenceEquals(entity, locked);
             if (entity == grid.Entity || (!lockedHere && ownShip.Contains(entity)))
                 continue;
-            var entityTransform = entity.Data.GetWorldTransform();
+            if (!TryRadarPose(entity,out var entityTransform,gridContact:true)) continue;
             var delta = entityTransform.Position - transform.Position;
             double distance = delta.LengthSquared();
             if (!double.IsFinite(distance) || distance > range * range)
@@ -814,30 +1270,7 @@ internal static class Hooks
                     Consider(crosshairCandidates, entity, center, rendered.Position, rendered.Direction);
             }
 
-            var owner = entity.Components.OfType<OwnershipComponent>().FirstOrDefault();
-            if (owner == null && entity.TryGet<BlockOctreeComponent>() is { } storage)
-            {
-                int inspected = 0;
-                foreach (var block in storage.GetAllCubeBlocks())
-                {
-                    if (++inspected > 32)
-                        break;
-                    if (block == null)
-                        continue;
-                    owner = block.Entity.Components.OfType<OwnershipComponent>().FirstOrDefault();
-                    if (owner != null && (long)owner.Owner != 0)
-                        break;
-                }
-            }
-
-            string relation = "Neutral";
-            if (player.HasValue && (long)player.Value != 0 && owner != null && (long)owner.Owner != 0)
-            {
-                if (player.Value.Equals(owner.Owner) || factions?.InSameFaction(player.Value, owner.Owner) == true)
-                    relation = "Friendly";
-                else if (relations?.GetRelationFromOwners(player.Value, owner.Owner) == RelationState.Hostile)
-                    relation = "Hostile";
-            }
+            string relation = RadarRelation(entity);
 
             var local = Vector3D.Transform(delta, inverse);
             var details = lockedHere && lockedData != null ? lockedData :
@@ -864,7 +1297,8 @@ internal static class Hooks
                 double distance = delta.LengthSquared();
                 if (distance > range * range || !seenDeposits.Add(marker.Position)) continue;
                 var local = Vector3D.Transform(delta, inverse);
-                oreContacts.Add((distance, new(new(local.X / range, local.Z / range, local.Y / range, "", "Ore"), null, marker.Position)));
+                oreContacts.Add((distance, new(new(local.X / range, local.Z / range, local.Y / range, "", "Ore",
+                    Name: marker.Name), null, marker.Position)));
             }
         }
         var tracks = gridContacts.Concat(oreContacts.OrderBy(contact => contact.Distance).Take(64).Select(contact => contact.Track)).ToArray();
@@ -877,26 +1311,35 @@ internal static class Hooks
             tracks.Select(track => track.Contact).ToArray(), altitude, inGravity, Sector: sector?.Name, Planet: planet, PlanetKnown: planet != null || inGravity == false,
             CombatScan: new(view != null, DescribeScan(crosshair), DescribeScan(forward)),
             Right: Axis(transform.Orientation.GetRight()), Backward: Axis(-transform.Orientation.GetForward()),
-            Up: Axis(transform.Orientation.GetUp()));
-        if (captureTracks) _radarMotion = (report, tracks, target);
+            Up: Axis(transform.Orientation.GetUp()), SpeedMetersPerSecond: ReadShipSpeed(grid,simulationGrid));
+        if (captureTracks)
+        {
+            _radarMotion = (report, tracks, target);
+            _nextRadarDetails = Environment.TickCount64 + 200;
+            KnownGrids.Clear();
+            KnownGrids.UnionWith(ownShip);
+            foreach (var contact in contacts)
+                if (contact.Track.Entity is { } known) KnownGrids.Add(known);
+            KnownOres.Clear();
+            KnownOres.UnionWith(seenDeposits);
+        }
         return report;
     }
 
-    private static RadarReport? SampleRadarMotion(CubeBlockComponent seat)
+    private static RadarReport? SampleRadarMotion(CubeBlockComponent seat, BlockOctreeComponent? storage)
     {
         if (_radarMotion is not { } scan) return null;
-        var pose = seat.Entity.Data.GetWorldTransform();
+        if (!TryRadarPose(seat.Entity,out var pose))
+        {
+            ClearRadarTracks();
+            return null;
+        }
         var inverse = Quaternion.Inverse(pose.Orientation);
         double range = scan.Report.Range;
         var contacts = new List<RadarContact>(scan.Tracks.Length);
         foreach (var track in scan.Tracks)
         {
-            var position = track.Anchor;
-            if (track.Entity is { } entity)
-            {
-                if (entity.TryGet<CubeGridComponent>() == null) continue;
-                position = entity.Data.GetWorldTransform().Position;
-            }
+            if (!track.TryPosition(out var position)) continue;
             var offset = Vector3D.Transform(position - pose.Position, inverse);
             double distance = offset.LengthSquared();
             if (!double.IsFinite(distance) || distance > range * range) continue;
@@ -904,6 +1347,7 @@ internal static class Hooks
         }
         return scan.Report with
         {
+            SpeedMetersPerSecond = ReadShipSpeed(seat.Grid,storage),
             Contacts = contacts.ToArray(), CombatScan = null, WorldPosition = Axis(pose.Position),
             Right = Axis(pose.Orientation.GetRight()), Backward = Axis(-pose.Orientation.GetForward()), Up = Axis(pose.Orientation.GetUp())
         };
@@ -925,7 +1369,7 @@ internal static class Hooks
         if (double.IsFinite(world.Translation.LengthSquared()) && double.IsFinite(forwardLength) && forwardLength > 0)
             return (world.Translation, world.Forward / forwardLength);
 
-        var fallback = cameraEntity.Data.GetWorldTransform();
+        if (!TryRadarPose(cameraEntity,out var fallback)) return null;
         return (fallback.Position, fallback.Orientation.GetForward());
     }
 

@@ -54,6 +54,7 @@
         </Setter>
     </Style>
     <ControlTemplate x:Key="OcsWindowTemplate" TargetType="{x:Type Window}">
+        <Grid>
         <DockPanel Background="{TemplateBinding Background}" TextElement.Foreground="{TemplateBinding Foreground}">
             <Border x:Name="OcsTitleBar" DockPanel.Dock="Top" Height="36"
                     Background="#102130" BorderBrush="#477795" BorderThickness="0,0,0,1">
@@ -93,6 +94,9 @@
                 <ContentPresenter/>
             </AdornerDecorator>
         </DockPanel>
+        <Border x:Name="ModalOutline" Visibility="Collapsed" BorderBrush="#79DFF4" BorderThickness="2"
+                IsHitTestVisible="False" SnapsToDevicePixels="True"/>
+        </Grid>
         <ControlTemplate.Triggers>
             <Trigger Property="WindowState" Value="Maximized">
                 <Setter TargetName="MaximizeWindow" Property="Visibility" Value="Collapsed"/>
@@ -107,6 +111,7 @@
             </Trigger>
             <Trigger Property="IsActive" Value="False">
                 <Setter TargetName="OcsTitleBar" Property="Background" Value="#14202C"/>
+                <Setter TargetName="ModalOutline" Property="BorderBrush" Value="#55859F"/>
             </Trigger>
         </ControlTemplate.Triggers>
     </ControlTemplate>

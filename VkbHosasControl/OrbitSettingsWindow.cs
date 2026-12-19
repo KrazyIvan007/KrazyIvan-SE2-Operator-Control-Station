@@ -38,13 +38,18 @@ public partial class MainWindow
         apply.Click += (_,_) => dialog.DialogResult = true;
         buttons.Children.Add(reset);
         buttons.Children.Add(apply);
+        bool saveProfile = false;
+        var save = new Button { Content = ProfileSaveLabel, Margin = new Thickness(0,0,6,0) };
+        save.Click += (_, _) => { saveProfile = true; dialog.DialogResult = true; };
+        buttons.Children.Add(save);
         buttons.Children.Add(new Button { Content = "Cancel", IsCancel = true });
         panel.Children.Add(buttons);
         AppTextSize.FitDialog(dialog,panel,490);
         if (dialog.ShowDialog() != true) return;
         profile.SaveOrbitTuning(deviceView,hat,new OrbitTuning(source.SelectedIndex == 2, source.SelectedIndex == 0,
             reverseX.IsChecked == true, reverseY.IsChecked == true, speed.Value / 100, deadzone.Value / 100));
-        Change("Orbit settings updated. Use Save Changes to apply.");
+        Change("Orbit settings updated.");
+        if (saveProfile) SaveChangesToProfile(this);
         Render();
 
         CheckBox Check(string title)

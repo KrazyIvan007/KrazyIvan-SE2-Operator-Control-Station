@@ -25,15 +25,22 @@ internal static class Hooks
     private static MethodInfo update = null!;
     private static readonly Dictionary<string, MethodInfo> actions = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> held = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> heldGridPower = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly string[] gridPowerActions = ["Power", "GridPowerOn", "GridPowerOff"];
+    private static bool gridPowerArmed;
     private static CockpitInputHandlerComponent? cockpit;
     private static VkbDevices? hardware;
     private static readonly NativeActions nativeActions = new();
     private static readonly PressBindings pressBindings = new();
+    private static readonly BoostShortcutSignal boostSignal = new();
+    private static bool lastActive, lastBackgroundTracker;
     private static HashSet<string> previousPresses = new(StringComparer.OrdinalIgnoreCase);
     private static HosasSettings? settings;
     private static bool armed;
     private static bool boostReady;
     private static readonly LandingThrustLimit landingThrust = new();
+    private static readonly GpsFlight gpsFlight = new();
+    [ThreadStatic] private static bool injectingRotation;
     private static float appliedLandingLimit = 1;
 
     private static DateTime settingsWriteTime;
@@ -75,12 +82,14 @@ internal static class Hooks
 
     private static void Seat(CockpitInputHandlerComponent __instance)
     {
+        gpsFlight.Reseat(observedBlock.GetValue(__instance) as CubeBlockComponent);
         cockpit = __instance;
         nextGridCheck = 0;
         armed = false;
         boostReady = false;
         current = default;
         appliedLandingLimit = 1;
+        gridPowerArmed = false;
         landingThrust.Read(null);
         held.Clear();
     }
@@ -89,7 +98,10 @@ internal static class Hooks
     {
         if (ReferenceEquals(cockpit, __instance))
         {
+            gpsFlight.Leave(observedBlock.GetValue(__instance) as CubeBlockComponent,
+                () => actions["Dampeners"].Invoke(__instance, [true, ControlActivation.Start]));
             cockpit = null;
+            boostSignal.Set(false);
             armed = false;
             boostReady = false;
             current = default;
@@ -100,9 +112,12 @@ internal static class Hooks
 
     private static void Poll(IInputProcessor? inputProcessor)
     {
+        gpsFlight.RetryReport();
+        gpsFlight.Walk();
         var windows = Singleton<VRageCore>.Instance.Engine.FirstOrDefault<IPlatformWindows>();
         if (windows == null || windows.WindowHandle == 0)
         {
+            boostSignal.Set(false);
             BoostThrusters.Queue(null, false, false, false, default);
             return;
         }
@@ -111,17 +126,41 @@ internal static class Hooks
             return;
         hardware ??= new VkbDevices(Log.Write, backgroundDiscovery: true);
         var devices = hardware.Poll(windows.WindowHandle,settings.Devices.Values);
-        var focused=windows.Window.IsActive && !windows.Window.ShowCursor;
-        if (!windows.Window.IsActive) pressBindings.Reset();
-        var triggered=windows.Window.IsActive ? pressBindings.Read(settings,devices,
-            virtualKey => (GetAsyncKeyState(virtualKey) & 0x8000) != 0,Environment.TickCount64,350)
+        bool active=windows.Window.IsActive;
+        bool flightWasActive = gpsFlight.Active;
+        if (PressBindings.ReadInterrupt(settings, devices, static key => (GetAsyncKeyState(key) & 0x8000) != 0,
+            active, Environment.TickCount64) is { } interrupt && gpsFlight.Active)
+        {
+            gpsFlight.Interrupt(interrupt == "StopAutopilot");
+            Log.Write($"Autopilot received {interrupt} from game input.");
+        }
+        bool focused=active && !windows.Window.ShowCursor;
+        if (focused && cockpit != null) RefreshVehicleMode(cockpit);
+        var seat = cockpit;
+        bool seatEnabled = seat != null && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
+        bool flightSeat = !rover && seatEnabled;
+        var seatBlock = seat == null ? null : observedBlock.GetValue(seat) as CubeBlockComponent;
+        bool reserveBoost = settings.EnableBoostThrusters && flightSeat && BoostThrusters.ReadyFor(seatBlock);
+        boostSignal.Set(reserveBoost);
+        bool backgroundTracker=!active && Sessions.Client != null &&
+            TrackerCamera.Allowed(settings.TobiiSetup,cockpit != null,rover);
+        if (active!=lastActive || backgroundTracker!=lastBackgroundTracker)
+        {
+            // A held key or a half-completed double tap must not cross focus changes.
+            pressBindings.Reset();
+            previousPresses.Clear();
+            lastActive=active;
+            lastBackgroundTracker=backgroundTracker;
+        }
+        var triggered=active || backgroundTracker ? pressBindings.Read(settings,devices,
+            virtualKey => (GetAsyncKeyState(virtualKey) & 0x8000) != 0,Environment.TickCount64,350,
+            active ? null : TrackerCamera.Toggle, reserveBoost, flightWasActive)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var edges=triggered.Except(previousPresses,StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         previousPresses=triggered;
-        if (focused && cockpit != null) RefreshVehicleMode(cockpit);
-        TrackerCamera.Tick(settings.TobiiSetup,windows.WindowHandle,focused,cockpit != null,rover,edges);
+        TrackerCamera.Tick(settings,windows.WindowHandle,focused,backgroundTracker,cockpit != null,rover,edges);
         var orbit=HatOrbit.Read(settings,devices,focused,cockpit!=null,triggered);
-        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,windows.Window.IsActive,triggered,orbit,focused && cockpit == null));
+        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,active,triggered,orbit,focused && cockpit == null));
         if (settings.LogControls && windows.Window.IsActive)
         {
             foreach (var device in devices)
@@ -138,14 +177,12 @@ internal static class Hooks
             }
         }
 
-        var seat = cockpit;
         if (seat == null)
         {
             BoostThrusters.Queue(null, settings.EnableBoostThrusters, false, false, default);
             return;
         }
-        var enabled = focused
-            && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
+        var enabled = focused && seatEnabled;
         var pressed = enabled ? new HashSet<string>(triggered,StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
         Axes next = default;
         if (enabled)
@@ -159,7 +196,8 @@ internal static class Hooks
                 ? new Axes(Axis("Steering", "SteerRight", "SteerLeft"), forward, 0, 0, 0, 0)
                 : new Axes(Axis("Strafe", "StrafeRight", "StrafeLeft"), forward, Axis("Lift", "LiftUp", "LiftDown"),
                     Axis("Pitch", "PitchUp", "PitchDown"), Axis("Yaw", "YawRight", "YawLeft"), Axis("Roll", "RollRight", "RollLeft"));
-            pressed.RemoveWhere(action => !actions.ContainsKey(action) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
+            pressed.RemoveWhere(action => action.Equals("Power", StringComparison.OrdinalIgnoreCase) ||
+                !actions.ContainsKey(action) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
         }
         // Require centered sticks after seating, focus loss, or a menu. Treat already held switches as the baseline.
         if (!enabled)
@@ -182,7 +220,8 @@ internal static class Hooks
         var previous = current;
         current = next;
         float landingLimit = ReadLandingLimit(seat);
-        if (previous != current || current != default || landingLimit != appliedLandingLimit)
+        if (previous != current || current != default || landingLimit != appliedLandingLimit ||
+            flightSeat && gpsFlight.NeedsUpdate())
             update.Invoke(seat, null);
 
         var native = (MovementInputs)movement.GetValue(seat)!;
@@ -191,13 +230,13 @@ internal static class Hooks
         bool boostInputAvailable = !boostMappings.Any() ||
             settings.KeyboardBindings.Any(binding => binding.Action.Equals("Boost", StringComparison.OrdinalIgnoreCase)) ||
             boostMappings.Any(binding => settings.FindDevice(binding.Device, devices)?.State != null);
-        bool flightSeat = !rover && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
         if (!enabled || !boostInputAvailable) boostReady = false;
         else if (!triggered.Contains("Boost")) boostReady = true;
-        BoostThrusters.Queue(observedBlock.GetValue(seat) as CubeBlockComponent,
+        BoostThrusters.Queue(seatBlock,
             settings.EnableBoostThrusters, flightSeat && boostInputAvailable,
-            armed && boostReady && pressed.Contains("Boost"), native);
+            reserveBoost && armed && boostReady && pressed.Contains("Boost"), native);
 
+        ApplyGridPower(seat, focused, triggered);
         foreach (var action in pressed.Except(held, StringComparer.OrdinalIgnoreCase).ToArray())
         {
             if (!ReferenceEquals(cockpit, seat))
@@ -210,6 +249,33 @@ internal static class Hooks
             return;
         held.Clear();
         held.UnionWith(pressed);
+    }
+
+    private static void ApplyGridPower(CockpitInputHandlerComponent seat, bool focused, HashSet<string> triggered)
+    {
+        // The cockpit can stop accepting movement when the grid is powered down.
+        // Keep the native power action available from the occupied seat.
+        if (!focused || !ReferenceEquals(cockpit, seat) ||
+            observedBlock.GetValue(seat) is not CubeBlockComponent block)
+        {
+            gridPowerArmed = false;
+            heldGridPower.Clear();
+            return;
+        }
+
+        bool Edge(string action) => gridPowerArmed && triggered.Contains(action) && !heldGridPower.Contains(action);
+        bool on = Edge("GridPowerOn");
+        bool off = Edge("GridPowerOff");
+        bool toggle = Edge("Power");
+        heldGridPower.Clear();
+        foreach (string action in gridPowerActions)
+            if (triggered.Contains(action)) heldGridPower.Add(action);
+        gridPowerArmed = true;
+
+        if (on && off || !on && !off && !toggle) return;
+        if ((on || off) && block.Grid.GridIsTurnedOn == on) return;
+        actions["Power"].Invoke(seat, [true, ControlActivation.Start]);
+        Log.Write($"Cockpit action: {(on ? "GridPowerOn" : off ? "GridPowerOff" : "Power")}");
     }
 
     private static void RefreshVehicleMode(CockpitInputHandlerComponent seat)
@@ -274,8 +340,24 @@ internal static class Hooks
         if (!ReferenceEquals(cockpit, __instance))
             return;
         float limit = appliedLandingLimit = ReadLandingLimit(__instance);
-        if (axes == default && limit >= 1) return;
         var input = (MovementInputs)movement.GetValue(__instance)!;
+        if (observedCockpit.GetValue(__instance) is CockpitControllableComponent { IsEnabled: true } &&
+            observedBlock.GetValue(__instance) is CubeBlockComponent seat)
+        {
+            bool manual = axes != default && Math.Max(Math.Max(Math.Abs(axes.X), Math.Abs(axes.Y)), Math.Abs(axes.Z)) > .12f ||
+                Math.Max(Math.Max(Math.Max(input.Forward, input.Backward), Math.Max(input.Left, input.Right)),
+                    Math.Max(input.Up, input.Down)) > .12f;
+            if (gpsFlight.Update(seat, manual, rover,
+                () => actions["Dampeners"].Invoke(__instance, [true, ControlActivation.Start])) is { } flight)
+            {
+                __state = input;
+                input.Forward = input.Backward = input.Left = input.Right = input.Up = input.Down = 0;
+                AddLinear(ref input, new((float)flight.X, (float)flight.Y, (float)flight.Z, 0, 0, 0));
+                movement.SetValue(__instance, input);
+                return;
+            }
+        }
+        if (axes == default && limit >= 1) return;
         __state = input;
         AddLinear(ref input, axes);
         if (limit < 1) LandingThrustLimit.ClampTranslation(ref input, limit);
@@ -307,14 +389,19 @@ internal static class Hooks
     {
         __state = null;
         var axes = current;
-        if (!ReferenceEquals(cockpit, __instance) || axes == default)
+        if (injectingRotation || !ReferenceEquals(cockpit, __instance) || axes == default && !gpsFlight.Active)
             return;
         var input = (MovementInputs)movement.GetValue(__instance)!;
+        var manual = axes.Pitch != 0 || axes.Yaw != 0 || axes.Roll != 0 ||
+            input.Pitch != 0 || input.Yaw != 0 || input.RollLeft > 0 || input.RollRight > 0;
+        var turn = gpsFlight.Steering(manual);
+        if (axes == default && turn == default) return;
         __state = input;
-        input.Pitch -= axes.Pitch * .04f;
-        input.Yaw += axes.Yaw * .04f;
-        AddRoll(ref input, axes.Roll);
+        input.Pitch -= (axes.Pitch + turn.Pitch) * .04f;
+        input.Yaw += (axes.Yaw + turn.Yaw) * .04f;
+        AddRoll(ref input, axes.Roll + turn.Roll);
         movement.SetValue(__instance, input);
+        injectingRotation = true;
     }
 
     private static void AddRoll(ref MovementInputs input, float roll)
@@ -326,13 +413,17 @@ internal static class Hooks
     private static void RestoreRotation(CockpitInputHandlerComponent __instance, MovementInputs? __state)
     {
         if (__state.HasValue)
+        {
+            injectingRotation = false;
             movement.SetValue(__instance, __state.Value);
+        }
     }
 
     public static void Tick() => BoostThrusters.Watchdog();
 
     public static void Close()
     {
+        boostSignal.Dispose();
         if (VRageCore.HasValue) BoostThrusters.Queue(null, false, false, false, default);
         TrackerCamera.Close();
         hardware?.Dispose();

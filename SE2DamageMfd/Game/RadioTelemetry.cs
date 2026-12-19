@@ -1,4 +1,10 @@
 using System.Globalization;
+using Keen.Game2.Client.GameSystems.PlayerControl;
+using Keen.Game2.Simulation.GameSystems.Factions;
+using Keen.Game2.Simulation.GameSystems.Ownership;
+using Keen.Game2.Simulation.GameSystems.Relations;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
+using Keen.VRage.DCS.Components;
 using Keen.Game2.Simulation.GameSystems.Antennas;
 using Keen.Game2.Simulation.GameSystems.GridId;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
@@ -14,9 +20,54 @@ namespace SE2DamageMfd.Game;
 
 internal static class RadioTelemetry
 {
+    // Single Player loads input and telemetry in separate plug-in assemblies.
+    // Only common engine and framework types cross this in-process boundary.
+    private const string SensorKey = "KrazyIvan.SE2OCS.FlightSensors.1";
+    internal static void ShareFlightSensors(bool active)
+    {
+        Func<Entity,string> relation = RadarRelation;
+        Action<CubeGridComponent,CubeBlockComponent,Action<CubeGridComponent>> receive =
+            (grid, seat, observe) => Capture(grid, seat, observe);
+        AppDomain.CurrentDomain.SetData(SensorKey, active ? (relation, receive) : null);
+        LoadedAsteroid.Share(active);
+    }
+
     private readonly record struct Broadcast(CubeBlockComponent Block, Vector3D Position, double RangeSquared);
 
-    internal static RadioReport? Capture(CubeGridComponent? serverGrid, CubeBlockComponent cockpit)
+    internal static string RadarRelation(Entity entity)
+    {
+        var player = Sessions.Client?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerIdentity;
+        var relations = Sessions.Server?.SessionComponents.TryGet<RelationsSessionComponent>();
+        var factions = Sessions.Server?.SessionComponents.TryGet<FactionsSessionComponent>();
+        var owner = entity.Components.OfType<OwnershipComponent>().FirstOrDefault();
+        if (owner == null && entity.TryGet<BlockOctreeComponent>() is { } storage)
+        {
+            int inspected = 0;
+            foreach (var block in storage.GetAllCubeBlocks())
+            {
+                if (++inspected > 32)
+                    break;
+                if (block == null)
+                    continue;
+                owner = block.Entity.Components.OfType<OwnershipComponent>().FirstOrDefault();
+                if (owner != null && (long)owner.Owner != 0)
+                    break;
+            }
+        }
+
+        string relation = "Neutral";
+        if (player.HasValue && (long)player.Value != 0 && owner != null && (long)owner.Owner != 0)
+        {
+            if (player.Value.Equals(owner.Owner) || factions?.InSameFaction(player.Value, owner.Owner) == true)
+                relation = "Friendly";
+            else if (relations?.GetRelationFromOwners(player.Value, owner.Owner) == RelationState.Hostile)
+                relation = "Hostile";
+        }
+        return relation;
+    }
+
+    internal static RadioReport? Capture(CubeGridComponent? serverGrid, CubeBlockComponent cockpit,
+        Action<CubeGridComponent>? received = null)
     {
         if (serverGrid == null || Sessions.Server is not { } server)
             return null;
@@ -59,6 +110,7 @@ internal static class RadioTelemetry
                 continue;
 
             var grid = broadcast.Block.Grid;
+            if (received != null) { received(grid); continue; }
             var gridId = GridHelper.GetGridId(grid.Data);
             if (gridId < 0)
                 continue;
