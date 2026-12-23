@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+<ItemGroup>
+<Compile Include="../../SE2VkbHosas/FlightPlan.cs;../../SE2VkbHosas/FlightGuidance.cs;../../SE2VkbHosas/HoverRecovery.cs;../../SE2VkbHosas/DockHull.cs"/>
+<Reference Include="VRage.Library"><HintPath>$(Game2Dir)\VRage.Library.dll</HintPath></Reference>
+</ItemGroup>
+</Project>

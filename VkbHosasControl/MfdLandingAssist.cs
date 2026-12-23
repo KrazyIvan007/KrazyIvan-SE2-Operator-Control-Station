@@ -99,14 +99,16 @@ internal sealed partial class MfdDisplayWindow
         lastPageKey = null;
 
         string grid = String(frame, "GridId");
-        if (grid != previousLandingGrid)
+        // Missing grid IDs never mean the operator disabled either switch.
+        bool identified = grid.Length>0;
+        if (identified && grid != previousLandingGrid)
         {
             previousLandingGrid = grid;
             previousLandingPair = null;
             connectorOptions = [];
             connectorCatalog = connectorMenuKey = null;
         }
-        landingSettings = grid.Length > 0 ? LandingPreferences?.Invoke(grid) : null;
+        if (identified) landingSettings = LandingPreferences?.Invoke(grid);
         // File publication time can advance on radar-only frames. Age the
         // connector measurement itself and never carry it across seats.
         bool current = grid.Length > 0 && grid == fastLandingGrid &&
@@ -119,11 +121,12 @@ internal sealed partial class MfdDisplayWindow
         refreshingLanding = true;
         string selectedId = landingSettings?.ConnectorId ?? "";
         UpdateLandingConnectors(telemetry, selectedId);
-        landingRange!.IsEnabled = landingSettings != null;
-        landingNamedOnly!.IsEnabled = landingSettings != null && selectedId.Length == 0;
+        landingConnector!.IsEnabled &= identified;
+        landingRange!.IsEnabled = identified && landingSettings != null;
+        landingNamedOnly!.IsEnabled = identified && landingSettings != null && selectedId.Length == 0;
         landingRange.SelectedIndex = range / 10 - 1;
         landingNamedOnly.IsChecked = landingSettings?.NamedOnly == true;
-        landingThrustLimit!.IsEnabled = landingSettings != null && connection == "Connected";
+        landingThrustLimit!.IsEnabled = identified && landingSettings != null && connection == "Connected";
         landingThrustLimit.IsChecked = landingSettings?.ThrustLimitEnabled == true;
         SyncLandingPercent();
         refreshingLanding = false;
@@ -192,6 +195,22 @@ internal sealed partial class MfdDisplayWindow
             var scope = display.landingScope!;
             var first = scope.Content;
             var originalDrawing = display.landingDrawing.Picture.Children[0];
+            display.UpdateLayout();
+            var camera = display.landingDrawing.Camera;
+            camera.Drag(new(42,-21),true);
+            camera.Drag(new(45,0),false);
+            camera.Wheel(120);
+            var inverse=display.landingDrawing.PlotTransform.Matrix;
+            inverse.Invert();
+            var anchor=new System.Windows.Point(205,97);
+            var beneath=inverse.Transform(anchor);
+            camera.Wheel(480,anchor);
+            camera.Drag(new(82,8),false);
+            var transform=display.landingDrawing.PlotTransform.Matrix;
+            if ((transform.Transform(beneath)-anchor).Length>.01)
+                throw new System.IO.InvalidDataException("Landing sight lost the wheel focus during rotation.");
+            if (transform.IsIdentity || camera.Zoom<=1 || camera.Yaw==0 || camera.Pan==default)
+                throw new System.IO.InvalidDataException("Landing camera did not respond.");
             display.RefreshLanding("grid","seat",Pair(.0487145,true),Environment.TickCount64);
             display.RefreshLanding("grid","seat",JsonSerializer.SerializeToElement(new { Complete = false }),Environment.TickCount64);
             display.Refresh(frame,"Connected · Holding last data");
@@ -201,6 +220,11 @@ internal sealed partial class MfdDisplayWindow
             display.RefreshLanding("grid","seat",Pair(.0487145,false),Environment.TickCount64);
             if (!ReferenceEquals(first,scope.Content) || ReferenceEquals(originalDrawing,display.landingDrawing.Picture.Children[0]))
                 throw new System.IO.InvalidDataException("Landing Assist missed a change in lock state.");
+            if (display.landingDrawing.PlotTransform.Matrix != transform)
+                throw new System.IO.InvalidDataException("Landing update reset its camera.");
+            camera.Reset();
+            if (!display.landingDrawing.PlotTransform.Matrix.IsIdentity)
+                throw new System.IO.InvalidDataException("Landing view failed to recenter.");
             display.Refresh(frame,"Connected");
             var percent = display.landingPercent!;
             if (percent.IsEnabled || percent.Text != "5") throw new System.IO.InvalidDataException("New thrust limit default.");
@@ -473,14 +497,30 @@ internal sealed partial class MfdDisplayWindow
     {
         internal readonly Viewbox View;
         internal readonly DrawingGroup Picture = new();
+        internal readonly MatrixTransform PlotTransform = new();
+        internal readonly MfdPlotCamera Camera;
         internal LandingDrawing()
         {
             Width = 520;
             Height = 281;
             ClipToBounds = true;
             View = new Viewbox { Child = this, Stretch = Stretch.Uniform };
+            Camera = new(this,UpdateCamera,flat:true);
         }
-        protected override void OnRender(DrawingContext context) => context.DrawDrawing(Picture);
+        private void UpdateCamera()
+        {
+            var m=Matrix.Identity;
+            m.RotateAt(Camera.Yaw*180/Math.PI,166,113);
+            m.ScaleAt(Camera.Zoom,Camera.Zoom,166,113);
+            m.Translate(Camera.Offset.X,Camera.Offset.Y);
+            PlotTransform.Matrix=m;
+            InvalidateVisual();
+        }
+        protected override void OnRender(DrawingContext context)
+        {
+            context.DrawRectangle(Brushes.Transparent,null,new Rect(RenderSize));
+            context.DrawDrawing(Picture);
+        }
     }
 
     private void RenderLandingPair(JsonElement? pair, Brush ship, Brush target, Brush aligned,
@@ -502,14 +542,14 @@ internal sealed partial class MfdDisplayWindow
         double range = Number(pair, "Distance");
         double ahead = Number(pair, "Ahead");
         var (x, y) = TargetPoint(pair);
-        if (merged)
-        {
-            Crosshair(centerX, centerY, shipRadius, aligned);
-            Caption(locked ? "Locked" : "Ready to Lock", centerX, shipLabel, aligned, 20);
-        }
+        // Both sights move as one instrument. Never rotate numeric guidance,
+        // status text or the separate pitch/yaw/roll indicators.
+        drawing.PushClip(new RectangleGeometry(new Rect(0,lockable ? 25 : 0,332,
+            merged ? shipLabel : lockable ? 181 : 206)));
+        drawing.PushTransform(landingDrawing.PlotTransform);
+        if (merged) Crosshair(centerX, centerY, shipRadius, aligned);
         else
         {
-            if (lockable) Caption("[LOCKABLE]", centerX, 0, target, 23, bold: true);
             Crosshair(centerX, centerY, shipRadius, ship);
             bool animate = previous != null && !(Bool(previous,"Ready") == true && PreciselyAligned(previous)) &&
                 Bool(previous,"Locked") != true && String(previous,"Name") == String(pair,"Name");
@@ -520,6 +560,13 @@ internal sealed partial class MfdDisplayWindow
             }
             DrawTarget(x, y, Member(pair, "Face"));
             if (animate) drawing.Pop();
+        }
+        drawing.Pop();
+        drawing.Pop();
+        if (merged) Caption(locked ? "Locked" : "Ready to Lock", centerX, shipLabel, aligned, 20);
+        else
+        {
+            if (lockable) Caption("[LOCKABLE]", centerX, 0, target, 23, bold: true);
             // Reserve a stable legend below the full travel of both crosshairs.
             Caption(String(pair, "Name"), centerX - 84, 210, ship, 15);
             Segment(centerX, 213, centerX, 226, Muted);

@@ -117,7 +117,7 @@ internal sealed partial class MfdDisplayWindow
             Foreground = Ink, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
         var manual = new CheckBox { Content = "Manual Docking View", IsChecked = settings.TopoManualDocking,
             Foreground = Ink, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0),
-            ToolTip = "Use Enter Docking View or assign Toggle Topo Radar Docking View in MFD Bindings." };
+            ToolTip = "Choose Enter Docking View to keep this camera on even without a nearby port. Exit with the same button or your docking keybind." };
         docking.Click += (_, _) =>
         {
             settings.TopoDockingView = docking.IsChecked == true;
@@ -159,7 +159,7 @@ internal sealed partial class MfdDisplayWindow
     private WrapPanel BuildDockingRangeControls()
     {
         var controls = new WrapPanel { Margin = new Thickness(6, 0, 6, 4) };
-        var input = new TextBox { Width = 65, Background = Brushes.White, MaxLength = 16,
+        var input = new TextBox { Width = 65, MaxLength = 16,
             VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "Enter 20–5,000 metres. Press Enter or Apply." };
         var fewer = new Button { Content = "−", MinWidth = 24, ToolTip = "Decrease Docking View range" };
         var more = new Button { Content = "+", MinWidth = 24, ToolTip = "Increase Docking View range" };
@@ -172,13 +172,14 @@ internal sealed partial class MfdDisplayWindow
             Margin = new Thickness(5, 0, 0, 0) });
         controls.Children.Add(apply);
         manualButton = NavigationButton("Enter Docking View", ToggleManualDockingView);
+        manualButton.ToolTip = "Stays on away from connectors and when you return to this seat. Exit to restore Topo Radar.";
         RefreshManualButton();
         controls.Children.Add(manualButton);
         var saveView = new Button
         {
-            Content = "Set View As Default Zoom/Angle", Margin = new Thickness(6, 0, 0, 0),
+            Content = "Save Docking View for Seat", Margin = new Thickness(6, 0, 0, 0),
             IsEnabled = groundRadar.IsDockingCameraActive,
-            ToolTip = "Save the current orbit angle and wheel zoom for this display and seat."
+            ToolTip = "Save the current orbit, pan and zoom for this display and seat."
         };
         var savedView = new TextBlock { Foreground = Ink, Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center };
@@ -188,14 +189,14 @@ internal sealed partial class MfdDisplayWindow
         {
             bool docked = groundRadar.IsDockingCameraActive;
             saveView.IsEnabled = docked || groundRadarGrid != null;
-            saveView.Content = docked ? "Set View As Default Zoom/Angle" : "Set as New Grid Default";
-            saveView.ToolTip = docked ? "Save the orbit and zoom for this display and seat."
-                : "Use this angle for new grids in this profile. Existing grids keep their own views.";
+            saveView.Content = docked ? "Save Docking View for Seat" : "Set as New Grid Default";
+            saveView.ToolTip = docked ? "Save the orbit, pan and zoom for this display and seat."
+                : "Use this angle, pan and zoom for new grids in this profile. Existing grids keep their own views.";
             resetMap.Visibility = docked ? Visibility.Collapsed : Visibility.Visible;
             resetMap.IsEnabled = groundRadarGrid != null;
             savedView.Text = "";
         };
-        groundRadar.ToolTip = "Drag to orbit. Double-click to restore the saved default.";
+        groundRadar.ToolTip = "Drag to orbit. Right-drag to pan. Scroll to zoom. Double-click an asteroid for Detail Scan or empty space to reset.";
         groundRadar.DockingActiveChanged += _ => updateViewButtons();
         groundRadar.TopoOrbitEnded += reset =>
         {
@@ -246,16 +247,18 @@ internal sealed partial class MfdDisplayWindow
         asteroidControls = new StackPanel { Orientation=Orientation.Horizontal, Visibility=Visibility.Collapsed };
         asteroidControls.Children.Add(new Label { Content="Asteroids", Target=style, Foreground=Ink });
         asteroidControls.Children.Add(style);
-        inspectRock=NavigationButton("Inspect Scan",()=>
+        void OpenScan(string? key)
         {
-            var detail=groundRadar.Inspect(this);
+            var detail=groundRadar.Inspect(this,key);
             if (detail==null) return;
             rockInspector?.Close();
             rockInspector=detail;
             detail.Closed+=(_,_)=>rockInspector=null;
             detail.Show();
-        });
-        inspectRock.ToolTip="Open a snapshot of loaded asteroids. Orbit and zoom independently of the live display.";
+        }
+        groundRadar.InspectRequested=OpenScan;
+        inspectRock=NavigationButton("Detail Scan",()=>OpenScan(null));
+        inspectRock.ToolTip="Open the nearest scan, or double-click a specific asteroid on the map.";
         ToolTipService.SetShowOnDisabled(inspectRock,true);
         inspectRock.IsEnabled=groundRadar.CanInspect;
         asteroidControls.Children.Add(inspectRock);
@@ -265,7 +268,7 @@ internal sealed partial class MfdDisplayWindow
         void Validate()
         {
             bool valid = Parse(out int meters);
-            input.Foreground = valid ? Brushes.Black : Brushes.DarkRed;
+            input.Foreground = valid ? Brushes.White : Brushes.LightSalmon;
             apply.IsEnabled = valid && meters != dockingViewRange;
         }
         void Commit(int meters)
@@ -320,33 +323,34 @@ internal sealed partial class MfdDisplayWindow
         if (inspectRock != null) inspectRock.IsEnabled=groundRadar.CanInspect;
         if (asteroidControls != null)
             asteroidControls.Visibility = grid != null && grid == currentGrid && sample is { Altitude:null, Range:>0 } &&
-                !groundRadar.IsDockingCameraActive && !TopoManualDockingActive ? Visibility.Visible : Visibility.Collapsed;
+                (!groundRadar.IsDockingCameraActive || TopoManualDockingActive) ? Visibility.Visible : Visibility.Collapsed;
         safeZoneLabel.Visibility = grid != null && grid == currentGrid && groundRadar.InSafeZone
             ? Visibility.Visible : Visibility.Collapsed;
     }
 }
 
-internal sealed record DockingCameraView(double Yaw, double Pitch, double Zoom);
+internal sealed record DockingCameraView(double Yaw, double Pitch, double Zoom, ViewPan Pan = default);
 
 internal sealed partial class GroundRadarView : FrameworkElement
 {
-    internal sealed record Target(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id);
+    internal sealed record Target(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id, float? OreFraction = null);
     internal sealed record StaticShape(Vertex[] Corners, Vertex[] Connectors, Vertex[][]? Parts = null,
-        Vertex[][]? DockingParts = null, bool Mobile = false);
+        Vertex[][]? DockingParts = null, bool Mobile = false, bool Partial = false);
     internal sealed record Snapshot(double? Altitude, int Size, double Range, double?[] Heights,
         Target[] Contacts, double ShipX, double ShipY, double Heading = 0, double Pitch = 0,
         double Roll = 0, double GroundElevation = 0, long PatchId = 0, StaticShape[]? StaticGrids = null,
         DockingSnapshot? Docking = null, Vertex[][]? SpaceVoxels = null, bool InSafeZone = false,
-        FlightReadout? Flight = null, Rock[]? Asteroids = null);
+        FlightReadout? Flight = null, Rock[]? Asteroids = null, Ocs.Lcd.TopoShip? ShipModel = null);
     internal sealed record ScanPoint(double X,double Y,double Z)
     {
         internal bool Valid => double.IsFinite(X) && double.IsFinite(Y) && double.IsFinite(Z);
     }
     internal sealed record Rock(float[] Points, int[] Indices, bool Partial = false, string? Body = null, ScanPoint? Marker = null);
-    internal sealed record FlightReadout(double PitchDegrees, double? BankDegrees, double? Speed, double? Altitude);
+    internal sealed record FlightReadout(double PitchDegrees, double? BankDegrees, double? Speed, double? Altitude, double? GravityG = null);
     internal bool InSafeZone => latest?.InSafeZone == true;
     internal sealed record DockingSnapshot(int Range, StaticShape[] Grids, Vertex[][] ShipParts,
-        Vertex[] ShipBounds, Vertex? ShipConnector, Vertex? TargetConnector, bool Automatic = true, Vertex[][]? Voxels = null);
+        Vertex[] ShipBounds, Vertex? ShipConnector, Vertex? TargetConnector, bool Automatic = true, Vertex[][]? Voxels = null,
+        Vertex? RockOrigin = null, double RockRadius = 0, bool PartialHull = false);
 
     private static readonly Brush[] Palette =
     [
@@ -361,7 +365,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
     private static readonly Pen OpeningLeader = Line("#FF7D87", 1.1);
     private static readonly Pen MarkerOutline = new(Brushes.Black, 1.5);
     private static readonly Pen StaticEdge = Line("#D9EBFF", 1);
-    private static readonly Pen HeightGuide = Line("#D8FFE091", 1.2);
+    private static readonly Pen HeightGuide = Line("#EAB3D4FF", 1.2);
     private static readonly Pen MobileEdge = Line("#B2FFEF", 1);
     private static readonly Brush[] HullFaces = [Paint("#81BBE5"), Paint("#649BC4"), Paint("#3E719A")];
     private static readonly Brush[] StationFaces = [Paint("#A9C4E1"), Paint("#829FC2"), Paint("#546D90")];
@@ -401,12 +405,15 @@ internal sealed partial class GroundRadarView : FrameworkElement
     private int dockingRange;
     private const int DockingHoldMilliseconds = 1500;
     private DockingSnapshot? dockingFrame;
+    private Snapshot? dockingMap;
     private static readonly double DefaultDockingPitch = Math.Atan2(.56, .78);
     private double dockingYaw;
     private double dockingPitch = DefaultDockingPitch;
     private double dockingZoom = 1;
     private DockingCameraView defaultDockingCamera = new(0, DefaultDockingPitch, 1);
-    internal DockingCameraView DockingCamera => new(dockingYaw, dockingPitch, dockingZoom);
+    private ViewPan dockingPan;
+    private bool panning;
+    internal DockingCameraView DockingCamera => new(dockingYaw, dockingPitch, dockingZoom, dockingPan);
     internal event Action<bool>? DockingActiveChanged;
     private WpfPoint? orbitPointer;
     private WpfPoint orbitStart;
@@ -439,6 +446,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
     {
         bool hadFrame = dockingFrame != null;
         dockingFrame = null;
+        dockingMap = null;
         hullCache = null;
         dockingSceneCache = null;
         if (hadFrame) DockingActiveChanged?.Invoke(false);
@@ -448,7 +456,9 @@ internal sealed partial class GroundRadarView : FrameworkElement
 
     internal void ResetDockingCamera()
     {
-        (dockingYaw, dockingPitch, dockingZoom) = defaultDockingCamera;
+        dockFocus=null;
+        orbitPivot=null;
+        (dockingYaw, dockingPitch, dockingZoom, dockingPan) = defaultDockingCamera;
         InvalidateVisual();
     }
 
@@ -457,7 +467,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
         defaultDockingCamera = view is { } saved &&
             double.IsFinite(saved.Yaw) && double.IsFinite(saved.Pitch) && double.IsFinite(saved.Zoom)
             ? new(Math.IEEERemainder(saved.Yaw, 2 * Math.PI), Math.Clamp(saved.Pitch, -Math.PI / 2, Math.PI / 2),
-                Math.Clamp(saved.Zoom, .25, 16))
+                Math.Clamp(saved.Zoom, .25, 64),saved.Pan)
             : new(0, DefaultDockingPitch, 1);
         ResetDockingCamera();
     }
@@ -465,51 +475,114 @@ internal sealed partial class GroundRadarView : FrameworkElement
     internal void MoveDockingCamera(double yaw, double pitch)
     {
         if (!DockingActive) return;
+        var frame=dockingFrame!;
+        var before=DockingProjection(frame);
+        var focus=dockFocus??new WpfPoint(ActualWidth/2,30+Math.Max(1,ActualHeight-56)/2);
+        if (dockingPan!=default || dockingZoom>1 || dockFocus.HasValue)
+            orbitPivot ??= PickFocus(focus,before,dockingPan.Offset(RenderSize,dockingZoom),frame,null);
         dockingYaw = Math.IEEERemainder(dockingYaw + yaw, 2 * Math.PI);
         dockingPitch = Math.Clamp(dockingPitch + pitch, -Math.PI / 2, Math.PI / 2);
+        if (orbitPivot is { } point) dockingPan=DockingProjection(frame).CenterOn(point,focus,RenderSize,dockingZoom);
+        if (!IsMouseCaptured) orbitPivot=null;
         InvalidateVisual();
     }
 
-    protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
+    protected override void OnMouseDown(MouseButtonEventArgs e)
     {
-        base.OnMouseLeftButtonDown(e);
+        base.OnMouseDown(e);
+        if (IsMouseCaptured || e.ChangedButton is not (MouseButton.Left or MouseButton.Right)) return;
         if (!DockingActive && (latest == null || ManualDocking && dockingRange > 0)) return;
         if (!CaptureMouse()) return;
         draggingMap = !DockingActive;
         dragOrigin = draggingMap ? orbit : null;
         orbitPointer = orbitStart = e.GetPosition(this);
-        resetOnClick = e.ClickCount == 2;
-        Cursor = Cursors.SizeAll;
+        panning = e.ChangedButton == MouseButton.Right;
+        resetOnClick = !panning && e.ClickCount == 2;
+        orbitPivot=null;
+        Cursor = panning ? Cursors.SizeAll : Cursors.Hand;
         e.Handled = true;
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (!DockingActive) return;
-        dockingZoom = Math.Clamp(dockingZoom * Math.Pow(1.18, e.Delta / 120d), .25, 16);
-        InvalidateVisual();
-        e.Handled = true;
+        if (e.Delta != 0 && ZoomCamera(e.Delta,e.GetPosition(this))) e.Handled = true;
+    }
+
+    internal bool ZoomCamera(int delta, WpfPoint? mouse=null)
+    {
+        double factor = ViewPan.Wheel(delta);
+        if (DockingActive)
+        {
+            var before=DockingProjection(dockingFrame!);
+            var offset=dockingPan.Offset(RenderSize,dockingZoom);
+            double next=Math.Clamp(dockingZoom*factor,.25,64);
+            if (next==dockingZoom) return true;
+            dockingZoom=next;
+            if (mouse is { } at && before.Scale>0)
+                dockingPan=DockingProjection(dockingFrame!).CenterOn(before.Pick(at,offset,0),at,RenderSize,next);
+            dockFocus=next>1 ? mouse : null;
+            orbitPivot=null;
+            InvalidateVisual();
+        }
+        else
+        {
+            if (latest == null || ManualDocking && dockingRange > 0) return false;
+            var previous = orbit;
+            double next=Math.Clamp(orbit.Zoom*factor,.25,64);
+            if (next==orbit.Zoom) return true;
+            var pan=mouse is { } at ? orbit.Pan.ZoomAt(at,MapCenter,RenderSize,orbit.Zoom,next) : orbit.Pan;
+            SetTopoOrbit(orbit with { Zoom=next, Pan=pan });
+            mapFocus=next>1 ? mouse : null;
+            orbitPivot=null;
+            if (orbit != previous && !draggingMap) TopoOrbitEnded?.Invoke(false);
+        }
+        return true;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
         if (orbitPointer is not { } previous || !IsMouseCaptured) return;
+        if (ViewPan.Released(e,panning)) { ReleaseMouseCapture(); return; }
         var current = e.GetPosition(this);
         if (resetOnClick && (current - orbitStart).LengthSquared < 16) return;
         resetOnClick = false;
         var delta = current - previous;
         orbitPointer = current;
-        if (draggingMap) MoveTopoOrbit(delta.X * .012,delta.Y * .012);
+        if (panning) PanBy(delta,draggingMap);
+        else if (draggingMap) MoveTopoOrbit(delta.X * .012,delta.Y * .012);
         else MoveDockingCamera(delta.X * .012, delta.Y * .012);
         e.Handled = true;
     }
 
-    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    internal void PanBy(Vector delta, bool map)
     {
-        base.OnMouseLeftButtonUp(e);
-        if (orbitPointer == null) return;
+        orbitPivot=null;
+        if (map)
+        {
+            mapFocus=null;
+            SetTopoOrbit(orbit with { Pan = orbit.Pan.Move(delta,RenderSize,orbit.Zoom) });
+        }
+        else
+        {
+            dockFocus=null;
+            dockingPan = dockingPan.Move(delta,RenderSize,dockingZoom);
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnMouseUp(MouseButtonEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (orbitPointer == null || e.ChangedButton!=(panning ? MouseButton.Right : MouseButton.Left)) return;
+        if (resetOnClick && InspectRequested != null && PickRock(e.GetPosition(this)) is { } key)
+        {
+            ReleaseMouseCapture();
+            e.Handled = true;
+            InspectRequested(key);
+            return;
+        }
         if (resetOnClick)
         {
             if (draggingMap) { dragOrigin = null; TopoOrbitEnded?.Invoke(true); }
@@ -523,6 +596,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
     {
         base.OnLostMouseCapture(e);
         orbitPointer = null;
+        orbitPivot=null;
         Cursor = null;
         bool save = draggingMap && dragOrigin != null && dragOrigin != orbit;
         draggingMap = false;
@@ -572,6 +646,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
                 {
                     bool wasActive = DockingActive;
                     dockingFrame = docking;
+                    dockingMap = docking.RockOrigin != null ? latest : null;
                     lastDockingFrame = Environment.TickCount64;
                     if (!wasActive) DockingActiveChanged?.Invoke(true);
                 }
@@ -659,6 +734,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
     {
         base.OnRender(drawing);
         drawing.DrawRectangle(MfdDisplayWindow.Surface, null, new Rect(RenderSize));
+        renderedRocks=null;
         if (DockingActive)
         {
             DrawDocking(drawing);
@@ -679,8 +755,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
 
     private void DrawMap(DrawingContext drawing)
     {
-        if (latest is { Altitude: null, Range: > 0 } space && (space.SpaceVoxels is { Length: > 0 } ||
-            space.StaticGrids is { Length: > 0 } || space.Asteroids is { Length: > 0 } || space.Contacts.Any(Visible)))
+        if (latest is { Altitude: null, Range: > 0 } space)
         {
             DrawSpaceVoxels(drawing, space);
             return;
@@ -693,26 +768,9 @@ internal sealed partial class GroundRadarView : FrameworkElement
         }
         double transition = terrainOpacity * terrainOpacity * (3 - 2 * terrainOpacity);
         drawing.PushOpacity(transition);
-        var known = data.Heights.OfType<double>().Where(double.IsFinite).ToArray();
-        double minimum = known.Length > 0 ? known.Min() : 0;
-        double maximum = known.Length > 0 ? known.Max() : 0;
-        double center = (maximum + minimum) / 2;
-        double relief = Math.Max(140, maximum - minimum);
-        double headingSin = Math.Sin(pose.Heading+orbit.Yaw), headingCos = Math.Cos(pose.Heading+orbit.Yaw);
-        double bank = Math.Clamp(pose.Roll, -.8, .8) * .14;
-        double shipElevation = data.GroundElevation + pose.Altitude;
-        double tilt = Math.Clamp(PlanetTilt+orbit.Tilt, .34, Math.PI/2);
-        double depth = Math.Clamp(Math.Sin(tilt) + Math.Clamp(pose.Pitch,-.8,.8)*.09, .30, 1);
-        double lift = ActualHeight * .46 * Math.Cos(tilt) / Math.Max(relief, Math.Abs(shipElevation - center));
-        WpfPoint Position(Vertex point, double scale)
-        {
-            double dx = point.X - pose.X, dy = point.Y - pose.Y;
-            double across = dx * headingCos - dy * headingSin;
-            double ahead = dx * headingSin + dy * headingCos;
-            double screenX = across * scale;
-            double screenY = -ahead * scale * depth - (point.Elevation - center) * lift;
-            return new(ActualWidth / 2 + screenX - screenY * bank, ActualHeight * .47 + screenY + screenX * bank);
-        }
+        var view=PlanetView(data,orbit);
+        var (center,relief,headingSin,headingCos,bank,shipElevation,tilt,depth,lift,pan)=view;
+        WpfPoint Position(Vertex point,double scale) => PlanetPosition(point,scale,view);
         double horizontal = reliefSurface.Draw(drawing, RenderSize, data, pose, orbit, center, relief, lift, depth, Position);
         WpfPoint Project(Vertex point) => Position(point, horizontal);
         foreach (var target in data.Contacts ?? [])
@@ -734,13 +792,11 @@ internal sealed partial class GroundRadarView : FrameworkElement
             drawing.DrawEllipse(brush, MarkerOutline, point, 4, 4);
         }
         double pulse = Environment.TickCount64 % 1600 / 1600d;
+        double Depth(Vertex p) => ((p.X-pose.X)*headingSin + (p.Y-pose.Y)*headingCos) *
+            data.Range * Math.Cos(tilt) - (p.Elevation-center)*depth;
         foreach (var grid in data.StaticGrids ?? [])
         {
-            var parts = grid.Parts is { Length: > 0 } wideParts ? wideParts : [grid.Corners];
-            foreach (var part in parts)
-            {
-                DrawMapBlock(drawing, grid, part, Project, data.Range);
-            }
+            DrawMapGrid(drawing, grid, Project, Depth, data.Range);
             DrawSmallGrid(drawing, grid, Project);
             foreach (var connector in grid.Connectors)
             {
@@ -755,7 +811,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
             drawing.DrawLine(HeightGuide, ship, footprint);
             drawing.DrawEllipse(ShipOutline.Brush, HeightGuide, footprint, 4, 2.5);
         }
-        DrawShipMarker(drawing, ship, depth, bank);
+        DrawShipMarker(drawing, ship, tilt, latest?.Flight);
         DrawLegend(drawing, center, relief);
         drawing.Pop();
         DrawMapTitle(drawing);
@@ -764,6 +820,16 @@ internal sealed partial class GroundRadarView : FrameworkElement
 
     internal int AsteroidStyle { get; set; }
     private readonly Ocs.Lcd.RockRaster rockRaster = new();
+    private Rock[]? renderedRocks;
+    internal Action<string?>? InspectRequested { get; set; }
+
+    internal string? PickRock(WpfPoint point)
+    {
+        if (renderedRocks == null || ActualWidth <= 0 || ActualHeight <= 0 ||
+            point.Y < 29 || point.Y > ActualHeight-24) return null;
+        int id = rockRaster.Pick(point.X/ActualWidth,point.Y/ActualHeight);
+        return (uint)id < renderedRocks.Length ? RockKey(renderedRocks[id], id) : null;
+    }
     private System.Windows.Media.Imaging.WriteableBitmap? rockImage;
     private static readonly Brush OreInk=Paint("#76FFAD"), OreHalo=Paint("#3570FF93");
     private static readonly Pen OreRing=Line("#99FFC3",1.4);
@@ -771,19 +837,62 @@ internal sealed partial class GroundRadarView : FrameworkElement
     private static readonly Pen SampleRing=Line("#FFBF62",1.4);
 
     private void DrawAsteroids(DrawingContext drawing, Snapshot space, WpfPoint origin,
-        double scale, double limit, double angle)
+        double scale, double limit, double angle, bool docking = false)
     {
         if (space.Asteroids is not { Length:>0 } rocks || ActualWidth<1 || ActualHeight<1) return;
-        double ratio=Math.Min(1,900/Math.Max(ActualWidth,ActualHeight));
+        double ratio=Math.Min(VisualTreeHelper.GetDpi(this).DpiScaleX,
+            (docking ? 1600 : 1280)/Math.Max(ActualWidth,ActualHeight));
         int w=Math.Max(1,(int)Math.Round(ActualWidth*ratio)),h=Math.Max(1,(int)Math.Round(ActualHeight*ratio));
-        rockRaster.Begin(w,h,origin.X*ratio,origin.Y*ratio,scale*ratio,limit,orbit.Yaw,angle,AsteroidStyle);
-        foreach (var rock in rocks)
-            if (rock is { Points:not null, Indices:not null })
-                rockRaster.Add(rock.Points,rock.Indices,space.Range,rock.Partial);
+        rockRaster.Begin(w,h,origin.X*ratio,origin.Y*ratio,scale*ratio,limit,docking ? dockingYaw : orbit.Yaw,angle,AsteroidStyle,enablePicking:true);
+        renderedRocks=rocks;
+        for (int i=0;i<rocks.Length;i++)
+            if (rocks[i] is { Points:not null, Indices:not null } rock)
+                rockRaster.Add(rock.Points,rock.Indices,space.Range,rock.Partial,i);
         if (rockImage==null || rockImage.PixelWidth!=w || rockImage.PixelHeight!=h)
             rockImage=new(w,h,96,96,PixelFormats.Bgra32,null);
         rockImage.WritePixels(new Int32Rect(0,0,w,h),rockRaster.Pixels,w*4,0);
         drawing.DrawImage(rockImage,new Rect(RenderSize));
+        if (highlightedScan is not { } scan) return;
+        for (int id=0;id<rocks.Length;id++)
+        {
+            if (RockKey(rocks[id],id)!=scan.Key) continue;
+            if (rockRaster.VisibleBounds(id) is { } bounds)
+            {
+                double dx=ActualWidth/w,dy=ActualHeight/h;
+                DrawScanRing(drawing,new Rect(bounds.X*dx,bounds.Y*dy,bounds.Width*dx,bounds.Height*dy),scan.Number);
+            }
+            break;
+        }
+    }
+
+    private static readonly Pen ScanEdge=Line("#061622",4), ScanRim=Line("#52EBFF",1.6);
+    private static readonly Brush ScanTag=Paint("#061622"), ScanInk=Paint("#86F4FF");
+
+    private void DrawScanRing(DrawingContext drawing,Rect rock,int number)
+    {
+        var center=new WpfPoint(rock.X+rock.Width/2,rock.Y+rock.Height/2);
+        double rx=Math.Max(12,rock.Width*.59+6),ry=Math.Max(12,rock.Height*.59+6);
+        void Ring(Pen stroke)
+        {
+            drawing.DrawEllipse(null,stroke,center,rx,ry);
+            for (int side=-1;side<=1;side+=2)
+            {
+                drawing.DrawLine(stroke,center+new Vector(side*(rx-3),0),center+new Vector(side*(rx+5),0));
+                drawing.DrawLine(stroke,center+new Vector(0,side*(ry-3)),center+new Vector(0,side*(ry+5)));
+            }
+        }
+        Ring(ScanEdge);
+        Ring(ScanRim);
+        var label=new FormattedText($"Scan {number}", CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+            new Typeface("Segoe UI Semibold"),12,ScanInk,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        double width=label.Width+14,height=label.Height+4;
+        if (ActualWidth<width+8 || ActualHeight<height+56) return;
+        double x=Math.Clamp(center.X-width/2,4,ActualWidth-width-4);
+        double y=center.Y-ry-height-7;
+        if (y<29) y=center.Y+ry+7;
+        y=Math.Clamp(y,29,ActualHeight-height-24);
+        drawing.DrawRoundedRectangle(ScanTag,ScanRim,new Rect(x,y,width,height),4,4);
+        drawing.DrawText(label,new WpfPoint(x+7,y+2));
     }
 
     private void DrawDeposits(DrawingContext drawing, Snapshot space, Func<Vertex,WpfPoint> project, double limit)
@@ -819,14 +928,17 @@ internal sealed partial class GroundRadarView : FrameworkElement
     private void DrawSpaceVoxels(DrawingContext drawing, Snapshot space)
     {
         double limit = Math.Min(altitudeLimit, space.Range);
-        double scale = Math.Max(1, Math.Min(ActualWidth - 24, ActualHeight - 55)) / (2.05 * limit);
-        var origin = new WpfPoint(ActualWidth / 2, ActualHeight * .52);
-        double angle = Math.Clamp(SpaceTilt+orbit.Tilt,-Math.PI/2,Math.PI/2);
+        var view=SpaceProjection(space,orbit);
+        double scale=view.Scale;
+        var origin=view.Origin+orbit.Pan.Offset(RenderSize,orbit.Zoom);
+        double angle=view.Pitch;
         double sn = Math.Sin(orbit.Yaw), cs = Math.Cos(orbit.Yaw), sp = Math.Sin(angle), cp = Math.Cos(angle);
         double Ahead(Vertex v) => (v.X*sn + v.Y*cs)*space.Range;
         double Depth(Vertex v) => Ahead(v)*cp - v.Elevation*sp;
         WpfPoint Project(Vertex v) => origin + new Vector((v.X*cs-v.Y*sn)*space.Range,
             -Ahead(v)*sp - v.Elevation*cp) * scale;
+        if (orbit.Zoom<=1.05)
+            drawing.DrawEllipse(null,RangeRim,origin,limit*scale,Math.Max(.5,Math.Abs(sp)*limit*scale));
         DrawAsteroids(drawing,space,origin,scale,limit,angle);
         if (space.SpaceVoxels is { Length:>0 } fallback)
             DrawVoxelSurfaces(drawing, limit>=space.Range ? fallback : fallback.Where(face=>face.All(v=>
@@ -834,14 +946,13 @@ internal sealed partial class GroundRadarView : FrameworkElement
         double pulse = Environment.TickCount64 % 1600 / 1600d;
         foreach (var grid in space.StaticGrids ?? [])
         {
-            foreach (var part in grid.Parts is { Length: > 0 } parts ? parts : [grid.Corners])
-                DrawMapBlock(drawing, grid, part, Project, space.Range);
+            DrawMapGrid(drawing, grid, Project, Depth, space.Range);
             DrawSmallGrid(drawing, grid, Project);
             foreach (var connector in grid.Connectors) DrawConnector(drawing, Project(connector), pulse);
         }
         DrawDeposits(drawing,space,Project,limit);
-        DrawShipMarker(drawing,origin,sp,0);
-        DrawText(drawing, "Topo Radar · Space", new WpfPoint(10, 8), MfdDisplayWindow.Accent);
+        DrawShipMarker(drawing,origin,angle,null);
+        DrawMapTitle(drawing,limit);
         string info = space.Asteroids is { Length: > 0 } && float.IsFinite(rockRaster.Closest)
             ? $"Nearest surface ≈ {rockRaster.Closest:N0} m" : "Space scan";
         if (space.Asteroids is {Length:>0} scans && float.IsFinite(rockRaster.Closest))
@@ -853,11 +964,12 @@ internal sealed partial class GroundRadarView : FrameworkElement
         DrawText(drawing, info, new WpfPoint(10, ActualHeight-22), MfdDisplayWindow.Ink);
         if (ActualWidth>340)
         {
-            double step=limit/3;
-            step=step>=1000 ? Math.Floor(step/500)*500 : step>=100 ? Math.Floor(step/100)*100 : 25;
+            double desired = Math.Min(limit, Math.Min(80, ActualWidth * .2) / scale);
+            double unit = Math.Pow(10, Math.Floor(Math.Log10(desired)));
+            double step = desired >= limit ? limit : unit * (desired / unit >= 5 ? 5 : desired / unit >= 2 ? 2 : 1);
             var edge=new WpfPoint(ActualWidth-12,ActualHeight-8);
             drawing.DrawLine(MajorContour,edge-new Vector(step*scale,0),edge);
-            DrawText(drawing, $"{step:N0} m",edge-new Vector(Math.Max(52,step*scale),18),MfdDisplayWindow.Ink);
+            DrawText(drawing, RangeText(step),edge-new Vector(Math.Max(52,step*scale),18),MfdDisplayWindow.Ink);
         }
     }
 
@@ -870,46 +982,45 @@ internal sealed partial class GroundRadarView : FrameworkElement
                 new WpfPoint(outline.Average(p => p.X), outline.Average(p => p.Y)), 3, 3);
     }
 
-    private static void DrawMapBlock(DrawingContext drawing, StaticShape grid, Vertex[] part,
-        Func<Vertex, WpfPoint> project, double range)
+    private static void DrawMapGrid(DrawingContext drawing, StaticShape grid,
+        Func<Vertex, WpfPoint> project, Func<Vertex, double> depth, double range)
     {
-        var faces = grid.Mobile ? MobileFaces : StationFaces;
-        DrawGridPart(drawing, part, project, faces[0], grid.Mobile ? MobileEdge : StaticEdge, faces, range);
+        var shades = grid.Mobile ? MobileFaces : StationFaces;
+        if (grid.Parts is not { Length: > 0 } parts)
+        {
+            DrawBlock(drawing, grid.Corners, project, shades[1], grid.Mobile ? MobileEdge : StaticEdge);
+            return;
+        }
+        // Shade actual faces, without drawing the edges of every merged block.
+        foreach (var part in parts.Where(p => p.Length is 3 or 8).OrderByDescending(p => p.Average(depth)))
+        {
+            if (part.Length == 8) DrawDockingBlock(drawing, part, project, depth, shades);
+            else DrawGridPart(drawing, part, project, shades, range);
+        }
     }
 
     private void DrawDocking(DrawingContext drawing)
     {
         if (dockingFrame is not { Range: > 0 } frame) return;
-        string hullStatus = frame.ShipParts.Length == 0 ? " · Hull estimate" : "";
-        DrawText(drawing, $"Topo Radar · Docking View · {dockingRange} m{hullStatus}", new WpfPoint(10, 8), MfdDisplayWindow.Accent);
-        double width = Math.Max(1, ActualWidth - 24);
-        double height = Math.Max(1, ActualHeight - 56);
-        double yawCos = Math.Cos(dockingYaw), yawSin = Math.Sin(dockingYaw);
-        double pitchCos = Math.Cos(dockingPitch), pitchSin = Math.Sin(dockingPitch);
-        double Ahead(Vertex vertex) => (vertex.X * yawSin + vertex.Y * yawCos) * frame.Range;
-        double Depth(Vertex vertex) => Ahead(vertex) * pitchCos - vertex.Elevation * pitchSin;
-        Vector Offset(Vertex vertex) => new((vertex.X * yawCos - vertex.Y * yawSin) * frame.Range,
-            -Ahead(vertex) * pitchSin - vertex.Elevation * pitchCos);
-
+        string hullStatus = frame.ShipParts.Length == 0 ? " · Hull estimate" :
+            frame.PartialHull || frame.Grids.Any(grid => grid.Partial) ? " · Partial grid" : "";
+        DrawText(drawing, $"Topo Radar · Docking View · {dockingRange} m · {dockingZoom:0.##}×{hullStatus}", new WpfPoint(10, 8), MfdDisplayWindow.Accent);
+        var view=DockingProjection(frame);
+        double scale=view.Scale;
         var voxels = frame.Voxels ?? [];
-        // Docking range is measured between ports, not from the center of the ship.
-        // A bow or stern connector can put the target outside the nominal camera.
-        var extent = frame.ShipBounds.Concat(new[] { frame.ShipConnector, frame.TargetConnector }.OfType<Vertex>())
-            .Select(Offset).ToArray();
-        double halfWidth = Math.Max(1, extent.Select(point => Math.Abs(point.X)).DefaultIfEmpty().Max());
-        double halfHeight = Math.Max(1, extent.Select(point => Math.Abs(point.Y)).DefaultIfEmpty().Max());
-        double nominalRadius = frame.Range;
-        double scale = Math.Min(Math.Min(width, height) / (2 * nominalRadius) * dockingZoom,
-            Math.Min(width / (2.2 * halfWidth), height / (2.2 * halfHeight)));
-        var origin = new WpfPoint(ActualWidth / 2, 30 + height / 2);
-        WpfPoint Project(Vertex vertex) => origin + Offset(vertex) * scale;
+        var offset=dockingPan.Offset(RenderSize,dockingZoom);
+        double Depth(Vertex vertex) => CameraDepth(vertex,frame.Range,view);
+        WpfPoint Project(Vertex vertex) => view.Project(Local(vertex,frame.Range))+offset;
 
         drawing.PushClip(new RectangleGeometry(new Rect(0, 27, ActualWidth, Math.Max(0, ActualHeight - 27))));
+        if (frame.RockOrigin is { } seat && dockingMap is { } map)
+            DrawAsteroids(drawing, map, Project(seat), scale, Math.Min(frame.RockRadius, altitudeLimit), dockingPitch, docking: true);
         var camera = DockingCamera;
         if (dockingSceneCache is not { } scene || !ReferenceEquals(scene.Frame, frame) ||
             scene.Size != RenderSize || scene.Camera != camera)
         {
             var stationScene = new DrawingGroup();
+            RenderOptions.SetEdgeMode(stationScene, EdgeMode.Aliased);
             var structures = frame.Grids.SelectMany(grid => grid.DockingParts is { Length: > 0 } detailed ? detailed :
                     grid.Parts is { Length: > 0 } coarse ? coarse : [grid.Corners],
                 (grid, part) => (Part: part, Terrain: false, grid.Mobile)).Where(item => item.Part.Length is 3 or 8);
@@ -924,7 +1035,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
                     var shades = mobile ? MobileFaces : StationFaces;
                     if (terrain) DrawVoxelSurface(layer, part, Project, low, relief);
                     else if (part.Length == 8) DrawDockingBlock(layer, part, Project, Depth, shades);
-                    else DrawGridPart(layer, part, Project, shades[1], null, shades, frame.Range);
+                    else DrawGridPart(layer, part, Project, shades, frame.Range);
                 }
             }
             stationScene.Freeze();
@@ -939,11 +1050,12 @@ internal sealed partial class GroundRadarView : FrameworkElement
             {
                 var parts = frame.ShipParts.Length > 0 ? frame.ShipParts : [frame.ShipBounds];
                 var faces = new DrawingGroup();
+                RenderOptions.SetEdgeMode(faces, EdgeMode.Aliased);
                 using (var layer = faces.Open())
                     foreach (var part in parts.OrderByDescending(part => part.Average(Depth)))
                     {
                         if (part.Length == 8) DrawDockingBlock(layer, part, Project, Depth, HullFaces);
-                        else DrawGridPart(layer, part, Project, HullFaces[1], null, HullFaces, frame.Range);
+                        else DrawGridPart(layer, part, Project, HullFaces, frame.Range);
                     }
                 faces.Freeze();
                 // Detailed hulls already have shaded edges. Avoid a costly polygon union on the UI thread.
@@ -970,7 +1082,8 @@ internal sealed partial class GroundRadarView : FrameworkElement
         if (frame.TargetConnector is { } target) DrawConnector(drawing, Project(target), pulse);
         if (frame.ShipConnector is { } ship) DrawConnector(drawing, Project(ship), (pulse + .5) % 1, true);
         drawing.Pop();
-        DrawText(drawing, "Drag to orbit · Scroll to zoom · Double-click to reset", new WpfPoint(10, ActualHeight - 20), MfdDisplayWindow.Ink);
+        DrawText(drawing, renderedRocks == null ? "Drag to orbit · Right-drag to pan · Scroll to zoom" :
+            "Scroll to zoom · Double-click a rock for Detail Scan", new WpfPoint(10, ActualHeight - 20), MfdDisplayWindow.Ink);
     }
 
     private static void DrawVoxelSurfaces(DrawingContext drawing, Vertex[][] faces, Func<Vertex, WpfPoint> project,
@@ -1076,12 +1189,23 @@ internal sealed partial class GroundRadarView : FrameworkElement
             Docking: new DockingSnapshot(250, [], [], [], null, null))).Deserialize<Snapshot>();
         var now = DateTimeOffset.UtcNow;
         radar.Update(data, now);
+        if (!radar.ZoomCamera(120) || radar.DockingCamera.Zoom <= 1 || radar.Orbit.Zoom != 1)
+            throw new InvalidOperationException("Docking wheel zoom affected the map.");
         radar.MoveDockingCamera(.4, -.15);
         var orbit = radar.DockingCamera;
         radar.ClearDocking();
         radar.Update(data, now.AddMilliseconds(1500));
         if (radar.DockingCamera != orbit)
             throw new InvalidOperationException("Resuming docking telemetry reset the camera orbit.");
+        radar.ClearDocking();
+        radar.ZoomCamera(120);
+        radar.MoveTopoOrbit(.5,-.2);
+        if (radar.Orbit.Zoom <= 1 || radar.DockingCamera != orbit)
+            throw new InvalidOperationException("Map orbit or wheel zoom affected the wrong camera.");
+        radar.ZoomCamera(-120);
+        if (Math.Abs(radar.Orbit.Zoom - 1) > 1e-9 ||
+            TopoOrbit.Normalize(JsonSerializer.Deserialize<TopoOrbit>("{}")).Zoom != 1)
+            throw new InvalidOperationException("Old Topo views should start at the original scale.");
     }
 
     private static void AppendBox(StreamGeometryContext path, Vertex[] part, Func<Vertex, WpfPoint> project)
@@ -1098,7 +1222,7 @@ internal sealed partial class GroundRadarView : FrameworkElement
     }
 
     private static void DrawGridPart(DrawingContext drawing, Vertex[] part, Func<Vertex, WpfPoint> project,
-        Brush fill, Pen? edge, Brush[] shades, double range)
+        Brush[] shades, double range)
     {
         if (part.Length == 3)
         {
@@ -1111,19 +1235,25 @@ internal sealed partial class GroundRadarView : FrameworkElement
             drawing.DrawGeometry(shades[light >= .72f ? 0 : light >= .36f ? 1 : 2], null,
                 Triangle(project(part[0]), project(part[1]), project(part[2])));
         }
-        else if (part.Length == 8 && edge != null) DrawBlock(drawing, part, project, fill, edge);
     }
 
     private static void DrawDockingBlock(DrawingContext drawing, Vertex[] part, Func<Vertex, WpfPoint> project,
         Func<Vertex, double> depth, Brush[] shades)
     {
-        var points = part.Select(project).ToArray();
-        var depths = part.Select(depth).ToArray();
-        double FaceDepth(int face) => BoxFaces[face].Average(index => depths[index]);
-        var visible = Enumerable.Range(0, 3)
-            .Select(axis => FaceDepth(2 * axis) < FaceDepth(2 * axis + 1) ? 2 * axis : 2 * axis + 1);
-        foreach (int face in visible.OrderByDescending(FaceDepth))
+        Span<WpfPoint> points = stackalloc WpfPoint[8];
+        Span<double> depths = stackalloc double[8];
+        for (int i = 0; i < 8; i++)
         {
+            points[i] = project(part[i]);
+            depths[i] = depth(part[i]);
+        }
+        // Orthographic projection. Three front faces share edges but do not
+        // overlap. Cull the opposite faces before creating any WPF geometry.
+        for (int axis = 0; axis < 6; axis += 2)
+        {
+            var pair = BoxFaces[axis];
+            int face = depths[pair[0]] + depths[pair[2]] <= depths[7-pair[0]] + depths[7-pair[2]]
+                ? axis : axis + 1;
             var indices = BoxFaces[face];
             if (Math.Abs(Vector.CrossProduct(points[indices[1]] - points[indices[0]],
                 points[indices[3]] - points[indices[0]])) < .15) continue;

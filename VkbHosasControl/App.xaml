@@ -6,6 +6,7 @@
   <ResourceDictionary.MergedDictionaries>
    <ResourceDictionary Source="OcsWindowChrome.xaml"/>
    <ResourceDictionary Source="OcsSelectors.xaml"/>
+   <ResourceDictionary Source="MfdScrollbars.xaml"/>
   </ResourceDictionary.MergedDictionaries>
   <SolidColorBrush x:Key="Shell" Color="#101722"/>
   <SolidColorBrush x:Key="Panel" Color="#182433"/>
@@ -13,7 +14,7 @@
   <SolidColorBrush x:Key="Text" Color="#E8F2FA"/>
   <SolidColorBrush x:Key="Muted" Color="#A0B5C9"/>
   <SolidColorBrush x:Key="Accent" Color="#72D6EF"/>
-  <SolidColorBrush x:Key="LightFieldText" Color="#000000"/>
+  <SolidColorBrush x:Key="Field" Color="#0C1825"/>
   <Style TargetType="Window">
    <EventSetter Event="Loaded" Handler="DialogLoaded"/>
   </Style>
@@ -24,8 +25,19 @@
    <Setter Property="Foreground" Value="{DynamicResource Text}"/>
   </Style>
   <Style TargetType="TextBox">
-   <Setter Property="Foreground" Value="{StaticResource LightFieldText}"/>
-   <Setter Property="Background" Value="White"/>
+   <Setter Property="Foreground" Value="{StaticResource Text}"/>
+   <Setter Property="Background" Value="{StaticResource Field}"/>
+   <Setter Property="BorderBrush" Value="#527592"/>
+   <Setter Property="CaretBrush" Value="{StaticResource Text}"/>
+   <Setter Property="SelectionBrush" Value="#448CB5"/>
+   <Setter Property="SelectionOpacity" Value="0.6"/>
+   <Style.Triggers>
+    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False">
+     <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+     <Setter Property="Background" Value="{StaticResource Panel}"/>
+    </Trigger>
+   </Style.Triggers>
   </Style>
   <Style TargetType="Button">
    <Setter Property="TextBlock.TextAlignment" Value="Center"/>
@@ -52,6 +64,28 @@
      </Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="ProjectCopyButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Content" Value="Copy to SE2"/>
+   <Setter Property="Padding" Value="14,7"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="IsEnabled" Value="False"/>
+   <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+   <Setter Property="ToolTipService.InitialShowDelay" Value="100"/>
+   <Style.Triggers>
+    <Trigger Property="IsEnabled" Value="True">
+     <Setter Property="Background" Value="#94E9B7"/>
+     <Setter Property="BorderBrush" Value="#BAF5D1"/>
+     <Setter Property="Foreground" Value="#092E24"/>
+    </Trigger>
+    <MultiTrigger>
+     <MultiTrigger.Conditions>
+      <Condition Property="IsEnabled" Value="True"/>
+      <Condition Property="IsMouseOver" Value="True"/>
+     </MultiTrigger.Conditions>
+     <Setter Property="Background" Value="#B6F6CE"/>
+    </MultiTrigger>
+   </Style.Triggers>
   </Style>
   <Style TargetType="ToolTip">
    <Setter Property="FontSize" Value="{DynamicResource ToolTipFontSize}"/>

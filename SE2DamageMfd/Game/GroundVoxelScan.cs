@@ -38,6 +38,7 @@ internal sealed class GroundVoxelScan
 
     internal void Reset()
     {
+        if (scanRange == 0) return;
         scanRange = 0;
         lastComplete = null;
         holdPrevious = false;
@@ -59,7 +60,7 @@ internal sealed class GroundVoxelScan
         if (range != scanRange || (position - origin).LengthSquared() > recenterDistance * recenterDistance)
         {
             if (range != scanRange) lastComplete = null;
-            holdPrevious = background && lastComplete != null;
+            holdPrevious = lastComplete != null;
             origin = position;
             orientation = view;
             scanRange = range;
@@ -70,6 +71,9 @@ internal sealed class GroundVoxelScan
         {
             if (!background)
             {
+                // Never triangulate across two sweeps from different poses.
+                holdPrevious = lastComplete != null;
+                Array.Clear(samples);
                 origin = position;
                 orientation = view;
             }
@@ -96,19 +100,14 @@ internal sealed class GroundVoxelScan
             if (cursor == samples.Length)
             {
                 restartAt = now + 500;
-                if (background)
-                {
-                    holdPrevious = false;
-                    lastComplete = samples.Any(point => point.HasValue) ? (Vector3D?[])samples.Clone() : null;
-                }
+                holdPrevious = false;
+                lastComplete = samples.Any(point => point.HasValue) ? (Vector3D?[])samples.Clone() : null;
             }
         }
 
-        var scan = samples;
-        if (background)
-            scan = holdPrevious && lastComplete is { } complete && complete.Any(point =>
+        var scan = holdPrevious && lastComplete is { } complete && complete.Any(point =>
                 point is { } hit && (hit - position).LengthSquared() <= range * range)
-                ? complete : (Vector3D?[])samples.Clone();
+                ? complete : background ? (Vector3D?[])samples.Clone() : samples;
         return BuildMesh;
 
         GroundStaticPoint[][] BuildMesh()
@@ -124,8 +123,21 @@ internal sealed class GroundVoxelScan
             for (int x = 0; x < size - 1; x++)
             {
                 int index = Index(side, x, y);
-                AddFace(index, index + 1, index + size);
-                AddFace(index + 1, index + size + 1, index + size);
+                int b = index + 1, c = index + size, d = index + size + 1;
+                // Choose a supported diagonal. Keep the same edge-length test
+                // so an isolated return cannot bridge two separate surfaces.
+                if (projected[index] != null && projected[d] != null &&
+                    (projected[b] == null || projected[c] == null ||
+                     (scan[index]!.Value-scan[d]!.Value).LengthSquared() < (scan[b]!.Value-scan[c]!.Value).LengthSquared()))
+                {
+                    AddFace(index,b,d);
+                    AddFace(index,d,c);
+                }
+                else
+                {
+                    AddFace(index,b,c);
+                    AddFace(b,d,c);
+                }
             }
             for (int i = 0; i < projected.Length; i++)
                 if (!used[i] && projected[i] is { } point) faces.Add([point]);

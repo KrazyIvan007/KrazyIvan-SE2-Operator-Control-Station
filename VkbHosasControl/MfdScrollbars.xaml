@@ -39,7 +39,7 @@
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type Thumb}">
                     <Border Background="Transparent">
-                        <Border x:Name="Grip" Margin="2" CornerRadius="2" Background="#468398"/>
+                        <Border x:Name="Grip" Margin="2" CornerRadius="2" Background="#508EA5"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
@@ -53,8 +53,54 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style TargetType="{x:Type Slider}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type Slider}">
+                    <Grid Background="Transparent" MinHeight="18" MinWidth="18">
+                        <Border x:Name="Rail" Background="#486981" Height="4" CornerRadius="2"/>
+                        <Track x:Name="PART_Track">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource MfdScrollPage}" Command="Slider.DecreaseLarge"/>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb x:Name="Handle" Width="13" Height="16" Background="#6CD7EE" Focusable="False">
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="Thumb">
+                                            <Border CornerRadius="3" BorderThickness="1" BorderBrush="#112F46" Background="{TemplateBinding Background}"/>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource MfdScrollPage}" Command="Slider.IncreaseLarge"/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Orientation" Value="Vertical">
+                            <Setter TargetName="Rail" Property="Height" Value="Auto"/>
+                            <Setter TargetName="Rail" Property="Width" Value="4"/>
+                            <Setter TargetName="Handle" Property="Width" Value="16"/>
+                            <Setter TargetName="Handle" Property="Height" Value="13"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Handle" Property="Background" Value="#B7F4FF"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter TargetName="Rail" Property="Background" Value="#71B1CC"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Handle" Property="Background" Value="#7892A6"/>
+                            <Setter TargetName="Rail" Property="Background" Value="#304357"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style TargetType="{x:Type ScrollBar}">
-        <Setter Property="Width" Value="9"/>
+        <Setter Property="Width" Value="13"/>
         <Setter Property="Background" Value="#142D38"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -85,7 +131,7 @@
         <Style.Triggers>
             <Trigger Property="Orientation" Value="Horizontal">
                 <Setter Property="Width" Value="Auto"/>
-                <Setter Property="Height" Value="9"/>
+                <Setter Property="Height" Value="13"/>
             </Trigger>
         </Style.Triggers>
     </Style>

@@ -17,15 +17,15 @@ namespace SE2DamageMfd.Game;
 
 internal sealed record GroundStaticPoint(double X, double Y, double Elevation);
 internal sealed record GroundStaticShape(GroundStaticPoint[] Corners, GroundStaticPoint[] Connectors,
-    GroundStaticPoint[][]? Parts = null, GroundStaticPoint[][]? DockingParts = null, bool Mobile = false);
+    GroundStaticPoint[][]? Parts = null, GroundStaticPoint[][]? DockingParts = null, bool Mobile = false, bool Partial = false);
 
 internal sealed class GroundStaticGrids
 {
     private const double ConnectorRange = 500;
     private sealed record Structure(CubeGridComponent Source, bool Mobile, WorldTransform Transform,
-        Vector3D Min, Vector3D Max, Vector3D[] Corners, Vector3D[] Connectors,
-        Vector3D[][]? Parts = null, Vector3D[][]? DockingParts = null);
+        Vector3D Min, Vector3D Max, Vector3D[] Corners, Vector3D[] Connectors, Detail Scan);
     private readonly Dictionary<int, Structure> structures = [];
+    private int cursor;
     private long nextScan;
     private int lastDockingRange;
     private double lastRange;
@@ -57,6 +57,7 @@ internal sealed class GroundStaticGrids
             lastOwnGrid = ownGridId;
             lastTarget = targetId;
             nextScan = now + (dockingRange > 0 ? 400 : 1500);
+            var previous = structures.ToDictionary();
             structures.Clear();
             var session = Sessions.Server ?? Sessions.Client;
             if (session == null) return [];
@@ -68,7 +69,15 @@ internal sealed class GroundStaticGrids
             if (targetGrid != null) Consider(targetGrid);
             foreach (var entity in session.GetEntitiesOfType<CubeGridComponent>())
             {
-                if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2) break;
+                if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 2)
+                {
+                    // A time slice ending early does not mean every remaining grid vanished.
+                    var seen = candidates.Select(c => c.Id).ToHashSet();
+                    foreach (var (id, old) in previous)
+                        if (!seen.Contains(id) && old.Source.Entity?.TryGet<CubeGridComponent>() == old.Source)
+                            Consider(old.Source);
+                    break;
+                }
                 if (entity.TryGet<CubeGridComponent>() is { } grid && grid != targetGrid) Consider(grid);
             }
 
@@ -84,7 +93,8 @@ internal sealed class GroundStaticGrids
                 double distance = DistanceSquared(origin, world, min, max);
                 if (id != targetId && distance > limit) return;
                 candidates.Add((id, distance, new(grid, motion == BodyArgs.Motion.Dynamic, world, min, max,
-                    Corners(world, min, max), [])));
+                    Corners(world, min, max), [], previous.TryGetValue(id, out var last) &&
+                    last.Source == grid ? last.Scan : new Detail())));
             }
             foreach (var item in candidates.OrderByDescending(g => g.Id == targetId).ThenBy(g => g.Distance).Take(32))
                 structures[item.Id] = item.Shape;
@@ -109,16 +119,23 @@ internal sealed class GroundStaticGrids
             {
                 var grid = structures[id];
                 if (markers.TryGetValue(id, out var points)) grid = grid with { Connectors = points.ToArray() };
-                if (Stopwatch.GetElapsedTime(started).TotalMilliseconds < (dockingRange > 0 ? 1.5 : 1))
-                {
-                    var storage = grid.Source.Entity.TryGet<BlockOctreeComponent>();
-                    grid = dockingRange > 0
-                        ? grid with { DockingParts = ReadDockingParts(storage, grid, ship, dockingRange, started) }
-                        : grid with { Parts = ReadParts(storage, grid, started) };
-                }
                 structures[id] = grid;
             }
         }
+        // Discovery and geometry have separate budgets. A busy connector list
+        // cannot starve the hull pass or replace its last complete snapshot.
+        var ordered = structures.Values.ToArray();
+        long slice = Stopwatch.GetTimestamp();
+        for (int count = 0; count < ordered.Length; count++)
+        {
+            cursor %= ordered.Length;
+            var next = ordered[cursor++];
+            if (next.Source.Entity is { } live && live.TryGet<CubeGridComponent>() == next.Source &&
+                live.TryGet<BlockOctreeComponent>() is { } storage)
+                next.Scan.Advance(storage, live.Data.GetWorldTransform(), ship, dockingRange > 0, now, slice);
+            if (Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= .85) break;
+        }
+        int remaining = dockingRange > 0 ? 3072 : 2048;
         return structures.Select(entry =>
         {
             var grid = entry.Value;
@@ -137,91 +154,116 @@ internal sealed class GroundStaticGrids
             double radius = dockingRange > 0 ? dockingRange : ConnectorRange;
             var markers = grid.Connectors.Select(Current).Where(p => (p - ship).LengthSquared() <= radius * radius)
                 .Select(project).Where(p => dockingRange > 0 || Math.Abs(p.X) <= 1 && Math.Abs(p.Y) <= 1).ToArray();
-            return new GroundStaticShape(corners, markers,
-                grid.Parts?.Select(part => part.Select(Project).ToArray()).ToArray(),
-                grid.DockingParts?.Select(part => part.Select(Project).ToArray()).ToArray(), grid.Mobile);
+            var parts = grid.Scan.Parts;
+            GroundStaticPoint[][]? detail = null;
+            if (parts.Length > 0 && parts.Length <= remaining)
+            {
+                remaining -= parts.Length;
+                detail = parts.Select(part => part.Select(local =>
+                    project(WorldTransform.Transform(local, world))).ToArray()).ToArray();
+            }
+            return new GroundStaticShape(corners, markers, dockingRange == 0 ? detail : null,
+                dockingRange > 0 ? detail : null, grid.Mobile, grid.Scan.Partial || detail == null);
         }).OfType<GroundStaticShape>().ToArray();
     }
 
     private static Vector3D MovePoint(Vector3D point, Vector3D oldCenter, Quaternion oldInverse, WorldTransform current) =>
         WorldTransform.Transform(Vector3D.Transform(point - oldCenter, oldInverse), current);
 
-    private static Vector3D[][]? ReadDockingParts(BlockOctreeComponent? storage, Structure grid,
-        Vector3D ship, double range, long started)
+    // Store only grid-local geometry between slices. Mobile vessels may turn
+    // during a scan. Only immutable coordinates go to the merge worker.
+    internal sealed class Detail
     {
-        if (storage == null) return null;
-        var localShip = Vector3D.Transform(ship - grid.Transform.Position, Quaternion.Inverse(grid.Transform.Orientation));
-        var nearby = new List<(Vector3D Min, Vector3D Max)>();
-        var faces = new List<Vector3D[]>();
-        int inspected = 0;
-        foreach (var block in storage.GetAllCubeBlocks())
+        internal Vector3D[][] Parts { get; private set; } = [];
+        private int index, count;
+        private long refresh;
+        private Vector3D focus;
+        private List<(Vector3D Min,Vector3D Max)> boxes = [];
+        private List<Vector3D[]> faces = [];
+        internal bool Partial { get; private set; }
+        private bool cropped;
+        private Task<(Vector3D[][] Parts, bool Partial)>? pending;
+
+        internal void Advance(BlockOctreeComponent storage, WorldTransform world, Vector3D ship,
+            bool docking, long now, long slice)
         {
-            if (nearby.Count == 256 || ((inspected++ & 31) == 0 &&
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 1.5)) break;
-            if (block == null) continue;
-            var bounds = CubeGridCoords.GridToLocal(block.AABB);
-            var nearest = Vector3D.Min(Vector3D.Max(localShip, (Vector3D)bounds.Min), (Vector3D)bounds.Max);
-            if ((localShip - nearest).LengthSquared() > range * range) continue;
-            var shape = Hooks.ReadRadarBlockFaces(block, 144 - faces.Count,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds < 1);
-            if (shape.Length > 0) faces.AddRange(shape);
-            else nearby.Add(((Vector3D)bounds.Min, (Vector3D)bounds.Max));
+            if (pending != null)
+            {
+                if (!pending.IsCompleted) return;
+                var ready = pending;
+                pending = null;
+                (Parts, Partial) = ready.GetAwaiter().GetResult();
+                refresh = now + (docking ? 650 : 1800);
+            }
+            if (now < refresh && count == storage.CubeBlockCount) return;
+            var blocks = storage.GetAllCubeBlocks();
+            var inverse = Quaternion.Inverse(world.Orientation);
+            Vector3D Local(Vector3D v) => Vector3D.Transform(v-world.Position, inverse);
+            if (index == 0 || count != storage.CubeBlockCount || index > blocks.Length)
+            {
+                index = 0;
+                count = storage.CubeBlockCount;
+                focus = Local(ship);
+                cropped = false;
+                boxes.Clear();
+                faces.Clear();
+            }
+            int end = Math.Min(index+384,blocks.Length);
+            for (; index < end; index++)
+            {
+                if ((index & 15) == 15 && Stopwatch.GetElapsedTime(slice).TotalMilliseconds >= .85) break;
+                if (blocks[index] is not { } block) continue;
+                var bounds = CubeGridCoords.GridToLocal(block.AABB);
+                var min = (Vector3D)bounds.Min;
+                var max = (Vector3D)bounds.Max;
+                if (count > 16384 && Distance(min, max, focus) > 250*250)
+                {
+                    cropped = true;
+                    continue;
+                }
+                var shape = Hooks.ReadRadarBlockFaces(block, (docking ? 512 : 256)-faces.Count,
+                    Stopwatch.GetElapsedTime(slice).TotalMilliseconds < .55);
+                if (shape.Length == 0) boxes.Add((min,max));
+                else foreach (var face in shape) faces.Add(face.Select(Local).ToArray());
+            }
+            if (index < blocks.Length) return;
+            var captured = boxes;
+            var triangles = faces;
+            var center = focus;
+            bool clipped = cropped;
+            boxes = [];
+            faces = [];
+            index = 0;
+            pending = Task.Run(() =>
+            {
+                var merged = DockingGeometry.Merge(captured);
+                int capacity = (docking ? 2048 : 1024) - triangles.Count;
+                IEnumerable<(Vector3D Min,Vector3D Max)> selected = merged;
+                if (merged.Length > capacity)
+                    selected = merged.OrderBy(box => Distance(box.Min,box.Max,center)).Take(capacity);
+                return (selected.Select(box => LocalCorners(box.Min,box.Max)).Concat(triangles).ToArray(),
+                    clipped || merged.Length > capacity);
+            });
         }
-        return DockingGeometry.Merge(nearby).Select(box => Corners(grid.Transform, box.Min, box.Max)).Concat(faces).ToArray();
+
+        private static double Distance(Vector3D min,Vector3D max,Vector3D point) =>
+            (Vector3D.Min(Vector3D.Max(point,min),max)-point).LengthSquared();
     }
 
-    private static Vector3D[][]? ReadParts(BlockOctreeComponent? storage, Structure grid, long started)
+    private static Vector3D[] LocalCorners(Vector3D min, Vector3D max)
     {
-        if (storage == null) return null;
-        var blocks = storage.GetAllCubeBlocks();
-        if (blocks.Length == 0 || blocks.Length > 2048) return null;
-        bool group = blocks.Length > 48;
-        var parts = new List<Vector3D[]>();
-        int detailedFaces = 0;
-        var groups = new Dictionary<(int X, int Y, int Z), (Vector3D Min, Vector3D Max)>();
-        int inspected = 0;
-        foreach (var block in blocks)
-        {
-            if ((inspected++ & 15) == 0 && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 1)
-                return null;
-            if (block == null) continue;
-            var bounds = CubeGridCoords.GridToLocal(block.AABB);
-            var min = (Vector3D)bounds.Min;
-            var max = (Vector3D)bounds.Max;
-            var shape = Hooks.ReadRadarBlockFaces(block, 96 - detailedFaces,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds < .55);
-            if (shape.Length > 0)
-            {
-                parts.AddRange(shape);
-                detailedFaces += shape.Length;
-                continue;
-            }
-            if (!group)
-            {
-                parts.Add(Corners(grid.Transform, min, max));
-                continue;
-            }
-            var center = (min + max) / 2;
-            var key = (Bucket(center.X, grid.Min.X, grid.Max.X), Bucket(center.Y, grid.Min.Y, grid.Max.Y),
-                Bucket(center.Z, grid.Min.Z, grid.Max.Z));
-            groups[key] = groups.TryGetValue(key, out var existing)
-                ? (Vector3D.Min(existing.Min, min), Vector3D.Max(existing.Max, max)) : (min, max);
-        }
-        foreach (var bounds in groups.Values)
-            parts.Add(Corners(grid.Transform, bounds.Min, bounds.Max));
-        return parts.Count > 0 ? parts.ToArray() : null;
-
-        static int Bucket(double coordinate, double min, double max) =>
-            Math.Clamp((int)((coordinate - min) * 4 / Math.Max(.25, max - min)), 0, 3);
+        var corners = new Vector3D[8];
+        for (int i = 0; i < corners.Length; i++)
+            corners[i] = new Vector3D((i & 1) == 0 ? min.X : max.X,
+                (i & 2) == 0 ? min.Y : max.Y, (i & 4) == 0 ? min.Z : max.Z);
+        return corners;
     }
 
     internal static Vector3D[] Corners(WorldTransform transform, Vector3D min, Vector3D max)
     {
-        var corners = new Vector3D[8];
+        var corners = LocalCorners(min,max);
         for (int i = 0; i < corners.Length; i++)
-            corners[i] = WorldTransform.Transform(new Vector3D(
-                (i & 1) == 0 ? min.X : max.X, (i & 2) == 0 ? min.Y : max.Y,
-                (i & 4) == 0 ? min.Z : max.Z), transform);
+            corners[i] = WorldTransform.Transform(corners[i], transform);
         return corners;
     }
 

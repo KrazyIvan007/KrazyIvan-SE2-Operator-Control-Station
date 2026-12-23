@@ -7,6 +7,14 @@ internal enum MfdBezelStyle { FlightDeck, Industrial, Avionics, Explorer, RetroT
 
 internal sealed class MfdBezel : FrameworkElement
 {
+    internal static readonly (MfdBezelStyle Style, string Name)[] Styles =
+    [
+        (MfdBezelStyle.FlightDeck, "Flight Deck"),
+        (MfdBezelStyle.Industrial, "Industrial"),
+        (MfdBezelStyle.Avionics, "Avionics"),
+        (MfdBezelStyle.Explorer, "Explorer"),
+        (MfdBezelStyle.RetroTerminal, "Retro Terminal")
+    ];
     internal const double Depth = 19;
     internal const double RetroDepth = Depth * 2;
     private sealed record Finish(Brush Frame, Pen Lip, Brush Accent);

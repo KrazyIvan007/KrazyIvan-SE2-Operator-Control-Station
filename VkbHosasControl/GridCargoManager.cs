@@ -44,6 +44,9 @@ internal sealed partial class GridControlPanelWindow
     private bool cargoAll;
     private bool rebuildingCargo;
 
+    // Existing profiles store these page numbers. Display order can change independently.
+    private readonly List<TabItem> gridPagesById = [];
+
     private TabControl BuildGridManagementTabs(UIElement controls)
     {
         var tabs = new TabControl { Background = Shell, Foreground = Brushes.White, TabStripPlacement = Dock.Left };
@@ -90,9 +93,9 @@ internal sealed partial class GridControlPanelWindow
         cargo.Children.Add(footer);
         cargoScroll.Content = cargoItems;
         cargo.Children.Add(cargoScroll);
-        tabs.Items.Add(new TabItem { Header = "Control Panel", Content = controls, Style = tabButtonStyle });
-        tabs.Items.Add(new TabItem { Header = "Grid Cargo Manager", Content = cargo, Style = tabButtonStyle });
-        tabs.Items.Add(new TabItem { Header = "Power Management", Content = powerPane, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "Control Panel", Content = controls, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "Grid Cargo Manager", Content = cargo, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "Power Management", Content = powerPane, Style = tabButtonStyle });
         var remote = new TabItem { Header = "Access Remote Grid", Style = tabButtonStyle };
         if (!RemoteGridFeature.Available)
         {
@@ -106,11 +109,14 @@ internal sealed partial class GridControlPanelWindow
             ToolTipService.SetShowOnDisabled(remote, true);
             System.Windows.Automation.AutomationProperties.SetName(remote, "Access Remote Grid (Coming Soon)");
         }
-        tabs.Items.Add(remote);
-        // Append the page so existing profiles keep the same saved tab numbers.
-        tabs.Items.Add(new TabItem { Header = "LCD Images", Content = lcdImages, Style = tabButtonStyle });
-        tabs.Items.Add(new TabItem { Header = "LCD Videos", Content = lcdVideos, Style = tabButtonStyle });
-        tabs.Items.Add(new TabItem { Header = "OCS-LCDs", Content = lcdLogic, Style = tabButtonStyle });
+        gridPagesById.Add(remote);
+        gridPagesById.Add(new TabItem { Header = "LCD Images", Content = lcdImages, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "LCD Videos", Content = lcdVideos, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "OCS-LCDs", Content = lcdLogic, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "Audio Panel", Content = audioPanel, Style = tabButtonStyle });
+        gridPagesById.Add(dockingTab=new TabItem { Header = "Docking Manager", Content = CreateDockingManager(), Style = tabButtonStyle });
+        foreach (var page in gridPagesById.OrderByDescending(page => page.IsEnabled))
+            tabs.Items.Add(page);
         cargoGrid.SelectionChanged += (_, _) =>
         {
             if (rebuildingCargo) return;

@@ -110,7 +110,7 @@ internal sealed class MfdBindingsPage : UserControl
 
         var footer = new StackPanel();
         footer.Children.Add(status);
-        var close = new Button { Content = "Done", HorizontalAlignment = HorizontalAlignment.Right };
+        var close = new Button { Content = "Back to MFD Home", ToolTip = "Return to display options. Use Save changes to profile to keep new bindings.", HorizontalAlignment = HorizontalAlignment.Right };
         close.Click += (_, _) => done?.Invoke();
         footer.Children.Add(close);
         DockPanel.SetDock(footer, Dock.Bottom);
@@ -123,6 +123,12 @@ internal sealed class MfdBindingsPage : UserControl
     }
 
     private Brush ResourceBrush(string key) => (Brush)Application.Current.FindResource(key);
+
+    internal void ShowTarget(int index)
+    {
+        if (index is >=0 and <4) display.SelectedIndex=index;
+        RenderRows();
+    }
 
     internal void RenderRows()
     {
@@ -152,7 +158,7 @@ internal sealed class MfdBindingsPage : UserControl
         });
         rows.Children.Add(new TextBlock
         {
-            Text = "Toggle displays, stop flight or cancel Autopilot from any page, even with the displays hidden.",
+            Text = "Toggle displays, brake with Cancel Autopilot or use Take Control, even with displays hidden.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 12)
         });
         foreach (var (action, label) in MfdBinding.Actions)

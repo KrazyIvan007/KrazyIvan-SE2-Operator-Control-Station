@@ -4,6 +4,8 @@ using Keen.Game2.Client.GameSystems.PlayerControl.PlayerInput.InputHandlers;
 using Keen.Game2.Simulation.WorldObjects.Movement;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
+using Keen.VRage.DCS.Accessors;
 using Keen.VRage.Core.Platform;
 using Keen.VRage.Core.Input;
 using Keen.VRage.Core;
@@ -32,6 +34,7 @@ internal static class Hooks
     private static VkbDevices? hardware;
     private static readonly NativeActions nativeActions = new();
     private static readonly PressBindings pressBindings = new();
+    private static readonly CustomRun gameMacro = new();
     private static readonly BoostShortcutSignal boostSignal = new();
     private static bool lastActive, lastBackgroundTracker;
     private static HashSet<string> previousPresses = new(StringComparer.OrdinalIgnoreCase);
@@ -54,6 +57,8 @@ internal static class Hooks
 
     public static void Declare()
     {
+        // Read by Grid Management on the simulation thread, even with all MFDs hidden.
+        AppDomain.CurrentDomain.SetData("KrazyIvan.SE2OCS.FlightActive.1", (Func<bool>)(() => gpsFlight.Active));
         var type = typeof(CockpitInputHandlerComponent);
         Main = Feature.Define("VKB HOSAS cockpit input", f =>
         {
@@ -113,10 +118,12 @@ internal static class Hooks
     private static void Poll(IInputProcessor? inputProcessor)
     {
         gpsFlight.RetryReport();
+        gpsFlight.PollAnnouncements();
         gpsFlight.Walk();
         var windows = Singleton<VRageCore>.Instance.Engine.FirstOrDefault<IPlatformWindows>();
         if (windows == null || windows.WindowHandle == 0)
         {
+            gameMacro.Cancel();
             boostSignal.Set(false);
             BoostThrusters.Queue(null, false, false, false, default);
             return;
@@ -129,7 +136,7 @@ internal static class Hooks
         bool active=windows.Window.IsActive;
         bool flightWasActive = gpsFlight.Active;
         if (PressBindings.ReadInterrupt(settings, devices, static key => (GetAsyncKeyState(key) & 0x8000) != 0,
-            active, Environment.TickCount64) is { } interrupt && gpsFlight.Active)
+            active, Environment.TickCount64) is { } interrupt && (gpsFlight.Active || gpsFlight.DeparturePending))
         {
             gpsFlight.Interrupt(interrupt == "StopAutopilot");
             Log.Write($"Autopilot received {interrupt} from game input.");
@@ -149,6 +156,7 @@ internal static class Hooks
             // A held key or a half-completed double tap must not cross focus changes.
             pressBindings.Reset();
             previousPresses.Clear();
+            gameMacro.Cancel();
             lastActive=active;
             lastBackgroundTracker=backgroundTracker;
         }
@@ -156,6 +164,18 @@ internal static class Hooks
             virtualKey => (GetAsyncKeyState(virtualKey) & 0x8000) != 0,Environment.TickCount64,350,
             active ? null : TrackerCamera.Toggle, reserveBoost, flightWasActive)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (settings.CustomActions.Count > 0)
+        {
+            if (!focused) gameMacro.Cancel();
+            else
+            {
+                long now = Environment.TickCount64;
+                foreach (var token in triggered)
+                    if (!previousPresses.Contains(token) && settings.CustomActions.TryGetValue(token,out var sequence) &&
+                        !sequence.Desktop) gameMacro.Start(sequence,now);
+                if (gameMacro.Tick(now) is { } step) triggered.Add(step.Action);
+            }
+        }
         var edges=triggered.Except(previousPresses,StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         previousPresses=triggered;
         TrackerCamera.Tick(settings,windows.WindowHandle,focused,backgroundTracker,cockpit != null,rover,edges);
@@ -197,7 +217,7 @@ internal static class Hooks
                 : new Axes(Axis("Strafe", "StrafeRight", "StrafeLeft"), forward, Axis("Lift", "LiftUp", "LiftDown"),
                     Axis("Pitch", "PitchUp", "PitchDown"), Axis("Yaw", "YawRight", "YawLeft"), Axis("Roll", "RollRight", "RollLeft"));
             pressed.RemoveWhere(action => action.Equals("Power", StringComparison.OrdinalIgnoreCase) ||
-                !actions.ContainsKey(action) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
+                !actions.ContainsKey(action) && !action.Equals("ToggleSpeedLimit",StringComparison.OrdinalIgnoreCase) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
         }
         // Require centered sticks after seating, focus loss, or a menu. Treat already held switches as the baseline.
         if (!enabled)
@@ -241,6 +261,24 @@ internal static class Hooks
         {
             if (!ReferenceEquals(cockpit, seat))
                 return;
+            if (action.Equals("ToggleSpeedLimit",StringComparison.OrdinalIgnoreCase) && seatBlock!=null)
+            {
+                // Apply one edge on the game update queue. Leaving or changing
+                // seats in between must never toggle a different grid.
+                Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+                {
+                    if (!ReferenceEquals(cockpit,seat) || !ReferenceEquals(observedBlock.GetValue(seat),seatBlock) ||
+                        observedCockpit.GetValue(seat) is not CockpitControllableComponent { IsEnabled:true }) return;
+                    try
+                    {
+                        if (seatBlock.Grid.Entity.TryGet<GridSpeedLimitComponent>() is not { } limiter) return;
+                        limiter.SpeedLimitEnabled=!limiter.SpeedLimitEnabled;
+                        Log.Write($"Cockpit speed limiter enabled = {limiter.SpeedLimitEnabled}.");
+                    }
+                    catch (Exception ex) { Log.Write($"Speed limiter toggle unavailable. {ex.Message}"); }
+                });
+                continue;
+            }
             if (!actions.TryGetValue(action, out var nativeAction)) continue;
             nativeAction.Invoke(seat, [true, ControlActivation.Start]);
             Log.Write($"Cockpit action: {action}");
@@ -313,6 +351,7 @@ internal static class Hooks
         {
             settings = HosasSettings.Load(SettingsPath);
             pressBindings.Reset();
+            gameMacro.Cancel();
             previousPresses.Clear();
             settingsWriteTime = File.GetLastWriteTimeUtc(SettingsPath);
             armed = false;
@@ -352,6 +391,8 @@ internal static class Hooks
             {
                 __state = input;
                 input.Forward = input.Backward = input.Left = input.Right = input.Up = input.Down = 0;
+                if (gpsFlight.ControlsRotation)
+                    input.Pitch = input.Yaw = input.RollLeft = input.RollRight = 0;
                 AddLinear(ref input, new((float)flight.X, (float)flight.Y, (float)flight.Z, 0, 0, 0));
                 movement.SetValue(__instance, input);
                 return;
@@ -394,9 +435,17 @@ internal static class Hooks
         var input = (MovementInputs)movement.GetValue(__instance)!;
         var manual = axes.Pitch != 0 || axes.Yaw != 0 || axes.Roll != 0 ||
             input.Pitch != 0 || input.Yaw != 0 || input.RollLeft > 0 || input.RollRight > 0;
-        var turn = gpsFlight.Steering(manual);
-        if (axes == default && turn == default) return;
+        bool guided = gpsFlight.ControlsRotation;
+        var turn = gpsFlight.Steering(manual && !guided);
+        if (!guided && axes == default && turn == default) return;
         __state = input;
+        if (guided)
+        {
+            // Zero both input sources even when automatic heading is disabled
+            // or the ship is already aligned and the guidance command is zero.
+            input.Pitch = input.Yaw = input.RollLeft = input.RollRight = 0;
+            axes = default;
+        }
         input.Pitch -= (axes.Pitch + turn.Pitch) * .04f;
         input.Yaw += (axes.Yaw + turn.Yaw) * .04f;
         AddRoll(ref input, axes.Roll + turn.Roll);

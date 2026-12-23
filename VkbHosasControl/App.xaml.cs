@@ -12,8 +12,28 @@ public partial class App : Application
     private void DialogLoaded(object sender, RoutedEventArgs args) => OcsWindowChrome.Apply(sender,args);
     internal const string ProductName = "KrazyIvan's SE2 Controls";
 
+    // A single, version-independent handle covers both launch routes and test copies.
+    // Keep it open until shutdown. Windows also closes it if the process crashes.
+    private System.Threading.Mutex? instance;
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { base.OnExit(e); }
+        finally { instance?.Dispose(); }
+    }
+
     private void Start(object sender, StartupEventArgs e)
     {
+        using var identity=System.Security.Principal.WindowsIdentity.GetCurrent();
+        instance=new System.Threading.Mutex(false,@"Local\KIVLogics.SE2OCS."+identity.User!.Value,out bool first);
+        if(!first)
+        {
+            instance.Dispose();
+            instance=null;
+            MessageBox.Show("SE2OCS is already running. You can’t open a second instance. Switch to the open OCS window to continue.",
+                ProductName,MessageBoxButton.OK,MessageBoxImage.Information);
+            Shutdown();
+            return;
+        }
         OcsWindowChrome.Register();
         if (e.Args.FirstOrDefault()!="--check")
         {
@@ -58,9 +78,10 @@ public partial class App : Application
                 MfdCoordinator.CheckWindowIsolation(screenshot);
                 GroundRadarView.CheckHullOutline();
                 GroundRadarView.CheckDockingCameraContinuity();
+                RadarRenderChecks.Run(screenshot,window);
                 if (File.Exists(screenshot+".space.json"))
                 {
-                    var topo = new GroundRadarView();
+                    var topo = new GroundRadarView { AsteroidStyle = 2 };
                     var frame = System.Text.Json.JsonSerializer.Deserialize<GroundRadarView.Snapshot>(
                         File.ReadAllText(screenshot+".space.json"));
                     topo.Update(frame,DateTimeOffset.Now);
@@ -79,6 +100,8 @@ public partial class App : Application
                 window.VerifyDashboardLayout();
                 File.WriteAllText(screenshot+".checks.log","Dashboard passed. Checking remote panel.\n");
                 GridControlPanelWindow.CheckRemotePanel(screenshot);
+                PlayerLiveStatus.Check(host=>Render(screenshot+".live.png",true,host));
+                GridProjectWindow.Check(host=>Render(screenshot+".project.png",true,host),host=>Render(screenshot+(host is not GridLayoutWindow?".saveas.png":host is GridLayoutWindow { EquipmentPanel.IsVisible:true }?".equipment.png":host is GridLayoutWindow { FootprintPanel.IsVisible:true }?".size.png":host is GridLayoutWindow { RecentPanel.IsVisible:true }?".recent.png":host is GridLayoutWindow { Layout.Glass:true }?".glass.png":host is GridLayoutWindow panel && panel.Layout.Obstructions.Count>0?".impeded.png":".floor.png"),true,host));
                 GridControlPanelWindow.CheckLcdImages((host, label) => Render(screenshot + ".lcd-" + label + ".png", true, host));
                 File.AppendAllText(screenshot+".checks.log","LCD image library, grid targets and profile isolation passed.\n");
                 File.AppendAllText(screenshot+".checks.log","Remote panel passed. Checking modal outline.\n");
@@ -126,6 +149,7 @@ public partial class App : Application
                     window.ReleaseStatusButton.Foreground is not SolidColorBrush previewBrush ||
                     previewBrush.Color != Color.FromRgb(255, 222, 113) || !window.ReleaseStatusButton.IsEnabled)
                     throw new InvalidDataException("The update button did not indicate a build ahead of the public release.");
+                window.CheckUpdateFlow(screenshot,Render);
                 window.CheckHomeProfiles();
                 File.AppendAllText(screenshot+".checks.log","Home profile switch, defaults, zero volume and restart passed.\n");
                 MfdCoordinator.CheckNotes(screenshot);
@@ -135,9 +159,12 @@ public partial class App : Application
                 window.DashboardProfile.Text = "Example HOSAS profile";
                 window.ShowDashboardSample();
                 window.Status.Text = "Profile loaded.";
-                window.EngineerChoice.SelectedIndex = 1;
-                Render(screenshot + ".female.png", includeChrome: true);
-                window.EngineerChoice.SelectedIndex = 0;
+                foreach (var model in Enum.GetValues<EngineerModel>().Where(m => m != EngineerModel.Male))
+                {
+                    window.EngineerChoice.SelectedValue = model;
+                    Render(screenshot + "." + model.ToString().ToLowerInvariant() + ".png", includeChrome: true);
+                }
+                window.EngineerChoice.SelectedValue = EngineerModel.Male;
                 Render(screenshot, includeChrome: true);
                 window.CheckMfdSetupLayout((setup, page) => Render(screenshot + ".mfd-" + page + ".png", true, setup));
                 window.ProfilesNav.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));

@@ -207,7 +207,8 @@ internal static class ConnectedTelemetry
     }
 
     internal static GridElectricalPower? ReadAssemblyElectricalPower(CubeGridComponent[] grids,
-        HashSet<DEntityContext> batteries, string? unit, HashSet<DEntityContext> electricalBlocks)
+        HashSet<DEntityContext> batteries, string? unit, HashSet<DEntityContext> electricalBlocks,
+        Dictionary<DEntityContext,(double Input,double Output,double MaxIn,double MaxOut,bool Battery)>? consumers = null)
     {
         if (grids.Length == 0) return null;
         var seen = new HashSet<DEntityContext>();
@@ -215,7 +216,7 @@ internal static class ConnectedTelemetry
         long started = Stopwatch.GetTimestamp();
         foreach (var grid in grids)
         {
-            var part = ReadElectricalPower(grid, batteries, seen, started, total.Unit, electricalBlocks);
+            var part = ReadElectricalPower(grid, batteries, seen, started, total.Unit, electricalBlocks, consumers);
             if (part == null) return null;
             total = new(total.Generation + part.Generation, total.BatteryDischarge + part.BatteryDischarge,
                 total.Demand + part.Demand, total.Served + part.Served, total.Available + part.Available, 0, part.Unit);
@@ -224,7 +225,8 @@ internal static class ConnectedTelemetry
     }
 
     private static GridElectricalPower? ReadElectricalPower(CubeGridComponent grid, HashSet<DEntityContext> batteries,
-        HashSet<DEntityContext> seen, long started, string? unit, HashSet<DEntityContext> electricalBlocks)
+        HashSet<DEntityContext> seen, long started, string? unit, HashSet<DEntityContext> electricalBlocks,
+        Dictionary<DEntityContext,(double Input,double Output,double MaxIn,double MaxOut,bool Battery)>? consumers)
     {
         var distributor = grid.Entity.TryGet<ResourceDistributorComponent>();
         if (distributor == null) return new(0, 0, 0, 0, 0, 0, unit);
@@ -242,7 +244,8 @@ internal static class ConnectedTelemetry
                 if (!seen.Add(node)) continue;
                 if (!node.TryGet<ResourceNode>(out var resource)) return null;
                 if (resource.ResourceType != Electricity) continue;
-                electricalBlocks.Add(new DEntityContext(grid.Entity.Scene, parent));
+                var owner = new DEntityContext(grid.Entity.Scene, parent);
+                electricalBlocks.Add(owner);
 
                 hasElectricalNodes = true;
                 bool battery = batteries.Contains(node);
@@ -253,6 +256,12 @@ internal static class ConnectedTelemetry
                 demand += battery ? input : (double)resource.MaxResourcesIn;
                 available += (double)resource.MaxResourcesOut;
                 served += input;
+                if (consumers != null)
+                {
+                    var prior=consumers.GetValueOrDefault(owner);
+                    consumers[owner]=(prior.Input+input,prior.Output+output,prior.MaxIn+(double)resource.MaxResourcesIn,
+                        prior.MaxOut+(double)resource.MaxResourcesOut,prior.Battery||battery);
+                }
                 if (battery) batteryDischarge += output;
                 else generation += output;
             }

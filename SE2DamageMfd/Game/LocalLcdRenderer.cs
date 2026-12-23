@@ -96,6 +96,7 @@ internal static partial class NativeLcdImages
         if (!ReferenceEquals(__instance, activeRenderer)) return;
         activeRenderer = null;
         ClearRadarScreens();
+        ClearNotePages();
 #if !SE2_PLAYTEST
         ClearPlaybacks();
         firstDraws.Clear();

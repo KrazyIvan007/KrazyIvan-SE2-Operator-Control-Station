@@ -56,9 +56,22 @@ internal sealed partial class MfdCoordinator : IDisposable
         foreach (var window in windows) window?.SetDockingShipTransparency(percent);
     }
     internal int AutopilotSpaceClearance { get; set; } = 500;
+    internal double AutopilotPilotDistance { get; set; } = 200;
     internal int AutopilotSurfaceClearance { get; set; } = 75;
     internal int AutopilotEscapeSeconds { get; set; } = 30;
-    internal int AutopilotMaxSpeed { get; set; } = 100;
+    private int autopilotMaxSpeed = 100;
+    internal event Action<int>? AutopilotSpeedChanged;
+    internal int AutopilotMaxSpeed
+    {
+        get => autopilotMaxSpeed;
+        set
+        {
+            if (value is < 5 or > 300 || value == autopilotMaxSpeed) return;
+            autopilotMaxSpeed = value;
+            foreach (var window in windows) window?.RefreshFlightSpeed(value);
+            AutopilotSpeedChanged?.Invoke(value);
+        }
+    }
     internal bool AutopilotFaceTravel { get; set; } = true;
     internal Dictionary<string, FlightAlerts> AlertsByGrid { get; set; } = new();
     internal JsonElement? CurrentFlight() => FlightLink.Read(connectedTelemetryProcess, MfdDisplayWindow.String(homeFrame, "WorldId"));
@@ -311,13 +324,27 @@ internal sealed partial class MfdCoordinator : IDisposable
             },
             LandingPreferences = LandingForGrid,
             AutopilotSpeedPreference = () => AutopilotMaxSpeed,
+            SaveAutopilotSpeed = (sender,value) =>
+            {
+                if (windows[index] != sender) return;
+                AutopilotMaxSpeed = value;
+                MotionSettingsChanged();
+            },
             FlightProcess = () => connectedTelemetryProcess,
+            DockSettings = () => GridView.Docking,
+            ManageDock = () =>
+            {
+                OpenControlPanel(Application.Current.MainWindow);
+                controlPanel?.SelectDockingManager();
+            },
             FlightAlertsFor = grid => AlertsByGrid.GetValueOrDefault(grid) ?? new(),
+            SavedCrewConfigs = () => AlertsByGrid,
             SaveFlightAlerts = (grid, alerts) => { AlertsByGrid[grid] = alerts; MotionSettingsChanged(); }
         };
         // The window builds the initial page before its profile is attached.
         // Apply the profile even when the first report is already in gravity.
         window.RefreshTopoRange();
+        window.RefreshFlightSpeed(AutopilotMaxSpeed);
         string widthKey = $"{flightGrid ?? "default"}/{index + 1}";
         window.ConfigureSideWidth(SideTabWidths.GetValueOrDefault(widthKey), width =>
         {
@@ -419,8 +446,26 @@ internal sealed partial class MfdCoordinator : IDisposable
             SetShipReader(false, false);
             return;
         }
+        try
+        {
+            var options = MotionOptionsJson(processId,out bool motion,out bool terrain);
+            SetShipReader(motion,terrain);
+            string staging = motionOptionsPath + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(staging,options);
+            File.Move(staging, motionOptionsPath, overwrite: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // The control heartbeat and receiver list are independent of page demand.
+    // Only renderers request display feeds. Flight scans run on the ship.
+    private string MotionOptionsJson(int processId, out bool motion, out bool terrain)
+    {
         var pages = windows.Select(window => window?.ActiveTelemetryPage).OfType<string>()
-            .Concat(controlPanel?.LcdPreviewPages ?? []).Distinct().ToArray();
+            .Concat(controlPanel?.LcdPreviewPages ?? [])
+            .Concat(liveStatus?.IsVisible==true && playerWindow is {WindowState:not WindowState.Minimized} ? new[]{"Player vitals"} : Array.Empty<string>())
+            .Distinct().ToArray();
         var landing = pages.Contains("Landing Assist");
         var radar = pages.Contains("Radar");
         var streamReport = MfdDisplayWindow.Member(homeFrame, "CockpitStreams");
@@ -429,66 +474,62 @@ internal sealed partial class MfdCoordinator : IDisposable
             lcds.EnumerateArray().Any(lcd => Ocs.Lcd.LcdRadarView.IsGraphic(MfdDisplayWindow.String(lcd,"Page")));
         int groundRadarMeters = windows.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
             .Select(w => w!.GroundRadarRangeMeters).DefaultIfEmpty(0).Max();
-        SetShipReader(landing || radar, groundRadarMeters > 0);
+        motion = landing || radar;
+        terrain = groundRadarMeters > 0;
         bool fpsActive = fpsRadar is { Streaming: true } && fpsRadar.TelemetryProcess == processId;
         var grid = activeLandingGrid;
         // A slow inventory scan can time out while the independent connector
         // feed is current. Keep passive preferences, never authorize thrust from held data.
         string displayGrid = grid ?? MfdDisplayWindow.String(homeFrame,"GridId");
-        var settings = string.IsNullOrEmpty(displayGrid) ? null : LandingForGrid(displayGrid);
+        var settings = string.IsNullOrEmpty(displayGrid) ? null :
+            LandingSettingsByGrid.GetValueOrDefault(displayGrid) ?? new LandingSettings { StreamRate = DefaultLandingRate };
         int dockingRange = windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar" && window.TopoDockingRequested)
             ? DockingViewRange : 0;
-        try
+        return JsonSerializer.Serialize(new
         {
-            string staging = motionOptionsPath + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(staging, JsonSerializer.Serialize(new
-            {
-                ProcessId = processId,
-                FpsRadarMeters = fpsActive ? fpsSettings.Range : 0,
-                FpsRadarHz = fpsActive ? fpsSettings.StreamRate : 0,
-                FpsRadarHideSeated = fpsSettings.HideSeated,
-                Landing = landing || grid != null && settings?.ThrustLimitEnabled == true
-                    ? MfdStreamRate.Clamp(settings?.StreamRate ?? DefaultLandingRate) : 0,
-                GridId = grid,
-                LandingThrustLimitEnabled = grid != null && settings?.ThrustLimitEnabled == true,
-                LandingThrustLimitPercent = Math.Clamp(settings?.ThrustLimitPercent ?? LandingSettings.DefaultThrustPercent, 1, 100),
-                LandingRange = settings?.DetectionRange ?? 50,
-                LandingNamedOnly = settings?.NamedOnly == true,
-                LandingConnectorId = settings?.ConnectorId,
-                Discovery = radar || groundRadarMeters > 0 ? MfdStreamRate.Clamp(RadarDiscoveryRate) :
-                    cockpitRadar ? Math.Min(24,MfdStreamRate.Clamp(RadarDiscoveryRate)) : 0,
-                Radar = radar ? MfdStreamRate.Clamp(RadarTrackingRate) : 0,
-                RadarProfile = Navigation.RadarProfile,
-                RadarContext = cockpitRadar ? MfdDisplayWindow.String(streamReport,"Context") : null,
-                LcdRadars = cockpitRadar ? Settings.Select((display,i) =>
-                    MfdDisplayWindow.RadarViewForLcd(display,Palette,Navigation,homeFrame) with
-                    {
-                        Topo = MfdDisplayWindow.TopoForLcd(display, windows[i], TopoViews.ForGrid(displayGrid),
-                            DockingViewRange, DockingShipTransparency, TopoViews),
-                        Landing = settings == null ? null : MfdDisplayWindow.LandingForLcd(settings)
-                    }).ToArray() : null,
-                GroundRadar = groundRadarMeters > 0,
-                GroundRadarHz = groundRadarMeters > 0 ? MfdStreamRate.Clamp(TopoRadarRate) : 0,
-                GroundRadarKm = Math.Max(1, groundRadarMeters / 1000),
-                GroundRadarMeters = groundRadarMeters,
-                GroundRadarDockingMeters = dockingRange,
-                GroundRadarManualDocking = windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar" &&
-                    window.TopoManualDockingActive),
-                AutopilotSpaceClearance,
-                AutopilotSurfaceClearance,
-                AutopilotEscapeSeconds,
-                AutopilotMaxSpeed,
-                AutopilotFaceTravel,
-                Pages = pages,
-                RemotePanelVisible = controlPanel?.RemotePanelVisible == true,
-                RemoteGridId = controlPanel?.RemoteGridId,
-                RemoteSeatId = controlPanel?.RemoteSeatId,
-                GridManagement = controlPanel is { IsVisible: true, WindowState: not WindowState.Minimized }
-            }));
-            File.Move(staging, motionOptionsPath, overwrite: true);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+            ProcessId = processId,
+            FpsRadarMeters = fpsActive ? fpsSettings.Range : 0,
+            FpsRadarHz = fpsActive ? fpsSettings.StreamRate : 0,
+            FpsRadarHideSeated = fpsSettings.HideSeated,
+            Landing = landing || grid != null && settings?.ThrustLimitEnabled == true
+                ? MfdStreamRate.Clamp(settings?.StreamRate ?? DefaultLandingRate) : 0,
+            GridId = grid,
+            LandingThrustLimitEnabled = grid != null && settings?.ThrustLimitEnabled == true,
+            LandingThrustLimitPercent = Math.Clamp(settings?.ThrustLimitPercent ?? LandingSettings.DefaultThrustPercent, 1, 100),
+            LandingRange = settings?.DetectionRange ?? 50,
+            LandingNamedOnly = settings?.NamedOnly == true,
+            LandingConnectorId = settings?.ConnectorId,
+            Discovery = radar || groundRadarMeters > 0 ? MfdStreamRate.Clamp(RadarDiscoveryRate) :
+                cockpitRadar ? Math.Min(24,MfdStreamRate.Clamp(RadarDiscoveryRate)) : 0,
+            Radar = radar ? MfdStreamRate.Clamp(RadarTrackingRate) : 0,
+            RadarProfile = Navigation.RadarProfile,
+            RadarContext = cockpitRadar ? MfdDisplayWindow.String(streamReport,"Context") : null,
+            LcdRadars = cockpitRadar ? Settings.Select((display,i) =>
+                MfdDisplayWindow.RadarViewForLcd(display,Palette,Navigation,homeFrame) with
+                {
+                    Topo = MfdDisplayWindow.TopoForLcd(display, windows[i], TopoViews.ForGrid(displayGrid),
+                        DockingViewRange, DockingShipTransparency, TopoViews),
+                    Landing = settings == null ? null : MfdDisplayWindow.LandingForLcd(settings)
+                }).ToArray() : null,
+            GroundRadar = groundRadarMeters > 0,
+            GroundRadarHz = groundRadarMeters > 0 ? MfdStreamRate.Clamp(TopoRadarRate) : 0,
+            GroundRadarKm = Math.Max(1, groundRadarMeters / 1000),
+            GroundRadarMeters = groundRadarMeters,
+            GroundRadarDockingMeters = dockingRange,
+            GroundRadarManualDocking = windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar" &&
+                window.TopoManualDockingActive),
+            AutopilotSpaceClearance,
+            AutopilotSurfaceClearance, AutopilotPilotDistance,
+            AutopilotEscapeSeconds,
+            AutopilotMaxSpeed,
+            AutopilotFaceTravel,
+            DockingReceivers = GridView.Docking.Receivers.Keys.ToArray(),
+            Pages = pages,
+            RemotePanelVisible = controlPanel?.RemotePanelVisible == true,
+            RemoteGridId = controlPanel?.RemoteGridId,
+            RemoteSeatId = controlPanel?.RemoteSeatId,
+            GridManagement = controlPanel is { IsVisible: true, WindowState: not WindowState.Minimized }
+        });
     }
 
     internal LandingSettings LandingForGrid(string grid)
@@ -885,7 +926,28 @@ internal sealed partial class MfdCoordinator : IDisposable
         var subset = reopened.Settings;
         reopened.Restore(subset, "world/7");
         reopened.activeLandingGrid = "world/7";
+        const string receiver = "world/9/1,2,3";
+        reopened.GridView.Docking.Receivers[receiver] = "Test station";
+        reopened.AutopilotMaxSpeed = 30;
+        reopened.RadarTrackingRate = 20;
+        reopened.SetDockingViewRange(20,save:false);
+        var displayOptions = JsonSerializer.Serialize(reopened.Settings);
+        void CheckFlightOptions(bool radarVisible)
+        {
+            using var options = JsonDocument.Parse(reopened.MotionOptionsJson(123,out var motion,out var terrain));
+            var config = options.RootElement;
+            if (config.GetProperty("ProcessId").GetInt32() != 123 ||
+                config.GetProperty("AutopilotMaxSpeed").GetInt32() != 30 ||
+                !config.GetProperty("DockingReceivers").EnumerateArray().Any(p => p.GetString() == receiver) ||
+                config.GetProperty("Radar").GetInt32() != (radarVisible ? 20 : 0) ||
+                config.GetProperty("Landing").GetInt32() != 0 || config.GetProperty("GroundRadar").GetBoolean() ||
+                motion != radarVisible || terrain || reopened.DockingViewRange != 20 ||
+                reopened.RadarTrackingRate != 20 || JsonSerializer.Serialize(reopened.Settings) != displayOptions)
+                throw new InvalidDataException("Flight settings and MFD demand must be independent.");
+        }
+        CheckFlightOptions(true);
         reopened.ToggleFlightSet();
+        CheckFlightOptions(false);
         if (!reopened.FlightSetHidden || reopened.AnyVisible || reopened.windows.Any(w => w?.IsVisible == true ||
             w?.ActiveTelemetryPage != null) || !subset[0].Enabled || subset[1].Enabled)
             throw new InvalidDataException("The grid shortcut must hide flight pages without changing enabled slots.");
@@ -935,6 +997,7 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     public void Dispose()
     {
+        CloseNoteFeed();
         Navigation.History.Save();
         playerHistory.Save();
         playerWindow?.Close();

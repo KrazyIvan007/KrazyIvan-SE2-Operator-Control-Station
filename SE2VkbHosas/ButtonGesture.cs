@@ -81,7 +81,13 @@ internal sealed class ButtonGesture
 // wait for the same competing gestures, even when the other action is in OCS.
 internal sealed class PressCatalog
 {
-    internal sealed record Button(string Device, int Number, int? PovAngle = null);
+    internal sealed record Button(string Device, int Number, int? PovAngle = null, string? Axis = null, int Direction = 0)
+    {
+        internal string Id => Axis==null ? Control(Device,Number,PovAngle) : AxisId(Device,Axis,Direction);
+    }
+    internal static string AxisId(string device,string axis,int direction) => $"A{device.Length}:{device}:{axis}:{direction}";
+    private readonly HashSet<(string Device,string Axis)> orbitAxes = new();
+    internal bool IsOrbitAxis(string device,string? axis) => axis!=null && orbitAxes.Contains((device,axis));
     internal sealed record Shortcut(int Display, string Action, int[] Keys, Button[] Buttons, string Press = "Single")
     {
         internal readonly ButtonGesture Gesture = new();
@@ -95,7 +101,7 @@ internal sealed class PressCatalog
     internal bool UsesBoost(int[] keys, IEnumerable<Button> buttons) =>
         keys.Any(k => IsBoost(Key(k))) || buttons.Any(b => b.PovAngle == -1
             ? Enumerable.Range(0,8).Any(i => IsBoost(Control(b.Device,b.Number,i*4500)))
-            : IsBoost(Control(b.Device,b.Number,b.PovAngle)));
+            : IsBoost(b.Id));
     internal readonly List<Shortcut> Interrupts = [];
     internal static string Key(int key) => $"K{key}";
     internal static string Control(string device, int number, int? angle) => $"B{device.Length}:{device}:{number}:{angle}";
@@ -111,6 +117,16 @@ internal sealed class PressCatalog
             n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var v) ? v : 0;
         static string Str(JsonElement e, string name) => e.TryGetProperty(name, out var t) &&
             t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
+        if (profile.TryGetProperty("HatOrbits",out var hats) && hats.ValueKind==JsonValueKind.Object)
+            foreach(var entry in hats.EnumerateObject())
+            {
+                var hat=entry.Value;
+                if (hat.ValueKind!=JsonValueKind.Object || !hat.TryGetProperty("Analog",out var analog) ||
+                    analog.ValueKind!=JsonValueKind.True) continue;
+                foreach(var name in new[]{"Horizontal","Vertical"})
+                    if(hat.TryGetProperty(name,out var channel) && channel.ValueKind==JsonValueKind.Object)
+                        result.orbitAxes.Add((Str(channel,"Device"),Str(channel,"Axis")));
+            }
         void Add(string id, string press) => result.modes[id] = result[id] | ButtonGesture.Mode(press);
         void AddInput(string id, JsonElement row)
         {
@@ -129,14 +145,15 @@ internal sealed class PressCatalog
             if (row.TryGetProperty("Input",out var i) && i.ValueKind == JsonValueKind.Object &&
                 Str(i,"Kind") is "Hat" or "Button" && int.TryParse(Str(i,"Value"),out int num))
                 Add(Control(Str(i,"Device"), num, Str(i,"Kind") == "Hat" ? Num(i,"Angle") : null), Str(row,"Press"));
-        static string Id(Shortcut s) => Chord(s.Keys, s.Buttons.Select(b => Control(b.Device,b.Number,b.PovAngle)));
+        static string Id(Shortcut s) => Chord(s.Keys, s.Buttons.Select(b => b.Id));
         foreach (var row in Rows("MfdBindings"))
         {
             Shortcut? s;
             try { s = row.Deserialize<Shortcut>(); }
             catch (JsonException) { continue; }
             if (s?.Keys == null || s.Buttons == null || s.Keys.Length + s.Buttons.Length == 0 ||
-                s.Buttons.Any(b => b == null || string.IsNullOrEmpty(b.Device) || b.Number < 1) ||
+                s.Buttons.Any(b => b == null || string.IsNullOrEmpty(b.Device) ||
+                    (b.Axis==null ? b.Number<1 : b.Direction is not (-1 or 1) || s.Press!="Single")) ||
                 s.Keys.Any(k => k is < 1 or > 254)) continue;
             Add(Id(s),s.Press);
             if (s.Display == -1 && s.Action is "CancelAutopilot" or "StopAutopilot") result.Interrupts.Add(s);
@@ -145,7 +162,7 @@ internal sealed class PressCatalog
         {
             s.Modes = result[Id(s)];
             foreach (var k in s.Keys) result.flightInterruptInputs.Add(Key(k));
-            foreach (var b in s.Buttons) result.flightInterruptInputs.Add(Control(b.Device,b.Number,b.PovAngle));
+            foreach (var b in s.Buttons) result.flightInterruptInputs.Add(b.Id);
         }
         return result;
     }

@@ -36,10 +36,9 @@ internal sealed class NativeActions
         if (focused)
         {
             foreach (var (name,binding) in settings.Axes)
-                if (Id(name,out var id) && binding.Read(settings.FindDevice(binding.Device,devices)?.State) is var value && value != 0)
+                if (Id(name,out var id) && !settings.Gestures.IsOrbitAxis(binding.Device,binding.Axis) && binding.Read(settings.FindDevice(binding.Device,devices)?.State) is var value && value != 0)
                     Record(id,value);
-            foreach (var action in buttonActions)
-                if (Id(action,out var id)) Record(id,1);
+            NativeButton.Collect(buttonActions, Record);
             if (allowCharacterBoost && buttonActions.Contains("Boost"))
                 foreach (var definition in DefinitionManager.Instance.GetDefinitionsOfType<CharacterMovementInputHandlerDefinition>())
                     if (definition.BoostMode is { } boost && input.Mapping.ContainsAction(boost))

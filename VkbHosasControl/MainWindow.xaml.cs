@@ -22,15 +22,20 @@ namespace VkbHosasControl;
 
 public partial class MainWindow : Window
 {
-    private const string ReleasesPage = "https://github.com/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases";
+    private int releaseCheck;
     private static readonly SolidColorBrush UpdateOrange = new(Color.FromRgb(255, 177, 91));
     private static readonly SolidColorBrush CurrentGreen = new(Color.FromRgb(120, 229, 173));
     private static readonly SolidColorBrush PreviewYellow = new(Color.FromRgb(255, 222, 113));
 
-    private void CheckUpdatesClick(object sender, RoutedEventArgs e) => Try(() =>
+    private void CheckUpdatesClick(object sender, RoutedEventArgs e)
     {
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReleasesPage) { UseShellExecute = true });
-    });
+        releaseCheck++;
+        var window=new OcsUpdateWindow(this);
+        if (window.ShowDialog()==true) Close();
+    }
+
+    internal bool PrepareForUpdate(Window owner) => CanDiscard(owner);
+    internal void UpdateAccepted() => dirty=false; // Discard was confirmed before launching Setup.
 
     private void OpenWebsiteClick(object sender, RoutedEventArgs e) => Try(() =>
     {
@@ -42,6 +47,11 @@ public partial class MainWindow : Window
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://se2ocs.dev/feedback/") { UseShellExecute = true });
     });
 
+    private void OpenDiscordClick(object sender, RoutedEventArgs e) => Try(() =>
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://discord.gg/YBkkJ3m4MF") { UseShellExecute = true });
+    });
+
     private void OpenPatreonClick(object sender, RoutedEventArgs e) => Try(() =>
     {
         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.patreon.com/cw/KIVLogics") { UseShellExecute = true });
@@ -50,30 +60,24 @@ public partial class MainWindow : Window
     internal async void CheckReleaseAtStartup(object sender, RoutedEventArgs e)
     {
         Loaded -= CheckReleaseAtStartup;
+        int request=++releaseCheck;
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("SE2OCS-UpdateCheck/1");
-            using var response = await client.GetAsync(
-                "https://api.github.com/repos/KrazyIvan007/KrazyIvan-SE2-Operator-Control-Station/releases/latest");
-            if (!response.IsSuccessStatusCode) return;
-            using var release = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
-            if (release.RootElement.ValueKind == JsonValueKind.Object &&
-                release.RootElement.TryGetProperty("tag_name", out var tag) &&
-                tag.ValueKind == JsonValueKind.String &&
-                Version.TryParse(tag.GetString()?.TrimStart('v', 'V'), out var latest) && IsLoaded)
-                ApplyReleaseVersion(latest);
+            var release=await OcsRelease.CheckAsync(CancellationToken.None);
+            if (IsLoaded && request==releaseCheck) ApplyReleaseVersion(release.Version);
         }
-        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException)
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException or IOException or InvalidDataException)
         {
-            // Keep the manual link usable if GitHub is unreachable or returns an unexpected response.
+            // The status button offers a fresh check even after an offline startup.
         }
     }
 
     internal void ApplyReleaseVersion(Version latest)
     {
-        var installed = Version.Parse(typeof(MainWindow).Assembly.GetName().Version!.ToString(3));
+        var installed = OcsRelease.Installed;
         bool update = latest > installed;
+        updateAvailable=update;
+        RefreshUpdatePulse();
         ReleaseStatusButton.Content = update ? "OCS Update Available" :
             latest == installed ? "Current Version Installed" : "Newer Version than Released";
         if (update)
@@ -178,7 +182,17 @@ public partial class MainWindow : Window
             bindingsWindow.ReloadOnEntry();
             return;
         }
-        var window = new Se2BindingsWindow { Owner = this, CurrentProfile = () => profile };
+        var window = new Se2BindingsWindow { Owner = this, CurrentProfile = () => profile,
+            OnControlsChanged=NativeKeysChanged,
+            OpenProfileControls=display =>
+            {
+                if (display!=null)
+                {
+                    OpenMfdBindings();
+                    mfdSetup?.ShowTarget(display.Display);
+                }
+                else { ShowKeybindings(true); Activate(); }
+            } };
         bindingsWindow = window;
         window.Closed += (_,_) => bindingsWindow = null;
         TrackWorkspaceWindow(BindingsPlacement, window);
@@ -209,6 +223,15 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        PreviewKeyDown += DetectKeypadKey;
+        Deactivated += (_, _) =>
+        {
+            if (capture is { } pending && CanDetectKeypadKey(pending.View,pending.Point))
+            {
+                timer.Stop();
+                capture = null;
+            }
+        };
         ShowKeybindings(false);
         var dashboardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         dashboardTimer.Tick += (_, _) => UpdateDashboardGameStatus();
@@ -294,7 +317,7 @@ public partial class MainWindow : Window
     {
         if (!e.WidthChanged) return;
         // Leave room for status messages at larger text sizes or narrow window widths.
-        bool compact = e.NewSize.Width < 760;
+        bool compact = e.NewSize.Width < 840;
         Grid.SetColumnSpan(Status, compact ? 2 : 1);
         Grid.SetColumn(FooterActions, compact ? 0 : 1);
         Grid.SetColumnSpan(FooterActions, compact ? 2 : 1);
@@ -307,6 +330,13 @@ public partial class MainWindow : Window
         UpdateLayout();
         if (Math.Abs(DashboardGrid.ColumnDefinitions[1].ActualWidth-16)>1 || rateRows.Count != 4)
             throw new InvalidOperationException("Home dashboard did not load its telemetry rows.");
+        foreach(var slider in new[]{AllRates,MusicVolume})
+        {
+            if (slider.Template.FindName("PART_Track",slider) is not System.Windows.Controls.Primitives.Track track ||
+                track.Thumb == null || track.Thumb.ActualWidth < 10 || track.Minimum != slider.Minimum ||
+                track.Maximum != slider.Maximum || track.Value != slider.Value || track.Orientation != slider.Orientation)
+                throw new InvalidOperationException("The dashboard slider lost its track or value binding.");
+        }
         double height = Height;
         Height = 1150;
         UpdateLayout();
@@ -365,6 +395,7 @@ public partial class MainWindow : Window
     {
         dirty = true;
         mfdBindingProfile = shortcutProfile = null;
+        bindingsWindow?.RefreshProfile();
         SetStatus(message + "  Choose Save changes to profile to apply.");
     }
     private bool CanDiscard(Window? owner = null)
@@ -441,10 +472,10 @@ public partial class MainWindow : Window
                 if (!choice.HasValue) return;
                 matchControllers = choice.Value;
             }
-            if (matchControllers && !EditHardware(owner ?? this, next, matchOnly: true)) return;
+            if (matchControllers && EditHardware(owner ?? this, next, matchOnly: true) == HardwareEdit.Cancelled) return;
             if (!isActive || matchControllers) next.Save(Profile.Active);
             profile=next;
-            selectedProfilePath=isActive?LastProfilePath:path;
+            SelectWorkspaceProfile(isActive ? LastProfilePath : path);
             if (!isActive) RememberActiveProfile();
             dirty=false;
             updating=true;
@@ -488,27 +519,29 @@ public partial class MainWindow : Window
 
     private void CreateProfileClick(object sender,RoutedEventArgs e) => Try(() => NameProfile(this,false));
 
-    private void NameProfile(Window owner,bool rename,string? source = null)
+    private void NameProfile(Window owner,bool rename,string? source = null, bool saveAs = false)
     {
-        if (!rename && !CanDiscard()) return;
+        if (!rename && !saveAs && !CanDiscard()) return;
         var wasActive = SamePath(source,LastProfilePath);
         var originalName = ProfileDisplayName(source);
         var panel = new StackPanel { Margin=new Thickness(18) };
-        var field = new TextBox { Margin=new Thickness(0,6,0,8),MaxLength=100,Text=rename ? originalName : "" };
+        var field = new TextBox { Margin=new Thickness(0,6,0,8),MaxLength=100,Text=rename ? originalName : saveAs && selectedProfilePath != null ? ProfileDisplayName(selectedProfilePath) + " Copy" : "" };
         var message = new TextBlock { TextWrapping=TextWrapping.Wrap };
-        var dialog = new Window { Owner=owner,Title=rename ? "Rename Profile" : "Create New Profile",Width=460,SizeToContent=SizeToContent.Height,
+        var dialog = new Window { Owner=owner,Title=saveAs ? "Save Profile As" : rename ? "Rename Profile" : "Create New Profile",Width=460,SizeToContent=SizeToContent.Height,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel,
             Background=(Brush)FindResource("Panel"),Foreground=(Brush)FindResource("Text") };
+        if (saveAs) panel.Children.Add(new TextBlock { TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,0,0,12),
+            Text=$"Save a copy of {ProfileDisplayName(selectedProfilePath)} with your current changes. The copy becomes active and the original stays unchanged." });
         panel.Children.Add(new TextBlock { Text="Profile name" });
         panel.Children.Add(field);
         panel.Children.Add(message);
         var buttons = new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0) };
         var cancel = new Button { Content="Cancel",IsCancel=true,Margin=new Thickness(0,0,6,0) };
-        var create = new Button { Content=rename ? "Rename" : "Create",IsDefault=true };
+        var create = new Button { Content=saveAs ? "Save Profile As" : rename ? "Rename" : "Create",IsDefault=true };
         buttons.Children.Add(cancel);
         buttons.Children.Add(create);
         panel.Children.Add(buttons);
-        var blank = Profile.Blank();
+        var blank = saveAs || rename ? null : Profile.Blank();
         string? createdPath = null;
         create.Click += (_,_) =>
         {
@@ -530,19 +563,27 @@ public partial class MainWindow : Window
                 if (canMove) File.Move(source!,path);
                 else if (rename && source != null) throw new FileNotFoundException("The saved profile no longer exists.",source);
                 else if (rename) (File.Exists(Profile.Active) && wasActive ? Profile.Open(Profile.Active) : profile).Save(path,overwrite:false);
-                else blank.Save(path,overwrite:false);
+                else if (saveAs)
+                {
+                    if (!SaveProfileCopy(path))
+                    {
+                        message.Text="Could not save the current notes. Check Player Management and try again.";
+                        return;
+                    }
+                }
+                else blank!.Save(path,overwrite:false);
                 createdPath = path;
                 dialog.DialogResult = true;
             }
             catch (IOException error) { message.Text=error.Message; }
             catch (UnauthorizedAccessException error) { message.Text=error.Message; }
         };
-        dialog.Loaded += (_,_) => { field.Focus(); if (rename) field.SelectAll(); };
+        dialog.Loaded += (_,_) => { field.Focus(); if (rename || saveAs) field.SelectAll(); };
         AppTextSize.FitDialog(dialog,panel,320);
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog() != true || saveAs) return;
         if (rename)
         {
-            if (SamePath(source,selectedProfilePath)) selectedProfilePath=createdPath;
+            RenameWorkspaceProfile(source, createdPath);
             if (wasActive)
             {
                 preferences["LastActiveProfile"]=createdPath;
@@ -552,8 +593,8 @@ public partial class MainWindow : Window
             SetStatus($"Renamed {originalName} to {ProfileDisplayName(createdPath)}.");
             return;
         }
-        selectedProfilePath=createdPath;
-        profile=blank;
+        SelectWorkspaceProfile(createdPath);
+        profile=blank!;
         updating=true;
         VehicleMode.SelectedItem=profile.VehicleMode;
         updating=false;
@@ -588,13 +629,18 @@ public partial class MainWindow : Window
             if (activeDeleted) { preferences["LastActiveProfile"]=null; SavePreferences(); }
             if (active != null && deleted.Any(path => SamePath(path,selectedProfilePath)))
             {
-                selectedProfilePath=LastProfilePath;
+                SelectWorkspaceProfile(LastProfilePath);
                 profile=active;
                 dirty=false;
                 updating=true;
                 VehicleMode.SelectedItem=profile.VehicleMode;
                 updating=false;
                 RefreshViews();
+            }
+            if (restoreWorkspace && deleted.Count > 0)
+            {
+                foreach (var path in deleted) workspacePlacements.Remove(NotesKey(path));
+                SaveWorkspacePlacements();
             }
             RefreshLibrary();
             if (deleted.Count > 0) SetStatus($"Deleted {deleted.Count} saved profile(s). The current SE2 configuration is still active.");
@@ -609,7 +655,8 @@ public partial class MainWindow : Window
             DeleteProfiles,(owner,path) => NameProfile(owner,true,SamePath(path,Profile.Active) ? null : path),
             owner => Load(Profile.Active,true,owner),Apply,SetFolder,() => NamedProfiles,() => BackupFolder,
             ImportBindings,
-            (owner, path) => Load(path, SamePath(path, Profile.Active), owner, matchControllers: true)) { Owner = this };
+            (owner, path) => Load(path, SamePath(path, Profile.Active), owner, matchControllers: true),
+            saveAs: owner => NameProfile(owner,false,saveAs:true)) { Owner = this };
         manager.ShowDialog();
         RefreshLibrary();
     });
@@ -625,9 +672,12 @@ public partial class MainWindow : Window
 
     private void ImportBindings(Window owner)
     {
-        var importer = new ImportBindingsWindow(profile, NamedProfiles, (dialog, target) => EditHardware(dialog, target)) { Owner = owner };
-        if (importer.ShowDialog() == true)
-            SetStatus($"Imported {ProfileDisplayName(importer.SavedPath)}. Select it to detect inputs.");
+        var importer = new ImportBindingsWindow(profile, NamedProfiles, (dialog, target) => EditHardware(dialog, target) != HardwareEdit.Cancelled) { Owner = owner };
+        if (importer.ShowDialog()!=true || importer.SavedPath is not { } path) return;
+        if (importer.LoadAfterImport) Load(path,false,owner);
+        if (!SamePath(path,selectedProfilePath))
+            SetStatus($"Created {ProfileDisplayName(path)}. Load it in Profiles, then open OCS Keybindings → Imported inputs.");
+        else SetStatus("Imported profile active. Check each device in OCS Keybindings → Imported inputs and save any changes.");
     }
 
     private void SetFolder(Window owner)
@@ -708,18 +758,41 @@ public partial class MainWindow : Window
 
     private void Apply() => SaveCurrent(selectedProfilePath);
 
+    private bool SaveProfileCopy(string path)
+    {
+        if (mfd?.FlushPlayerNotes() == false) return false;
+        if (File.Exists(path)) throw new IOException("That profile name is already in use.");
+
+        // Stage changes with independent note and radar identities. A failed
+        // create must leave all live controls attached to the original profile.
+        var copy = profile.CopyForSaveAs();
+        CopyNotesForNewProfile(copy);
+        copy.Save(path,overwrite:false);
+        copy.Save(Profile.Active);
+        volumeSave.Stop();
+        foreach (string key in new[] { "NotesId", "MfdRadarProfileId", "TrackingShortcutEnabled" })
+            if (copy.Data[key] is { } value) profile.Data[key] = value.DeepClone();
+        if (mfd != null) mfd.Navigation.RadarProfile = (string)profile.Data["MfdRadarProfileId"]!;
+        return ActivateSavedProfile(path);
+    }
+
     private bool SaveCurrent(string? path)
     {
         if (mfd?.FlushPlayerNotes() == false) return false;
         if (volumeSave.IsEnabled) SaveAmbience();
-        if (selectedProfilePath != null && !SamePath(path,selectedProfilePath)) CopyNotesForNewProfile();
+        if (selectedProfilePath != null && !SamePath(path,selectedProfilePath)) CopyNotesForNewProfile(profile);
         if (selectedProfilePath != null && !SamePath(path,selectedProfilePath) &&
             profile.Data["MfdRadarProfileId"] != null && mfd != null)
             profile.Data["MfdRadarProfileId"] = mfd.Navigation.RadarProfile = Guid.NewGuid().ToString("N");
         if (path != null && !SamePath(path,Profile.Active))
             profile.Save(path);
         profile.Save(Profile.Active);
-        selectedProfilePath=path;
+        return ActivateSavedProfile(path);
+    }
+
+    private bool ActivateSavedProfile(string? path)
+    {
+        SelectWorkspaceProfile(path, copyPlacement: true);
         dirty = false;
         RememberActiveProfile();
         mfd?.UpdatePlayerNotes();
@@ -849,8 +922,15 @@ public partial class MainWindow : Window
 
     private void HardwareClick(object sender, RoutedEventArgs e)
     {
-        if (!EditHardware(this, profile)) return;
+        var edit = EditHardware(this, profile);
+        if (edit == HardwareEdit.Cancelled) return;
         RefreshViews();
+        if (edit == HardwareEdit.SaveProfile)
+        {
+            Change("Custom hardware added to this profile.");
+            SaveChangesToProfile(this);
+            return;
+        }
         Try(() =>
         {
             var active = File.Exists(Profile.Active) ? Profile.Open(Profile.Active) : Profile.Empty();
@@ -867,24 +947,51 @@ public partial class MainWindow : Window
         });
     }
 
-    private bool EditHardware(Window owner, Profile target, bool matchOnly = false)
+    private enum HardwareEdit { Cancelled, SaveHardware, SaveProfile }
+
+    private HardwareEdit EditHardware(Window owner, Profile target, bool matchOnly = false)
     {
+        // The picker and the slot controls share a draft until Hardware Setup is accepted.
+        var draft = matchOnly ? target : Profile.ForImport(target);
+        var result = HardwareEdit.SaveHardware;
+        int? customIndex = null;
+        string? previousLeft = target.DeviceSelector("left");
+        bool inheritedSem = target.DeviceSelector("sem") == null;
+        var identifiedSlots = new HashSet<string>(StringComparer.Ordinal);
+        var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice, Action Reload)>();
         var panel = new StackPanel { Margin = new Thickness(16) };
         var dialog = new Window { Owner = owner, Content = panel, Title = matchOnly ? "Match saved controllers" : "Hardware setup", Width = 1130,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)FindResource("Panel"), Foreground = (Brush)FindResource("Text"), ResizeMode = ResizeMode.NoResize };
-        panel.Children.Add(new TextBlock
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 16) };
+        if (!matchOnly)
+        {
+            var add = new Button
+            {
+                Content = "Add Custom Hardware…", VerticalAlignment = VerticalAlignment.Center,
+                Background = MfdDisplayWindow.ColorBrush("#285070"), FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(16, 0, 0, 0),
+                ToolTip = "Set up an unlisted controller, import a layout or export one to share."
+            };
+            DockPanel.SetDock(add, Dock.Right);
+            header.Children.Add(add);
+            add.Click += (_, _) => Try(AddCustomHardware);
+        }
+        var instructions = new StackPanel();
+        instructions.Children.Add(new TextBlock
+        {
+            Text = matchOnly ? "Match saved controllers" : "Controller slots",
+            FontSize = 19, FontWeight = FontWeights.SemiBold
+        });
+        instructions.Children.Add(new TextBlock
         {
             Text = matchOnly
-                ? "Click Identify beside a saved slot, then move or press its matching controller. Unmatched slots keep their saved IDs and bindings."
-                : "Assign hardware before binding controls. Click Identify, then move or press a control on the matching device. Click Save hardware setup to apply the Windows device IDs.",
-            FontSize = 19, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 16)
+                ? "Click Identify, then move or press a control on the matching device. Other slots keep their saved IDs and bindings."
+                : "Choose a model for each slot. Click Identify, then press a button or move an axis on that device.",
+            Foreground = (Brush)FindResource("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
         });
-        string? previousLeft = target.DeviceSelector("left");
-        bool inheritedSem = target.DeviceSelector("sem") == null;
-        var identifiedSlots = new HashSet<string>(StringComparer.Ordinal);
-        var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice)>();
+        header.Children.Add(instructions);
+        panel.Children.Add(header);
         var labels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,8) };
         int sourceWidth = matchOnly ? 265 : 200;
         foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",sourceWidth) })
@@ -898,9 +1005,8 @@ public partial class MainWindow : Window
             row.Children.Add(new TextBlock { Text = slot.Label, Width = 150, VerticalAlignment = VerticalAlignment.Center });
             var type = new ComboBox { Width = 145, ItemsSource = Catalog.Types, Margin = new Thickness(0,0,8,0) };
             var brand = new ComboBox { Width = 105, Margin = new Thickness(0,0,8,0) };
-                        var model = new ComboBox { Width = 280, Margin = new Thickness(0,0,8,0) };
-            var source = new TextBox { Width = sourceWidth, VerticalContentAlignment = VerticalAlignment.Center,
-                Text = target.DeviceSelector(slot.Id) ?? (slot.Id == "sem" ? target.DeviceSelector("left") : "") ?? "" };
+            var model = new ComboBox { Width = 280, Margin = new Thickness(0,0,8,0) };
+            var source = new TextBox { Width = sourceWidth, VerticalContentAlignment = VerticalAlignment.Center };
             if (matchOnly)
             {
                 type.IsEnabled = brand.IsEnabled = model.IsEnabled = false;
@@ -950,7 +1056,7 @@ public partial class MainWindow : Window
                 catch (Exception ex) { SetStatus(ex.Message); identify.Content = "Retry"; }
                 finally { identify.IsEnabled=true; }
             };
-            var feedback = new Button { Content = "Feedback", ToolTip = "Test force feedback or vibration for this hardware slot" };
+            var feedback = new Button { Content = "Feedback", Margin = new Thickness(6, 0, 0, 0), ToolTip = "Test force feedback or vibration for this hardware slot" };
             feedback.Click += (_, _) =>
             {
                 var testWindow = new Window
@@ -966,25 +1072,37 @@ public partial class MainWindow : Window
             };
             if (!matchOnly) row.Children.Add(feedback);
             panel.Children.Add(row);
-            var custom = CustomHardwareDevice.Read(target,slot);
+            CustomHardwareDevice? custom = null;
             void UpdateModels() {
                 model.ItemsSource = custom != null && (string?)brand.SelectedItem == CustomHardwareDevice.Brand
                     ? new[] { "None", custom.Name } : new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem
                     && m.Brand == (string?)brand.SelectedItem).Select(m => m.Name));
                 model.SelectedIndex = 0;
             }
-            type.SelectionChanged += (_, _) => {
+            void UpdateBrands() {
                 brand.ItemsSource = new[] { "None" }.Concat(Catalog.Models.Where(m => m.Type == (string?)type.SelectedItem).Select(m => m.Brand).Distinct())
                     .Concat(custom != null ? new[] { CustomHardwareDevice.Brand } : []);
                 brand.SelectedIndex = 0;
-            };
+            }
+            type.SelectionChanged += (_, _) => UpdateBrands();
             brand.SelectionChanged += (_, _) => UpdateModels();
-            type.SelectedItem = target.HardwareFor(slot).Type;
-            var currentModel = Catalog.Models.FirstOrDefault(item=>item.Name==target.HardwareFor(slot).Model);
-            bool savedCustom = (string?)target.Data["Hardware"]?[slot.Id]?["Brand"] == CustomHardwareDevice.Brand && custom != null;
-            brand.SelectedItem = savedCustom ? CustomHardwareDevice.Brand : currentModel?.Brand ?? "None";
-            model.SelectedItem = savedCustom ? custom!.Name : currentModel?.Name ?? "None";
-            selections.Add((slot, type, brand, model, source));
+            void Reload()
+            {
+                custom = CustomHardwareDevice.Read(draft, slot);
+                var current = draft.HardwareFor(slot);
+                // A new or renamed custom layout can keep the same type and brand.
+                if ((string?)type.SelectedItem == current.Type) UpdateBrands();
+                else type.SelectedItem = current.Type;
+                var known = Catalog.Models.FirstOrDefault(item => item.Name == current.Model);
+                bool isCustom = (string?)draft.Data["Hardware"]?[slot.Id]?["Brand"] == CustomHardwareDevice.Brand && custom != null;
+                brand.SelectedItem = isCustom ? CustomHardwareDevice.Brand : known?.Brand ?? "None";
+                model.SelectedItem = isCustom ? custom!.Name : known?.Name ?? "None";
+                source.Text = draft.DeviceSelector(slot.Id) ?? (slot.Id == "sem" ? draft.DeviceSelector("left") : "") ?? "";
+                source.ToolTip = null;
+                identify.Content = "Identify";
+            }
+            Reload();
+            selections.Add((slot, type, brand, model, source, Reload));
         }
         var save = new Button
         {
@@ -995,7 +1113,28 @@ public partial class MainWindow : Window
         commands.Children.Add(save);
         commands.Children.Add(new Button { Content = "Cancel", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) });
         panel.Children.Add(commands);
-        save.Click += (_, _) => {
+        void StageRows()
+        {
+            foreach (var row in selections)
+            {
+                var selector = row.WindowsDevice.Text.Trim();
+                if (row.Slot.Id == "sem" && (SamePath(selector, draft.DeviceSelector("left")) ||
+                    (inheritedSem && SamePath(selector, previousLeft)))) selector = "";
+                draft.SetHardware(row.Slot,(string?)row.Type.SelectedItem ?? row.Slot.Type,
+                    (string?)row.Brand.SelectedItem ?? "None",(string?)row.Model.SelectedItem ?? "None",selector);
+            }
+        }
+        void AddCustomHardware()
+        {
+            StageRows();
+            var initial = customIndex ?? (Device.SelectedIndex >= 0 && Device.SelectedIndex < Catalog.Slots.Length ? Device.SelectedIndex : 0);
+            if (ShowCustomHardware(dialog, draft, initial, ReferenceEquals(target, profile)) is not { } added) return;
+            customIndex = Array.IndexOf(Catalog.Slots, added.Slot);
+            selections[customIndex.Value].Reload();
+            if (added.SaveProfile) Commit(HardwareEdit.SaveProfile);
+        }
+        void Commit(HardwareEdit choice)
+        {
             if (matchOnly)
             {
                 var matches = selections.Where(row => identifiedSlots.Contains(row.Slot.Id))
@@ -1014,24 +1153,24 @@ public partial class MainWindow : Window
                 MessageBox.Show(dialog,"Two selected slots have the same device ID. Identify each physical stick separately.","Hardware setup");
                 return;
             }
-            foreach (var row in selections)
-            {
-                var selector = row.WindowsDevice.Text.Trim();
-                if (row.Slot.Id == "sem" && (SamePath(selector, target.DeviceSelector("left")) ||
-                    (inheritedSem && SamePath(selector, previousLeft)))) selector = "";
-                target.SetHardware(row.Slot,(string?)row.Type.SelectedItem ?? row.Slot.Type,
-                    (string?)row.Brand.SelectedItem ?? "None",(string?)row.Model.SelectedItem ?? "None",selector);
-            }
+            StageRows();
+            target.CopyHardwareFrom(draft);
+            result = choice;
             dialog.DialogResult = true;
-        };
+        }
+        save.Click += (_, _) => Commit(HardwareEdit.SaveHardware);
         AppTextSize.FitDialog(dialog,panel,1095);
-        return dialog.ShowDialog() == true;
+        if (dialog.ShowDialog() != true) return HardwareEdit.Cancelled;
+        if (customIndex is int index && ReferenceEquals(target, profile)) Device.SelectedIndex = index;
+        return result;
     }
 
     private void DeviceChanged(object sender, SelectionChangedEventArgs e) { if (!updating) RefreshViews(); }
     private void AngleChanged(object sender, SelectionChangedEventArgs e)
     {
         if (updating) return;
+        timer.Stop();
+        capture = null;
         Select(null, null);
         editingHat = null;
         view = Angle.SelectedItem as View;
@@ -1043,6 +1182,7 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(profile, mfdProfile))
             RestoreHome(HomeSettings.Read(profile.Data["Home"] as JsonObject));
         SynchronizeMfdProfile();
+        bindingsWindow?.RefreshProfile();
         mfd?.UpdatePlayerNotes();
         timer.Stop(); capture = null; adding = false; editingHat = null;
         Select(null, null);
@@ -1147,7 +1287,8 @@ public partial class MainWindow : Window
             }
         }
         if (!view.ShowCustom) AddCallout.IsEnabled = false;
-        var image = new Image { Source = asset, Width = PhotoWidth, Height = PhotoHeight, Stretch = Stretch.Fill,
+        var keypad = AzeronViews.IsKeypad(view);
+        var image = new Image { Source = asset, Width = PhotoWidth, Height = PhotoHeight, Stretch = keypad ? Stretch.Uniform : Stretch.Fill,
             Cursor = adding ? Cursors.Cross : Cursors.Arrow };
         image.MouseLeftButtonUp += (_, e) => {
             if (!adding || view == null || !view.ShowCustom) return;
@@ -1163,6 +1304,11 @@ public partial class MainWindow : Window
         };
         Place(image, PhotoLeft, PhotoTop);
         Place(Text(view.Name.ToUpperInvariant(), 15, "Accent"), PhotoLeft, 23);
+        if (keypad)
+        {
+            Place(Text("Choose a view above for the other keys. The profile switch stays in Azeron.", 13, "Muted"),PhotoLeft,490);
+            Place(Text("Detect a controller input or a key sent by the active Azeron profile.",13,"Muted"),PhotoLeft,512);
+        }
         var points = profile.Points(view);
         var left = points.Where(p => p.X <= .5).OrderBy(p => p.Y).ThenBy(p=>p.X).ToArray();
         var right = points.Where(p => p.X > .5).OrderBy(p => p.Y).ThenByDescending(p=>p.X).ToArray();
@@ -1226,22 +1372,36 @@ public partial class MainWindow : Window
 
     private void DrawImportedInputs(View current)
     {
-        Place(Text("Imported inputs",24,"Accent"),18,18);
-        var identified = !string.IsNullOrWhiteSpace(profile.DeviceSelector(current.Alias ?? current.Device));
-        var hint = Text(identified
-            ? "Detect each control. For an axis, start centered and move in the direction shown."
-            : "Open Hardware setup and identify this device before detecting imported inputs.",14,"Muted");
-        Place(hint,18,56);
         var controls=profile.ImportedPoints(current.Slot ?? current.Device);
+        var ready=controls.Count(c=>profile.Input(current,c)!=null);
+        Place(Text($"Imported inputs   ·   {ready} of {controls.Length} detected",24,"Accent"),18,18);
+        var identified = !string.IsNullOrWhiteSpace(profile.DeviceSelector(current.Alias ?? current.Device));
+        var match=new Button { Content="Match detected inputs",IsEnabled=identified,
+            ToolTip="Fill empty bindings on this device from the imported actions. Existing choices are kept." };
+        match.Click+=(_,_)=>{
+            capture=null;
+            timer.Stop();
+            var count=profile.MatchMissingImports(current);
+            if(count==0) { SetStatus("No empty matches found. Use Detect input on a specific row to pair it."); return; }
+            Select(null,null);
+            Render();
+            Change($"Matched {count} imported control(s).");
+        };
+        Place(match,715,14);
+        var hint = Text(!identified
+            ? "Open Hardware setup and identify this device before detecting imported inputs."
+            : ready==controls.Length ? "Check the assigned actions and axis directions. Save changes to profile after editing."
+            : "Detect missing inputs here or on the controller diagram. For axes, start centered and move as shown.",14,"Muted");
+        Place(hint,18,56);
         for(var index=0;index<controls.Length;index++)
         {
             var control=controls[index];
             var imported=profile.ImportedInput(current,control)!;
             var label=imported.Axis ? $"{control.Label} · move {imported.Positive}" : control.Label;
-            DrawHatSlot(control,label,profile.Input(current,control),18+(index%3)*311,96+(index/3)*235,287,
-                allowDetect:identified,showDouble:imported.Assignments.Any(assignment=>assignment.Press=="Double"));
+            DrawHatSlot(control,label,profile.Input(current,control),18+(index%3)*311,96+(index/3)*252,287,
+                proposal:imported,allowDetect:identified,showDouble:imported.Assignments.Any(assignment=>assignment.Press=="Double"));
         }
-        Diagram.Height=Math.Max(Diagram.Height,96+((controls.Length+2)/3)*235);
+        Diagram.Height=Math.Max(Diagram.Height,96+((controls.Length+2)/3)*252);
     }
 
     private static double[] CalloutRows(View view,VkbHosasControl.Point[] points)
@@ -1320,6 +1480,12 @@ public partial class MainWindow : Window
             var px = PhotoLeft + PhotoWidth * point.X;
             var py = PhotoTop + PhotoHeight * point.Y;
             var brush = (Brush)FindResource("Accent");
+            if (AzeronViews.IsKeypad(current))
+            {
+                Diagram.Children.Add(new Polyline { Stroke = Brushes.Black, StrokeThickness = 3, Opacity = .78,
+                    IsHitTestVisible = false, Points = new PointCollection(routes[i]) });
+                Place(new Ellipse { Width=11, Height=11, Fill=Brushes.Black, IsHitTestVisible=false }, px-5.5,py-5.5);
+            }
             Diagram.Children.Add(new Polyline { Stroke = brush, StrokeThickness = 1.2, Opacity = .82, IsHitTestVisible = false,
                 Points = new PointCollection(routes[i]) });
             Place(new Ellipse { Width=7,Height=7,Fill=brush,IsHitTestVisible=false },px-3.5,py-3.5);
@@ -1331,22 +1497,25 @@ public partial class MainWindow : Window
             if (isHat)
             {
                 var directions = HatSlots.DirectionsFor(point).ToArray();
-                var hasCenter = HatSlots.HasCenter(point);
+            var hasCenter = HatSlots.HasCenter(point) || profile.Input(current,HatSlots.Part(point,"center","CenterPress"))!=null;
                 var inputs = directions.Select(direction =>
                     profile.HatDirection(current,point,HatSlots.Part(point,direction.Key,"Direction"),direction.Angle));
                 if (hasCenter) inputs = inputs.Append(profile.HatDirection(current,point,HatSlots.Part(point,"center","CenterPress"),-1));
                 if (HatSlots.HasAnalog(point))
                     inputs = inputs.Concat(AxisIds.Select(channel => profile.Input(current,HatSlots.Part(point,"analog-"+channel,"Axis"))));
-                if (profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
-                    inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,Profile.OrbitAxis(point,channel))));
+            if (profile.CustomHat(current,point) || profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
+                inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,profile.HatAxis(current,point,channel)))).Distinct();
                 WatchTestInput(header, inputs.Append(input));
-                var bound = inputs.Count(id => profile.HasShipHold(id) || profile.Assignments(id).Length + profile.Assignments(id,"Double").Length + profile.Assignments(id,"Long").Length > 0);
-                var edit = new Button { Content = point.Hat == HatLayout.AnalogClick ? "Open axes + center click ›"
+                var bound = inputs.Count(id => profile.HasShipHold(id) || profile.EditorAssignments(id).Length + profile.EditorAssignments(id,"Double").Length + profile.EditorAssignments(id,"Long").Length > 0);
+                var edit = new Button { Content = AzeronViews.IsKeypad(current) && point.Hat == HatLayout.MiniStick
+                    ? "Open axes, directions + click ›" : point.Hat == HatLayout.AnalogClick ? "Open axes + center click ›"
                     : $"Open {directions.Length} directions{(hasCenter ? " + center click" : "")} ›", Padding = new Thickness(4,1,4,1), FontSize = 11 };
                 edit.Click += (_, _) => OpenHat(point);
                 panel.Children.Add(edit);
-                panel.Children.Add(Text(point.Hat == HatLayout.AnalogClick ? "Two analog axes and a push"
-                    : profile.IsHatOrbit(current,point) ? "Whole hat · third-person orbit" : $"{bound} of {directions.Length + (hasCenter ? 1 : 0)} slots bound",10,"Muted"));
+            panel.Children.Add(Text(profile.IsHatOrbit(current,point) ? "Whole hat · third-person orbit"
+                : profile.CustomHat(current,point) ? "Custom analog axes"
+                : HatSlots.HasAnalog(point) ? "Axes, directions and click"
+                : $"{bound} of {directions.Length + (hasCenter ? 1 : 0)} slots bound",10,"Muted"));
             }
             else if (input == null)
             {
@@ -1362,11 +1531,11 @@ public partial class MainWindow : Window
                     header.BorderBrush = brush;
                     header.ToolTip = point.Label + " · Hold for ship Boost";
                 }
-                var choices = Profile.Functions(input,point.Kind);
-                var assignments = profile.Assignments(input);
+                var choices = profile.EditorFunctions(input,point.Kind);
+                var assignments = profile.EditorAssignments(input);
                 var box = new ComboBox { FontSize=11, Padding=new Thickness(4,0,0,0), MinHeight=21,
                     ItemsSource=choices, SelectedItem=GameActions.Display(assignments.FirstOrDefault() ?? "Unassigned"), IsTextSearchEnabled=true,
-                    ToolTip=assignments.Length > 1 ? string.Join(", ",assignments) : "Assign an SE2 function" };
+                    ToolTip=assignments.Length > 1 ? string.Join(", ",assignments) : "Assign an OCS or SE2 action" };
                 SearchBindings(box);
                 box.SelectionChanged += (_, _) => {
                     if (BindingSearch.IsRestoring(box) || box.SelectedItem is not string next) return;
@@ -1423,11 +1592,15 @@ public partial class MainWindow : Window
         back.Click += (_, _) => { editingHat=null; capture=null; timer.Stop(); Select(null,null); Render(); };
         Place(back,12,10);
         Place(Text(hat.Label,24,"Accent"),12,50);
-        var mode=new ComboBox { Width=240,ItemsSource=new[]{"Individual direction bindings","Whole hat · third-person orbit"},
-            SelectedIndex=profile.IsHatOrbit(current,hat)?1:0 };
+        var custom=profile.CustomHat(current,hat);
+        var mode=new ComboBox { Width=255,ItemsSource=new[]{"Individual direction bindings","Custom analog axes","Whole hat · third-person orbit"},
+            SelectedIndex=profile.IsHatOrbit(current,hat)?2:custom?1:0 };
         mode.SelectionChanged+=(_,_)=>{
-            profile.SetHatOrbit(current,hat,mode.SelectedIndex==1);
-            Change(mode.SelectedIndex==1?"Whole-hat orbit enabled. Learn a POV direction or the four cardinal inputs.":"Individual hat direction bindings enabled.");
+            capture=null;
+            timer.Stop();
+            Select(null,null);
+            profile.SetHatMode(current,hat,mode.SelectedIndex==1,mode.SelectedIndex==2);
+            Change($"{mode.SelectedItem} enabled.");
             Render();
         };
         Place(mode,385,54);
@@ -1438,18 +1611,52 @@ public partial class MainWindow : Window
             tune.Click += (_,_) => EditOrbitSettings(current,hat);
             Place(tune,675,54);
         }
-        if (orbit && profile.ReadOrbitTuning(current,hat).Analog)
+        if (custom || orbit && profile.ReadOrbitTuning(current,hat).Analog)
         {
-            Place(Text("Detect the two orbit axes separately. Move only the selected axis from center.",13),12,91);
-            var horizontal = Profile.OrbitAxis(hat,"horizontal");
-            var vertical = Profile.OrbitAxis(hat,"vertical");
-            DrawHatSlot(horizontal,"Horizontal orbit axis",profile.Input(current,horizontal),12,120,255,assign:false);
-            DrawHatSlot(vertical,"Vertical orbit axis",profile.Input(current,vertical),280,120,255,assign:false);
-            if (HatSlots.HasCenter(hat))
+            Place(Text(custom
+                ? "Start centered. Detect each axis once, then choose a continuous action or assign each direction separately."
+                : "Detect both orbit axes. Choose Custom analog axes above to use them for other actions.",13),12,91);
+            for (var i=0;i<2;i++)
             {
-                var center = HatSlots.Part(hat,"center","CenterPress");
-                DrawHatSlot(center,"●  Center click",profile.HatDirection(current,hat,center,-1),675,120,264);
+                var axis=profile.HatAxis(current,hat,i==0?"horizontal":"vertical");
+                var learned=profile.Input(current,axis);
+                var x=12+320*i;
+                DrawHatSlot(axis,i==0?"Horizontal axis":"Vertical axis",learned,x,120,298,assign:custom);
+                if (!custom) continue;
+                Place(Text("Directional actions",15,"Accent"),x,278);
+                foreach (var sign in new[]{-1,1})
+                {
+                    var half=learned is { Kind:"Axis" } ? learned with { Kind="AxisDirection", Angle=sign } : null;
+                    var title=i==0 ? sign<0 ? "←  Left  (−)" : "→  Right  (+)" : sign<0 ? "↑  Up  (−)" : "↓  Down  (+)";
+                    var y=sign<0?310:388;
+                    var label=new Button{Content=title,Width=298,Height=21,FontSize=12,Padding=new Thickness(2,0,2,0)};
+                    label.Click+=(_,_)=>Select(axis,learned);
+                    WatchTestInput(label,[half]);
+                    Place(label,x,y);
+                    var existing=profile.EditorAssignments(half).FirstOrDefault();
+                    var box=new ComboBox { Width=298,MinHeight=26,FontSize=12,IsEnabled=half!=null,
+                        ItemsSource=half==null ? new[]{"Detect the axis above"} : profile.EditorFunctions(half,half.Kind),
+                        SelectedItem=half==null ? "Detect the axis above" : GameActions.Display(existing ?? "Unassigned") };
+                    if (half!=null)
+                    {
+                        SearchBindings(box);
+                        box.SelectionChanged+=(_,_)=>{
+                            if (BindingSearch.IsRestoring(box) || box.SelectedItem is not string next ||
+                                !TryAssign(box,half,existing,next,"Single")) return;
+                            Select(axis,learned);
+                            Change("Analog direction changed.");
+                            Dispatcher.BeginInvoke(Render);
+                        };
+                    }
+                    Place(box,x,y+21);
+                }
             }
+            if (custom)
+            {
+                Place(Text("Direction actions use the physical axis sign. Reverse axis affects continuous actions only.",13,"Muted"),12,476);
+                Place(Text("Leave the full axis unassigned if you only want the directional actions.",13,"Muted"),12,500);
+            }
+            DrawCenter();
             return;
         }
         Place(Text(orbit
@@ -1466,14 +1673,16 @@ public partial class MainWindow : Window
             DrawHatSlot(slot,label,profile.HatDirection(current,hat,slot,angle),12+col*215,120+row*115,200,
                 !profile.IsHatOrbit(current,hat));
         }
-        if (HatSlots.HasCenter(hat))
+        DrawCenter();
+        void DrawCenter()
         {
             var center = HatSlots.Part(hat,"center","CenterPress");
-            DrawHatSlot(center,"●  Center click",profile.HatDirection(current,hat,center,-1),675,120,264);
+            DrawHatSlot(center,HatSlots.HasCenter(hat) ? "●  Center click" : "●  Center click (if supported)",
+                profile.Input(current,center),675,120,264);
         }
         if (HatSlots.HasAnalog(hat))
         {
-            var analogTop = HatSlots.HasCenter(hat) ? 360 : 120;
+            const int analogTop = 388;
             Place(Text("Analog channels",16),675,analogTop - 26);
             var twoAxes = hat.Hat is HatLayout.MiniStick or HatLayout.AnalogClick;
             var count = twoAxes ? 2 : AxisIds.Length;
@@ -1481,7 +1690,7 @@ public partial class MainWindow : Window
             {
                 var channel = AxisIds[index];
                 var label = twoAxes ? (index == 0 ? "Horizontal" : "Vertical") : channel;
-                var slot = HatSlots.Part(hat,"analog-"+channel,"Axis");
+                var slot = index<2 ? profile.HatAxis(current,hat,index==0?"horizontal":"vertical") : HatSlots.Part(hat,"analog-"+channel,"Axis");
                 DrawHatSlot(slot,label,profile.Input(current,slot),675+(index%2)*137,analogTop+(index/2)*108,128);
             }
             Diagram.Height = Math.Max(Diagram.Height,analogTop + ((count+1)/2)*108);
@@ -1490,14 +1699,23 @@ public partial class MainWindow : Window
             DrawHatSlot(hat,"Previously learned input",legacy,12,470,205);
     }
 
-    private void DrawHatSlot(VkbHosasControl.Point slot,string label,InputId? input,double x,double y,double width,bool assign=true,bool allowDetect=true,bool showDouble=false)
+    private void DrawHatSlot(VkbHosasControl.Point slot,string label,InputId? input,double x,double y,double width,bool assign=true,bool allowDetect=true,bool showDouble=false,ImportInput? proposal=null)
     {
         var panel = new StackPanel { Width=width };
-        var heading = new Button { Content=label,Padding=new Thickness(3,1,3,1),FontSize=12 };
+        var heading = new Button { Content=label, ToolTip=proposal?.Summary ?? label,Padding=new Thickness(3,1,3,1),FontSize=12 };
         WatchTestInput(heading, [input]);
         heading.Click += (_, _) => Select(slot,input);
         panel.Children.Add(heading);
         panel.Children.Add(Text(input?.Display ?? "Input not learned",12,"Muted"));
+        if (slot.Kind=="CenterPress")
+            panel.Children.Add(Text("Press straight in. Requires a button or key.",11,"Muted"));
+        if (proposal!=null)
+        {
+            var summary=Text("Imported  →  "+string.Join(" + ",proposal.Assignments.Select(a=>GameActions.Display(a.Target)+(a.Press=="Double" ? " (double)" : ""))),12,"Accent");
+            summary.TextTrimming=TextTrimming.CharacterEllipsis;
+            summary.ToolTip=proposal.Summary;
+            panel.Children.Add(summary);
+        }
         var detect = new Button { Content=input==null?"Detect input":"Detect again", Padding=new Thickness(4,2,4,2), IsEnabled=allowDetect };
         detect.Click += (_, _) => { Select(slot,input); CaptureClick(detect,new RoutedEventArgs()); };
         panel.Children.Add(detect);
@@ -1515,6 +1733,7 @@ public partial class MainWindow : Window
         }
         void AddAssignment(string press,string? caption)
         {
+            if (input==null && proposal!=null) return;
             if (caption != null) panel.Children.Add(Text(caption,11,"Muted"));
             if (input == null)
             {
@@ -1522,8 +1741,8 @@ public partial class MainWindow : Window
                     SelectedIndex=0, IsEnabled=false, FontSize=11, MinHeight=23 });
                 return;
             }
-            var existing = profile.Assignments(input,press);
-            var choice = new ComboBox { ItemsSource=Profile.Functions(input,slot.Kind),
+            var existing = profile.EditorAssignments(input,press);
+            var choice = new ComboBox { ItemsSource=profile.EditorFunctions(input,slot.Kind),
                 SelectedItem=GameActions.Display(existing.FirstOrDefault() ?? "Unassigned"),
                 FontSize=11, Padding=new Thickness(4,0,0,0), MinHeight=23 };
             SearchBindings(choice);
@@ -1531,7 +1750,7 @@ public partial class MainWindow : Window
                 if (BindingSearch.IsRestoring(choice) || choice.SelectedItem is not string next) return;
                 if (!TryAssign(choice, input, existing.FirstOrDefault(), next, press)) return;
                 Select(slot,input);
-                Change("Hat binding changed.");
+                Change(proposal==null ? "Hat binding changed." : "Imported binding changed.");
                 Dispatcher.BeginInvoke(Render);
             };
             panel.Children.Add(choice);
@@ -1547,14 +1766,15 @@ public partial class MainWindow : Window
         CaptureButton.IsEnabled = point != null && view != null;
         ForgetInput.IsEnabled = point != null && view != null && input != null;
         EditAsHat.IsEnabled = point != null && view != null && editingHat == null;
-        CaptureHint.Text = point != null && input?.Kind != "Keyboard" ? "Detect input, then move or press one physical control." : "";
+        CaptureHint.Text = point?.Kind=="CenterPress" ? "Press the center switch or its mapped key. Returning a POV to neutral is not a click." :
+            point != null && input?.Kind != "Keyboard" ? "Detect input, then move or press one physical control." : "";
         RefreshInspector();
     }
     private void RefreshInspector()
     {
         if (hardwareShortcutButton != null)
             hardwareShortcutButton.Visibility = selectedInput is { Kind: "Button" or "Hat" } ? Visibility.Visible : Visibility.Collapsed;
-        var assignments = profile.Assignments(selectedInput);
+        var assignments = profile.EditorAssignments(selectedInput);
         CurrentBinding.ItemsSource = assignments.Select(GameActions.Display).ToArray();
         CurrentBinding.SelectedIndex = assignments.Length > 0 ? 0 : -1;
         ClearBinding.IsEnabled = assignments.Length > 0;
@@ -1572,17 +1792,18 @@ public partial class MainWindow : Window
         if (digital)
         {
             var input=selectedInput!;
-            SinglePress.ItemsSource=Profile.Functions(input,input.Kind);
-            DoublePress.ItemsSource=Profile.Functions(input,input.Kind);
-            SinglePress.SelectedItem=GameActions.Display(profile.Assignments(input,"Single").FirstOrDefault() ?? "Unassigned");
-            DoublePress.SelectedItem=GameActions.Display(profile.Assignments(input,"Double").FirstOrDefault() ?? "Unassigned");
-            LongPress.ItemsSource = allowLong ? Profile.Functions(input,input.Kind) : null;
-            LongPress.SelectedItem = allowLong ? GameActions.Display(profile.Assignments(input,"Long").FirstOrDefault() ?? "Unassigned") : null;
+            SinglePress.ItemsSource=profile.EditorFunctions(input,input.Kind);
+            DoublePress.ItemsSource=profile.EditorFunctions(input,input.Kind);
+            SinglePress.SelectedItem=GameActions.Display(profile.EditorAssignments(input,"Single").FirstOrDefault() ?? "Unassigned");
+            DoublePress.SelectedItem=GameActions.Display(profile.EditorAssignments(input,"Double").FirstOrDefault() ?? "Unassigned");
+            LongPress.ItemsSource = allowLong ? profile.EditorFunctions(input,input.Kind) : null;
+            LongPress.SelectedItem = allowLong ? GameActions.Display(profile.EditorAssignments(input,"Long").FirstOrDefault() ?? "Unassigned") : null;
         }
-        ClearSingle.IsEnabled=digital && profile.Assignments(selectedInput,"Single").Length>0;
-        ClearDouble.IsEnabled=digital && profile.Assignments(selectedInput,"Double").Length>0;
-        ClearLong.IsEnabled=allowLong && profile.Assignments(selectedInput,"Long").Length>0;
+        ClearSingle.IsEnabled=digital && profile.EditorAssignments(selectedInput,"Single").Length>0;
+        ClearDouble.IsEnabled=digital && profile.EditorAssignments(selectedInput,"Double").Length>0;
+        ClearLong.IsEnabled=allowLong && profile.EditorAssignments(selectedInput,"Long").Length>0;
         updatingPress=false;
+        RefreshRelatedShortcuts();
     }
 
     private void RefreshShipBoostHint()
@@ -1616,6 +1837,7 @@ public partial class MainWindow : Window
         }
         profile.Assign(input, null, ShipBoostHold.IsChecked == true ? "Boost" : "Unassigned", ButtonGesture.ShipHold);
         RefreshShipBoostHint();
+        mfdSetup?.RefreshBindings();
         Change("Ship Boost binding changed.");
         Dispatcher.BeginInvoke(Render);
     }
@@ -1623,9 +1845,12 @@ public partial class MainWindow : Window
     private bool TryAssign(ComboBox combo, InputId input, string? previous, string label, string press)
     {
         string next = GameActions.Token(label);
-        if (BoostConflict.ForEdit(profile, input, press, previous, next) is { } conflict)
+        var action=DisplayShortcut.Find(next);
+        var problem=action!=null && action.Create(input,press,false) is { } pending
+            ? BoostConflict.ForMfd(profile,pending) : BoostConflict.ForEdit(profile, input, press, previous, next);
+        if (problem is { } conflict)
         {
-            var original = profile.Assignments(input, press).FirstOrDefault() ?? "Unassigned";
+            var original = profile.EditorAssignments(input, press).FirstOrDefault() ?? "Unassigned";
             BindingSearch.Restore(combo, GameActions.Display(original));
             if (conflict.Retry(this))
                 combo.Dispatcher.InvokeAsync(() =>
@@ -1634,7 +1859,14 @@ public partial class MainWindow : Window
                 }, DispatcherPriority.Input);
             return false;
         }
-        profile.Assign(input, previous, next, press);
+        if (!profile.EditAssignment(input,previous,next,press,out var error))
+        {
+            BindingSearch.Restore(combo,GameActions.Display(previous??"Unassigned"));
+            SetStatus(error??"Could not set this shortcut.");
+            return false;
+        }
+        mfdSetup?.RefreshBindings();
+        RefreshRelatedShortcuts();
         return true;
     }
 
@@ -1643,11 +1875,11 @@ public partial class MainWindow : Window
         if (updatingPress || selectedInput is not { Kind:not "Axis" } input
             || sender is not ComboBox { SelectedItem:string action } combo || BindingSearch.IsRestoring(combo)) return;
         var press=ReferenceEquals(sender,LongPress)?"Long":ReferenceEquals(sender,DoublePress)?"Double":"Single";
-        if (!TryAssign(combo, input, profile.Assignments(input,press).FirstOrDefault(), action, press)) return;
+        if (!TryAssign(combo, input, profile.EditorAssignments(input,press).FirstOrDefault(), action, press)) return;
         RefreshShipBoostHint();
-        ClearSingle.IsEnabled=profile.Assignments(input,"Single").Length>0;
-        ClearDouble.IsEnabled=profile.Assignments(input,"Double").Length>0;
-        ClearLong.IsEnabled=profile.Assignments(input,"Long").Length>0;
+        ClearSingle.IsEnabled=profile.EditorAssignments(input,"Single").Length>0;
+        ClearDouble.IsEnabled=profile.EditorAssignments(input,"Double").Length>0;
+        ClearLong.IsEnabled=profile.EditorAssignments(input,"Long").Length>0;
         Change(press + " press binding changed.");
         Dispatcher.BeginInvoke(Render);
     }
@@ -1656,7 +1888,8 @@ public partial class MainWindow : Window
     {
         if (selectedInput is not { Kind:not "Axis" } input) return;
         var press=ReferenceEquals(sender,ClearLong)?"Long":ReferenceEquals(sender,ClearDouble)?"Double":"Single";
-        profile.Assign(input,null,"Unassigned",press);
+        profile.EditAssignment(input,profile.EditorAssignments(input,press).FirstOrDefault(),"Unassigned",press,out _);
+        mfdSetup?.RefreshBindings();
         RefreshInspector();
         Render();
         Change(press+" press assignment cleared.");
@@ -1694,8 +1927,9 @@ public partial class MainWindow : Window
     private void ClearClick(object sender, RoutedEventArgs e)
     {
         if (selectedInput == null || CurrentBinding.SelectedItem is not string function) return;
-        var existing=profile.Assignments(selectedInput).FirstOrDefault(value => GameActions.Display(value) == function);
-        profile.Assign(selectedInput,existing,"Unassigned");
+        var existing=profile.EditorAssignments(selectedInput).FirstOrDefault(value => GameActions.Display(value) == function);
+        profile.EditAssignment(selectedInput,existing,"Unassigned","Single",out _);
+        mfdSetup?.RefreshBindings();
         RefreshInspector();
         Render();
         Change("Binding removed.");
@@ -1729,7 +1963,8 @@ public partial class MainWindow : Window
     private void CaptureClick(object sender,RoutedEventArgs e) => Try(() =>
     {
         if (view == null || selected == null) return;
-        if (string.IsNullOrWhiteSpace(profile.DeviceSelector(view.Alias ?? view.Device)))
+        bool keypadKey = CanDetectKeypadKey(view, selected);
+        if (!keypadKey && string.IsNullOrWhiteSpace(profile.DeviceSelector(view.Alias ?? view.Device)))
         {
             SetStatus("Identify this device in Hardware setup before detecting inputs.");
             return;
@@ -1737,11 +1972,41 @@ public partial class MainWindow : Window
         hardware ??= new VkbDevices(_ => { });
         samples.Clear();
         capture = (view,selected,DateTime.UtcNow);
-        SetStatus(profile.ImportedInput(view,selected) is { Axis:true } axis
+        SetStatus(selected.Kind=="CenterPress" ? "Press the center button or its mapped keyboard key. Esc cancels." : keypadKey ? "Press one Azeron control or its assigned keyboard key. Esc cancels."
+            : profile.ImportedInput(view,selected) is { Axis:true } axis
             ? $"Ready in half a second. From center, move {axis.Positive}."
             : "Ready in half a second. Press a button, move a hat, or move an axis.");
         timer.Start();
     });
+
+    private static bool CanDetectKeypadKey(View current, Point point) =>
+        point.Kind=="CenterPress" || AzeronViews.IsKeypad(current) && point.Kind is "Button" or "Direction";
+
+    // Accept keyboard-emulated center switches only during explicit, focused capture.
+    private void DetectKeypadKey(object sender, System.Windows.Input.KeyEventArgs args)
+    {
+        if (capture is not { } pending || pending.View != view || !KeybindingsPage.IsVisible ||
+            !CanDetectKeypadKey(pending.View, pending.Point) || args.OriginalSource is TextBoxBase) return;
+        var key = args.Key == System.Windows.Input.Key.System ? args.SystemKey : args.Key;
+        if (key == System.Windows.Input.Key.Escape)
+        {
+            args.Handled = true;
+            timer.Stop();
+            capture = null;
+            SetStatus("Input detection cancelled.");
+            return;
+        }
+        int code = KeyInterop.VirtualKeyFromKey(key);
+        if (code is <= 0 or > 255 || args.IsRepeat || System.Windows.Input.Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && key == System.Windows.Input.Key.F4) return;
+        args.Handled = true;
+        var input = new InputId("keyboard","Keyboard",code.ToString(CultureInfo.InvariantCulture));
+        timer.Stop();
+        capture = null;
+        profile.Learn(pending.View,pending.Point,input);
+        Select(pending.Point,input);
+        Render();
+        Change($"Learned keyboard key {key}. The same keyboard key shares this binding.");
+    }
 
     private static readonly string[] AxisIds = ["X","Y","Z","RX","RY","RZ","Slider1","Slider2"];
     private static int[] Values(JoystickState state) =>
@@ -1763,7 +2028,10 @@ public partial class MainWindow : Window
             if (alias == null || !MatchesDevice(profile.DeviceSelector(preferred),device)) continue;
             alias = preferred;
             var values = Values(state);
-            if (elapsed.TotalMilliseconds < 500 || !samples.ContainsKey(id)) { samples[id]=values; continue; }
+            // Only axes need the half-second baseline. A short center click
+            // during that window would otherwise be lost even on a live device.
+            if (task.Point.Kind is not ("CenterPress" or "Button") &&
+                (elapsed.TotalMilliseconds < 500 || !samples.ContainsKey(id))) { samples[id]=values; continue; }
             if (task.Point.Kind is not ("Axis" or "AxisDirection"))
             {
                 for (var i = 0; i < state.Buttons.Length; i++)
@@ -1803,7 +2071,7 @@ public partial class MainWindow : Window
         {
             capture=null;
             timer.Stop();
-            SetStatus($"{input.Display} is already assigned. Detect the intended control or clear its existing assignment.");
+            SetStatus("This input or axis action already has another assignment. Clear it first or detect a different control.");
             return;
         }
         profile.Learn(task.View,point,input);
@@ -1811,7 +2079,12 @@ public partial class MainWindow : Window
         capture=null; timer.Stop();
         Select(point,input);
         Render();
-        Change("Learned " + input.Display + ".");
+        var actions=profile.EditorAssignments(input).Select(GameActions.Display)
+            .Concat(profile.EditorAssignments(input,"Double").Select(a=>GameActions.Display(a)+" (double)")).ToArray();
+        Change(actions.Length>0 ? $"{input.Display} → {string.Join(" + ",actions)}." :
+            profile.ImportedPoints(task.View.Slot ?? task.View.Device).Length>0
+            ? $"Learned {input.Display}. No automatic match. Use Detect input on the intended row under Imported inputs."
+            : "Learned " + input.Display + ".");
     }
 
     private static bool MatchesDevice(string? selector,VkbDevices.Device device)
@@ -1824,7 +2097,7 @@ public partial class MainWindow : Window
     private void DrawKeyboard()
     {
         Place(Text("KEYBOARD  /  Windows virtual keys", 22, "Accent"), 18, 20);
-        Place(Text("Select a key to assign an SE2 function.", 13, "Muted"), 18, 51);
+        Place(Text("Select a key to assign an OCS or SE2 action.", 13, "Muted"), 18, 51);
         const double unit = 39, gap = 4, start = 18, top = 133;
         const double nav = start + unit*15 + 15, pad = nav + unit*3 + 15;
         void Key(string label,int code,double x,double y,double units=1,double height=1)
@@ -1832,7 +2105,7 @@ public partial class MainWindow : Window
             var input = new InputId("keyboard","Keyboard",code.ToString());
             var button = new Button { Content=label, Width=unit*units-gap, Height=unit*height-gap, Padding=new Thickness(1),
                 FontSize=label.Length>8?9:11, ToolTip=$"{label} · Windows VK {input.Value}" };
-            if (profile.HasShipHold(input) || profile.Assignments(input).Length + profile.Assignments(input,"Double").Length +
+            if (profile.HasShipHold(input) || profile.ShortcutsFor(input).Any() || profile.Assignments(input).Length + profile.Assignments(input,"Double").Length +
                 profile.Assignments(input,"Long").Length > 0) button.BorderBrush=(Brush)FindResource("Accent");
             WatchTestInput(button, [input]);
             button.Click += (_, _) => Select(new VkbHosasControl.Point(input.Value,label,0,0,"Keyboard"),input);
@@ -1907,12 +2180,49 @@ public partial class MainWindow : Window
         return Side(a,b,c)*Side(a,b,d)<-1e-8 && Side(c,d,a)*Side(c,d,b)<-1e-8;
     }
 
+    private static void CheckAnalogHat(Profile test,View current,Point hat,string file)
+    {
+        var rx=new InputId("left","Axis","RX");
+        var down=new InputId("left","AxisDirection","RY",1);
+        var up=down with {Angle=-1};
+        var center=HatSlots.Part(hat,"center","CenterPress");
+        var click=new InputId("left","Button","72");
+        var cancel=DisplayShortcut.All.Single(a=>a.Action==MfdBinding.StopFlight);
+        var speed=GameActions.Display("ToggleSpeedLimit");
+        var orbit=SE2VkbHosas.PressCatalog.Read(System.Text.Json.JsonSerializer.SerializeToElement(test.Data));
+        if (!orbit.IsOrbitAxis("left","RX") || orbit.IsOrbitAxis("right","RX"))
+            throw new InvalidDataException("Whole-hat orbit did not reserve the correct physical axis.");
+        test.SetHatMode(current,hat,true,false);
+        test.Assign(rx,null,"Yaw");
+        test.Learn(current,center,click);
+        test.Assign(click,null,GameActions.Token(speed));
+        test.Assign(up,null,"Lights");
+        if(!test.EditAssignment(down,null,cancel.Label,"Single",out var problem)) throw new InvalidDataException(problem);
+        test.Save(file);
+        var restored=Profile.Open(file);
+        var catalog=SE2VkbHosas.PressCatalog.Read(System.Text.Json.JsonSerializer.SerializeToElement(restored.Data));
+        if (catalog.IsOrbitAxis("left","RX") || !restored.CustomHat(current,hat) ||
+            restored.Input(current,restored.HatAxis(current,hat,"horizontal"))!=rx ||
+            !restored.Assignments(rx).Contains("Yaw") || !restored.EditorAssignments(down).Contains(cancel.Label) ||
+            !restored.Assignments(up).Contains("Lights") || restored.Input(current,center)!=click ||
+            !restored.Assignments(click).Contains("ToggleSpeedLimit") ||
+            !Profile.Functions(click,"Button").Contains(speed) || !Profile.Functions(new("keyboard","Keyboard","75"),"Keyboard").Contains(speed) ||
+            !catalog.Interrupts.Any(i=>i.Buttons is [{Axis:"RY", Direction:1}]))
+            throw new InvalidDataException("Custom hat, speed limiter or independent center click did not round-trip.");
+        restored.SetHatMode(current,hat,false,true);
+        if (!restored.IsHatOrbit(current,hat) || !restored.ReadOrbitTuning(current,hat).Analog ||
+            !restored.Assignments(click).Contains("ToggleSpeedLimit"))
+            throw new InvalidDataException("Restoring analog orbit lost the center click.");
+    }
+
     public void Check()
     {
         CheckMfdBindingPersistence();
+        CheckSharedBindings();
         BoostConflict.Check();
         CheckMfdSeatLayouts();
         CheckHardwareShortcuts();
+        CheckAzeronCatalog();
         CheckCustomHardware();
         foreach (var angle in SemViews.All.GroupBy(item => item.Photo))
         {
@@ -1983,6 +2293,7 @@ public partial class MainWindow : Window
         }
         new DeadZoneEditor(new HeadDeadZone()).VerifyLocks();
         if (GameActions.Available.Count == 0) throw new InvalidOperationException("No SE2 action definitions found.");
+        CheckCustomBindings();
         foreach (var model in Views.All)
         {
             if (model.Photo.StartsWith("schematic:",StringComparison.Ordinal))
@@ -2088,6 +2399,7 @@ public partial class MainWindow : Window
                 (string?)sample.Data["HatOrbits"]?["left:" + hat.Key]?["Horizontal"]?["Axis"] != "RX" ||
                 (string?)sample.Data["HatOrbits"]?["left:" + hat.Key]?["Vertical"]?["Axis"] != "RY")
                 throw new InvalidDataException("Customized orbit axes did not reach the game profile.");
+            CheckAnalogHat(sample.CopyForSaveAs(),hatView,hat,file);
             sample.SaveOrbitTuning(hatView,hat,new OrbitTuning());
             sample.Assign(east,null,"Lights");
             sample.Assign(center,null,"TobiiRecenter");

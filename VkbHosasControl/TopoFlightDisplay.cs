@@ -16,11 +16,19 @@ internal sealed partial class GroundRadarView
     private static readonly Pen Wings = Line("#FFDB54", 2.4);
     private static readonly Typeface InstrumentFace = new("Segoe UI");
 
-    private void DrawMapTitle(DrawingContext dc)
+    private static readonly Pen RangeRim = Line("#6A659FB9",1);
+    private static string RangeText(double meters) =>
+        meters>=1000 ? $"{meters/1000:0.##} km" : $"{meters:0.##} m";
+
+    private void DrawMapTitle(DrawingContext dc, double spaceRange = 0)
     {
-        if (ActualWidth < 235) return;
-        dc.DrawRoundedRectangle(InstrumentBack, null, new Rect(6, 6, 74, 23), 4, 4);
-        DrawText(dc, "Topo Radar", new WpfPoint(12, 9), MfdDisplayWindow.Accent);
+        if (ActualWidth < 150) return;
+        string title = spaceRange>0 ? "Topo Radar · Space" : "Topo Radar";
+        if (ActualWidth < 285) title = "Topo";
+        if (spaceRange>0) title += $"  ·  {RangeText(spaceRange)}";
+        var label = InstrumentText($"{title}  ·  {orbit.Zoom:0.##}×", 12, MfdDisplayWindow.Accent);
+        dc.DrawRoundedRectangle(InstrumentBack, null, new Rect(6, 6, label.Width + 12, 23), 4, 4);
+        dc.DrawText(label, new WpfPoint(12, 9));
     }
 
     private void DrawLegend(DrawingContext dc, double center, double relief)
@@ -52,7 +60,10 @@ internal sealed partial class GroundRadarView
             $"{Math.Abs(roll):0.0}° {(roll > 0 ? "R" : "L")}";
         string agl = flight.Altitude is { } height ? units.Distance(height) : "—";
         string speed = flight.Speed is { } velocity ? units.Speed(velocity) : "—";
-        const double width = 192, heightPx = 88;
+        double g = flight.GravityG.GetValueOrDefault();
+        bool showGravity = double.IsFinite(g) && g > 0;
+        const double width = 192;
+        double heightPx = showGravity ? 104 : 88;
         double scale = Math.Min(1, Math.Min((ActualWidth - 12) / width, (ActualHeight - 12) / 160));
         if (scale <= 0) return;
         dc.PushTransform(new TranslateTransform(ActualWidth - width * scale - 6, 6));
@@ -64,6 +75,7 @@ internal sealed partial class GroundRadarView
         dc.DrawLine(InstrumentEdge, new WpfPoint(84, 44), new WpfPoint(width - 8, 44));
         Row(54, "AGL", agl);
         Row(72, "Speed", speed);
+        if (showGravity) Row(90, "Gravity", g < .01 ? "<0.01 g" : $"{g:0.00} g");
         dc.Pop();
         dc.Pop();
 

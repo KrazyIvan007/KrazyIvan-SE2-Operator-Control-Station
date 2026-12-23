@@ -17,28 +17,64 @@ internal sealed partial class FpsRadarWindow
         private readonly record struct Return(Vector3 Normal, (ScreenPoint Screen, double Depth) Projection, int Support);
         private readonly Dictionary<RadarPoint, Return> returns = new();
         private readonly List<(RadarPoint A, RadarPoint B, RadarPoint C, Vector3 Normal, bool NearShell)> facets = [];
-        private readonly int[] rock = new int[256], station = new int[256], ship = new int[256];
+        private readonly int[] rock = new int[256], station = new int[256], ship = new int[256], warning = new int[256];
         private WriteableBitmap? bitmap;
         private float[] depth = [], foregroundDepth = [];
+        // Only the nearest equipment face contributes. Edges of adjoining
+        // triangles and overlapping pipe segments cannot double the opacity.
+        private float[] equipmentDepth = [];
+        private int[] equipment = [];
+        private bool hasEquipment;
+        // Resolve the two grid layers once per pixel, so stacked armor does not
+        // darken the view. Terrain, damage pulses and conduits have separate colors.
+        private int gridFade;
+        private int[] underGrid = [];
+        private byte[] gridLayers = [];
+
+        internal void SetGridTransparency(int percent)
+        {
+            gridFade = Math.Clamp(percent, 0, 100);
+            if (gridFade is 0 or 100) return;
+            if (underGrid.Length != pixels.Length)
+            {
+                underGrid = new int[pixels.Length];
+                gridLayers = new byte[pixels.Length];
+            }
+            else Array.Clear(gridLayers);
+            pixels.CopyTo(underGrid, 0);
+        }
+        internal double DepthAt(ScreenPoint p)
+        {
+            int x=(int)(p.X*sx),y=(int)(p.Y*sy);
+            if ((uint)x>=width || (uint)y>=height) return 0;
+            int at=y*width+x;
+            double inverse=Math.Max(depth[at],equipmentDepth[at]);
+            return inverse>0 ? range*(1/inverse-1) : 0;
+        }
         private int[] pixels = [], foreground = [];
         private int width, height;
         private float sx, sy, range;
         private float chestX, chestY, chestDepth, radiusSquared;
         private bool hasForeground;
 
-        internal void SetColors(Color terrain, Color fixedGrid, Color mobileGrid)
+        internal void SetColors(Color terrain, Color fixedGrid, Color mobileGrid, Color damaged)
         {
             for (int i = 0; i < 256; i++)
             {
                 rock[i] = Tint(terrain, i / 190d);
                 station[i] = Tint(fixedGrid, i / 190d);
                 ship[i] = Tint(mobileGrid, i / 190d);
+                warning[i] = Tint(damaged, .76 + i / 760d);
             }
-            static int Tint(Color color, double brightness)
-            {
-                int Channel(byte c) => (int)Math.Min(255, c * brightness);
-                return unchecked((int)0xff000000) | (Channel(color.R) << 16) | (Channel(color.G) << 8) | Channel(color.B);
-            }
+        }
+
+        internal static int[] EquipmentColors(Color color) =>
+            Enumerable.Range(0,256).Select(i=>Tint(color,.23+i/212d)).ToArray();
+
+        private static int Tint(Color color, double brightness)
+        {
+            int Channel(byte c) => (int)Math.Min(255, c * brightness);
+            return unchecked((int)0xff000000) | (Channel(color.R) << 16) | (Channel(color.G) << 8) | Channel(color.B);
         }
 
         internal void Begin(Rect bounds, int meters)
@@ -55,14 +91,19 @@ internal sealed partial class FpsRadarWindow
                 foregroundDepth = new float[w * h];
                 pixels = new int[w * h];
                 foreground = new int[w * h];
+                equipmentDepth = new float[w * h];
+                equipment = new int[w * h];
             }
             sx = (float)(width / bounds.Width);
             sy = (float)(height / bounds.Height);
             range = meters;
+            gridFade = 0;
             Array.Clear(depth);
             Array.Clear(pixels);
             if (hasForeground) Array.Clear(foregroundDepth);
             hasForeground = false;
+            if (hasEquipment) Array.Clear(equipmentDepth);
+            hasEquipment = false;
         }
 
         internal void Terrain(RadarPoint[][] mesh, Func<RadarPoint,(ScreenPoint Screen, double Depth)> project,
@@ -127,13 +168,14 @@ internal sealed partial class FpsRadarWindow
         }
 
         internal void GridTriangle((ScreenPoint Screen, double Depth) a, (ScreenPoint Screen, double Depth) b,
-            (ScreenPoint Screen, double Depth) c, Vector3 u, Vector3 v, bool mobile)
+            (ScreenPoint Screen, double Depth) c, Vector3 u, Vector3 v, bool mobile, bool damaged = false, int[]? tint = null, byte opacity = 0)
         {
+            if (gridFade == 100 && !damaged && tint == null) return;
             // Hard normals on machinery preserve steps, sloped panels and corners.
             var normal = Vector3.Cross(u,v);
             float light = 82 + 114 * Math.Abs(Vector3.Dot(normal, new(-.48f, -.33f, .81f))) /
                 Math.Max(1e-6f, normal.Length());
-            Triangle(Project(a, light), Project(b, light), Project(c, light), mobile ? ship : station);
+            Triangle(Project(a, light), Project(b, light), Project(c, light), tint ?? (damaged ? warning : mobile ? ship : station), opacity:opacity);
         }
 
         private Vertex Project((ScreenPoint Screen, double Depth) p, float light)
@@ -142,7 +184,7 @@ internal sealed partial class FpsRadarWindow
             return new((float)p.Screen.X * sx, (float)p.Screen.Y * sy, inverse, light * inverse);
         }
 
-        private void Triangle(Vertex a, Vertex b, Vertex c, int[] palette, bool shell = false)
+        private void Triangle(Vertex a, Vertex b, Vertex c, int[] palette, bool shell = false, byte opacity = 0)
         {
             // Increment barycentric weights across scanlines. Inverse depth
             // keeps lighting continuous even on long foreshortened surfaces.
@@ -155,7 +197,13 @@ internal sealed partial class FpsRadarWindow
             int y1 = Math.Min(height-1, (int)MathF.Ceiling(Math.Max(a.Y,Math.Max(b.Y,c.Y))));
             if (x0 > x1 || y0 > y1) return;
             float du = vy/det, dv = -uy/det;
-            bool grid = ReferenceEquals(palette, station) || ReferenceEquals(palette, ship);
+            bool grid = opacity!=0 || ReferenceEquals(palette, station) || ReferenceEquals(palette, ship) || ReferenceEquals(palette, warning);
+            bool fadeGrid = gridFade is >0 and <100 && grid && !ReferenceEquals(palette, warning);
+            // Use a subpixel edge tolerance in screen units. A fixed tolerance in
+            // barycentric coordinates varies with triangle size on long merged decks.
+            float epsilonU = grid ? .04f * (Math.Abs(vx) + Math.Abs(vy)) / Math.Abs(det) : .00005f;
+            float epsilonV = grid ? .04f * (Math.Abs(ux) + Math.Abs(uy)) / Math.Abs(det) : .00005f;
+            float epsilonW = grid ? .04f * (Math.Abs(vx-ux) + Math.Abs(vy-uy)) / Math.Abs(det) : .00005f;
             bool cutaway = false;
             if (grid && Math.Max(a.InvDepth, Math.Max(b.InvDepth,c.InvDepth)) > chestDepth)
             {
@@ -172,34 +220,48 @@ internal sealed partial class FpsRadarWindow
                 int k = y*width+x0;
                 for (int x = x0; x <= x1; x++, k++, u+=du, v+=dv)
                 {
-                    if (u < -.00005f || v < -.00005f || u+v > 1.00005f) continue;
+                    if (u < -epsilonU || v < -epsilonV || u+v > 1+epsilonW) continue;
                     float z = a.InvDepth + u*(b.InvDepth-a.InvDepth) + v*(c.InvDepth-a.InvDepth);
-                    if (z <= depth[k]) continue;
+                    // Coverage outside the exact edge can close a rounding crack,
+                    // but must never win a depth tie against the adjacent deck.
+                    bool fringe = grid && (u < 0 || v < 0 || u+v > 1);
+                    float testDepth = fringe ? z * .995f : z;
+                    if (opacity!=0 ? testDepth<=equipmentDepth[k] : testDepth<=depth[k]) continue;
                     // Keep only the nearest occluder in a separate layer. A stack of
                     // near walls must never accumulate opacity and hide the passage.
                     if (shell && z <= chestDepth) continue;
                     bool inFront = shell || (cutaway && z > chestDepth);
-                    if (inFront && z <= foregroundDepth[k]) continue;
+                    if (opacity==0 && inFront && testDepth <= foregroundDepth[k]) continue;
                     float light = (a.Light + u*(b.Light-a.Light) + v*(c.Light-a.Light)) / z;
                     // Subtle stationary grain avoids bands on long gradients.
                     uint noise = unchecked((uint)k * 0x9e3779b9u);
                     noise = unchecked((noise ^ noise >> 16) * 0x85ebca6bu);
-                    int grain = grid ? (int)(noise >> 30) - 1 : (int)(noise >> 28) - 7;
+                    int grain = grid ? 0 : (int)(noise >> 29) - 3;
                     int color = palette[Math.Clamp((int)(light + .5f) + grain, 0, 255)];
-                    if (inFront)
+                    if (opacity!=0)
+                    {
+                        hasEquipment=true;
+                        equipmentDepth[k]=testDepth;
+                        equipment[k]=(color & 0xffffff) | (opacity << 24);
+                    }
+                    else if (inFront)
                     {
                         hasForeground = true;
-                        foregroundDepth[k] = z;
+                        foregroundDepth[k] = testDepth;
                         float r2 = (x-chestX)*(x-chestX) + (y-chestY)*(y-chestY);
                         float t = Math.Min(1, r2 / radiusSquared);
                         float fade = t*t*(3-2*t);
-                        int alpha = (int)(12 + (grid ? 243 : 67) * fade);
+                        int alpha = ReferenceEquals(palette,warning) ? (int)(140 + 115*fade) : (int)(12 + (grid ? 243 : 67) * fade);
                         foreground[k] = (color & 0xffffff) | (alpha << 24);
+                        if (gridFade is >0 and <100)
+                            gridLayers[k] = (byte)((gridLayers[k] & 1) | (fadeGrid ? 2 : 0));
                     }
                     else
                     {
                         pixels[k] = color;
-                        depth[k] = z;
+                        depth[k] = testDepth;
+                        if (gridFade is >0 and <100)
+                            gridLayers[k] = (byte)((gridLayers[k] & 2) | (fadeGrid ? 1 : 0));
                     }
                 }
             }
@@ -228,19 +290,48 @@ internal sealed partial class FpsRadarWindow
                 if ((rgb & 255) > 40 || (rgb & 0xff0000) > 0x390000)
                     pixels[i] = rgb + (((~rgb) & 0x00f8f8f8) >> 3);
             }
+            if (gridFade is >0 and <100)
+            {
+                for (int i=0; i<pixels.Length; i++)
+                    if ((gridLayers[i] & 1) != 0)
+                        Blend(i, underGrid[i] == 0 ? 0x050b11 : underGrid[i], gridFade * 256 / 100);
+            }
             if (hasForeground)
             {
                 for (int i = 0; i < pixels.Length; i++)
                 {
                     // An adjoining side wall can tie the deck depth at a shared edge.
                     if (foregroundDepth[i] <= depth[i] + .0002f) continue;
-                    int front = foreground[i];
-                    int back = pixels[i] == 0 ? 0x050b11 : pixels[i];
-                    int a = (int)((uint)front >> 24);
-                    int rb = (((front & 0xff00ff) * a + (back & 0xff00ff) * (256-a)) >> 8) & 0xff00ff;
-                    int g = (((front & 0xff00) * a + (back & 0xff00) * (256-a)) >> 8) & 0xff00;
-                    pixels[i] = unchecked((int)0xff000000) | rb | g;
+                    int alpha = (int)((uint)foreground[i] >> 24);
+                    if (gridFade is >0 and <100 && (gridLayers[i] & 2) != 0)
+                        alpha = alpha * (100-gridFade) / 100;
+                    Blend(i,foreground[i],alpha);
                 }
+            }
+            if (hasEquipment)
+            {
+                for (int i=0;i<pixels.Length;i++)
+                {
+                    float z=equipmentDepth[i];
+                    if (z==0) continue;
+                    int alpha=(int)((uint)equipment[i] >> 24);
+                    // Retain a faint trace through the deck and cutaway walls.
+                    bool solid = z < depth[i]-.0002f, front = z < foregroundDepth[i]-.0002f;
+                    if (solid || front)
+                    {
+                        bool behindGrid = gridFade is >0 and <100 &&
+                            (!solid || (gridLayers[i]&1)!=0) && (!front || (gridLayers[i]&2)!=0);
+                        alpha = behindGrid ? alpha * (100 + gridFade*2) / 300 : alpha/3;
+                    }
+                    Blend(i,equipment[i],alpha);
+                }
+            }
+            void Blend(int i,int front,int a)
+            {
+                int back = pixels[i] == 0 ? 0x050b11 : pixels[i];
+                int rb = (((front & 0xff00ff) * a + (back & 0xff00ff) * (256-a)) >> 8) & 0xff00ff;
+                int g = (((front & 0xff00) * a + (back & 0xff00) * (256-a)) >> 8) & 0xff00;
+                pixels[i] = unchecked((int)0xff000000) | rb | g;
             }
         }
     }

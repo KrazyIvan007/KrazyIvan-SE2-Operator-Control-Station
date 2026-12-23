@@ -88,7 +88,8 @@ internal static class DetailTelemetry
     internal static DetailReport Capture(
         CubeGridComponent grid, BlockOctreeComponent? serverBlocks,
         double battery, double batteryMax, double hydrogen, double hydrogenMax,
-        double? altitudeAgl = null, bool systemsRequested = true, bool combatRequested = true, bool miningRequested = true)
+        double? altitudeAgl = null, bool systemsRequested = true, bool combatRequested = true, bool miningRequested = true,
+        LcdBlockReadings? lcdBlocks = null)
     {
         if (!ReferenceEquals(grid, _previousGrid))
         {
@@ -116,6 +117,7 @@ internal static class DetailTelemetry
                 if (OverBudget(started))
                 {
                     status = "Some blocks unavailable · scan budget";
+                    lcdBlocks?.IncompleteDetailScan();
                     break;
                 }
                 if (block is null) continue;
@@ -132,7 +134,10 @@ internal static class DetailTelemetry
                 {
                     string name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
                     if (ReadMechanism(block, mechanical, id, name) is { } detail)
+                    {
                         mechanisms.Add(detail);
+                        if (serverBlocks != null) lcdBlocks?.Mechanism(block, detail);
+                    }
                 }
                 if (combatRequested && entity.TryGet<ProjectileWeaponBaseComponent>() is { } weapon)
                 {
@@ -147,6 +152,8 @@ internal static class DetailTelemetry
                     bool? collecting = !running || !drill.IsDrillingVoxels || action == "Secondary"
                         ? false : CollectionState(drill, now);
                     drills.Add(new(name, id, running, collecting));
+                    if (serverBlocks != null)
+                        lcdBlocks?.Status("Drills", block, true, collecting == true ? "Collecting" : running ? "Running" : "Idle");
                 }
             }
         }

@@ -62,31 +62,78 @@ internal static class GameActions
     internal static IReadOnlySet<Guid> FlightActions { get; private set; } = new HashSet<Guid>();
 
     private static HashSet<string> duplicateLabels = [];
+    // Preserve legacy button tokens as +1, while keeping continuous axes unsigned.
+    internal static string ButtonToken(string token) =>
+        token.StartsWith("game:",StringComparison.Ordinal) && Available.Any(a=>a.Type=="Analog" && a.Token==token)
+            ? token + ":+1" : token;
+    internal static string Stored(string token) => token.StartsWith("game:", StringComparison.Ordinal)
+        && token.EndsWith(":+1", StringComparison.Ordinal) ? token[..^3] : token;
+
+    private static string Direction(GameAction action, bool negative)
+    {
+        string sign = negative ? "(-1)" : "(+1)";
+        if (action.Name == "SelectAdjacentTile")
+            return $"SE2 / Toolbar {(negative ? "Right" : "Left")} {sign} · SelectAdjacentTile · Analog";
+        return $"{Label(action)} {sign}";
+    }
+
+    internal static IEnumerable<string> Choices(bool axis)
+    {
+        foreach (var action in Available)
+        {
+            if (axis || action.Type!="Analog") yield return Label(action);
+            else
+            {
+                yield return Direction(action,false);
+                yield return Direction(action,true);
+            }
+        }
+    }
+
+    private static string NativeToken(string label)
+    {
+        if (!label.StartsWith("SE2 / ",StringComparison.Ordinal)) return label;
+        foreach (var action in Available)
+        {
+            if (label==Label(action)) return action.Token;
+            if (action.Type!="Analog") continue;
+            if (label==Direction(action,false)) return action.Token;
+            if (label==Direction(action,true)) return action.Token + ":-1";
+        }
+        return label;
+    }
     private static string Label(GameAction action) => !duplicateLabels.Contains(action.Label)
         ? action.Label : $"{action.Label} [{action.Id.ToString("N")[..8]}]";
     public static string Display(string value)
     {
+        if (value.StartsWith("custom:",StringComparison.Ordinal)) return "Custom / " + value[7..];
         if (value=="TobiiRecenter") return "Head tracking · Recenter (Tobii / TrackIR)";
         if (value=="TobiiToggle") return "Head tracking · Toggle on/off (Tobii / TrackIR)";
+        if (value=="ToggleSpeedLimit") return "Toggle Speed Limiter (Control Seat / Cockpit)";
         if (value=="Power") return "Toggle Grid Power On/Off";
         if (value=="GridPowerOn") return "Toggle Grid Power On";
         if (value=="GridPowerOff") return "Toggle Grid Power Off";
         if (value=="ThirdPersonZoomIn") return "Camera Distance: Zoom in (Alt + wheel up)";
         if (value=="ThirdPersonZoomOut") return "Camera Distance: Zoom out (Alt + wheel down)";
         if (!value.StartsWith("game:", StringComparison.Ordinal)) return value;
-        var action = Available.FirstOrDefault(a=>a.Token==value);
-        return action == null ? $"Unavailable in this SE2 build ({value[5..]})" : Label(action);
+        bool signed=value.EndsWith(":-1",StringComparison.Ordinal) || value.EndsWith(":+1",StringComparison.Ordinal);
+        string raw=signed ? value[..^3] : value;
+        var action = Available.FirstOrDefault(a=>a.Token==raw);
+        if (action==null || signed && action.Type!="Analog") return $"Unavailable in this SE2 build ({value[5..]})";
+        return signed ? Direction(action,value[^2]=='-') : Label(action);
     }
         public static string Token(string label) => label switch
     {
+        _ when label.StartsWith("Custom / ",StringComparison.Ordinal) => "custom:" + label[9..],
         "Tobii · Recenter" or "Head tracking · Recenter (Tobii / TrackIR)" => "TobiiRecenter",
         "Tobii · Toggle on/off" or "Head tracking · Toggle on/off (Tobii / TrackIR)" => "TobiiToggle",
+        "Toggle Speed Limiter (Control Seat / Cockpit)" => "ToggleSpeedLimit",
         "Toggle Grid Power On/Off" => "Power",
         "Toggle Grid Power On" => "GridPowerOn",
         "Toggle Grid Power Off" => "GridPowerOff",
         "Camera Distance: Zoom in (Alt + wheel up)" => "ThirdPersonZoomIn",
         "Camera Distance: Zoom out (Alt + wheel down)" => "ThirdPersonZoomOut",
-        _ => Available.FirstOrDefault(a=>label.StartsWith("SE2 / ",StringComparison.Ordinal) && Label(a)==label)?.Token ?? label
+        _ => NativeToken(label)
     };
 }
 

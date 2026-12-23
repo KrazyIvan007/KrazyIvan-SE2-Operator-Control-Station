@@ -89,15 +89,18 @@ internal static class HatOrbit
         foreach (var hat in inCockpit ? settings.HatOrbits.Values.AsEnumerable() : [])
         {
             var motion = Vector2.Zero;
-            foreach (var item in hat.ResolvedDirections)
-                if (settings.FindDevice(item.Input.Device,devices) is { } device && item.Input.Read(device))
-                {
-                    var radians=(float)(item.Angle*Math.PI/180);
-                    motion+=new Vector2(MathF.Sin(radians),-MathF.Cos(radians));
-                }
-            if (hat.Analog && hat.Horizontal is { } x && hat.Vertical is { } y)
-                motion = new Vector2(x.Read(settings.FindDevice(x.Device, devices)?.State),
-                    y.Read(settings.FindDevice(y.Device, devices)?.State));
+            if (hat.Analog)
+                motion = new Vector2(hat.Horizontal is { } x ? x.Read(settings.FindDevice(x.Device, devices)?.State) : 0,
+                    hat.Vertical is { } y ? y.Read(settings.FindDevice(y.Device, devices)?.State) : 0);
+            else
+            {
+                foreach (var item in hat.ResolvedDirections)
+                    if (settings.FindDevice(item.Input.Device,devices) is { } device && item.Input.Read(device))
+                    {
+                        var radians=(float)(item.Angle*Math.PI/180);
+                        motion+=new Vector2(MathF.Sin(radians),-MathF.Cos(radians));
+                    }
+            }
             float magnitude = MathF.Sqrt(motion.LengthSquared());
             float deadzone = hat.Analog ? Math.Clamp(hat.Deadzone, 0, .8f) : 0;
             if (magnitude <= deadzone) continue;

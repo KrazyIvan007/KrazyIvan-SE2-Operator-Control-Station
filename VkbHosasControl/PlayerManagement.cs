@@ -18,8 +18,10 @@ internal sealed partial class MfdCoordinator
     private Window? playerWindow;
     private TabItem? gpsTab;
     private PlayerGps? playerGps;
+    private PlayerToolbarStates? toolbarStates;
     private bool gpsFresh;
     private TextBlock? playerText;
+    private PlayerLiveStatus? liveStatus;
     private StackPanel? sessions, journal, deaths;
     private PersonalNotes? personalNotes;
     private JsonElement? playerFrame;
@@ -43,8 +45,9 @@ internal sealed partial class MfdCoordinator
         {
             playerWindow = null;
             playerGps = null;
+            toolbarStates = null;
             gpsTab = null;
-            playerText = null;
+            playerText = null; liveStatus=null;
             journalKey = null;
             sessions = journal = deaths = null;
             personalNotes = null;
@@ -53,6 +56,7 @@ internal sealed partial class MfdCoordinator
             fpsToggle = null;
             fpsAvailability = null;
         };
+        if (owner is MainWindow main) main.TrackWorkspaceDialog(playerWindow);
         playerWindow.Show();
         Refresh();
     }
@@ -71,10 +75,16 @@ internal sealed partial class MfdCoordinator
         };
         System.Windows.Automation.AutomationProperties.SetName(tabs, "Player tools");
         playerText = new TextBlock { TextWrapping=TextWrapping.Wrap, LineHeight=21 };
-        AddTab("Live Status", playerText);
+        liveStatus=new PlayerLiveStatus();
+        var statusPanel=new StackPanel();
+        statusPanel.Children.Add(liveStatus);
+        statusPanel.Children.Add(playerText);
+        AddTab("Live Status", statusPanel);
         playerGps = new PlayerGps(Navigation, () => Changed?.Invoke());
         gpsTab = AddTab("GPS", playerGps.Host);
         playerGps.Host.IsVisibleChanged += (_,_) => playerGps?.Refresh(playerFrame,gpsFresh);
+        AddTab("Toolbar States", toolbarStates = new PlayerToolbarStates(saveRoot ?? Profile.Root,
+            Path.GetDirectoryName(telemetryPath)!));
         AddTab("Session History", sessions = new StackPanel());
         AddTab("Exploration Journal", journal = new StackPanel());
         AddTab("Death Log", deaths = new StackPanel());
@@ -119,10 +129,15 @@ internal sealed partial class MfdCoordinator
         playerFrame = frame;
         gpsFresh = fresh;
         playerGps?.Refresh(frame, fresh);
+        toolbarStates?.Refresh(fresh ? connectedTelemetryProcess : null, String(frame, "ToolbarSession"),
+            Bool(frame, "MultiplayerPlaytest") == true);
         var player = Member(frame, "Player");
         var activity = playerHistory.Observe(String(frame, "WorldId"), player);
         UpdatePlayerNotes();
+        // Keep linked notebooks live even when the Player Management window is closed.
+        UpdateNoteBoards(frame,fresh);
         if (playerText == null) return;
+        liveStatus?.Update(player,activity,String(frame,"WorldId"),fresh);
         SetFactionAvailability(frame);
         if (factionTab?.IsEnabled == true) RefreshFaction(String(frame,"WorldId"));
         RenderJournal(activity, String(frame, "WorldId"), String(player, "Identity"));
@@ -133,22 +148,16 @@ internal sealed partial class MfdCoordinator
         }
         var lines = new List<string>
         {
-            $"{Display("SaveName")}  ·  {Display("WorldType")}",
-            $"OCS tracking since {activity.Started.ToLocalTime():d}",
-            "",
-            $"Time in save  {Duration(activity.Seconds.GetValueOrDefault("Save"))}",
+            $"{Display("WorldType")}  ·  OCS tracking since {activity.Started.ToLocalTime():d}",
             $"Time on foot  {Duration(activity.Seconds.GetValueOrDefault("On foot"))}",
             $"Time in zero gravity  {Duration(activity.Seconds.GetValueOrDefault("Zero gravity"))}",
             $"Deaths observed by OCS  {(activity.HasLifeData ? activity.Deaths.ToString() : "Unavailable")}",
             "",
-            $"Life status  {ReadState("Alive", "Alive", "Dead")}",
-            $"Seat status  {ReadState("OnFoot", "On foot", "Seated")}",
-            $"Current grid  {Display("Grid")}",
+            fresh ? $"Current grid  {Display("Grid")}" : "Last reported location and mission",
             $"Planet  {Display("Planet")}",
             $"Sector  {Display("Sector")}",
             $"Gravity  {ReadState("InGravity", "In gravity", "Zero gravity")}",
-            $"Current mission  {Display("Mission")}",
-            "Almagest progression  Unavailable"
+            $"Current mission  {Display("Mission")}"
         };
         if (Member(player, "Objectives") is { ValueKind: JsonValueKind.Array } objectives)
         {

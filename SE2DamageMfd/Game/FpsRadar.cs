@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using Keen.Game2.Simulation.GameSystems.BlockPlacement.Projections;
 using Keen.Game2.Client.GameSystems.PlayerControl;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.Characters.Damage;
@@ -9,6 +10,8 @@ using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Conveyors;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors;
+using Keen.VRage.Library.Definitions;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.Core;
@@ -26,11 +29,11 @@ namespace SE2DamageMfd.Game;
 
 internal static partial class Hooks
 {
-    private sealed record FpsBlock(string Category, GroundStaticPoint[] Corners, bool Mobile);
+    private sealed record FpsBlock(string Category, GroundStaticPoint[] Corners, bool Mobile, bool Damaged);
     private sealed record FpsConveyor(GroundStaticPoint Start, GroundStaticPoint End, double Radius, bool Isolated);
     private sealed record ConveyorSegment(Vector3D Start, Vector3D End, double Radius, bool Isolated);
-    private sealed record FpsGrid(WorldTransform Transform, (string Category, Vector3D Min, Vector3D Max)[] Blocks,
-        Vector3D[] AccessPoints, ConveyorSegment[] Conveyors, Vector3D[][] DetailedFaces,
+    private sealed record FpsGrid(WorldTransform Transform, (string Category, Vector3D Min, Vector3D Max, bool Damaged)[] Blocks,
+        Vector3D[] AccessPoints, ConveyorSegment[] Conveyors, Vector3D[][] DetailedFaces, Vector3D[][] DamagedFaces,
         (Vector3D Position, string Label)[] StoragePoints, bool Mobile);
     private sealed record FpsShape(Vector3D[][] Faces);
     private static readonly ConditionalWeakTable<IPhysicsCollider, FpsShape> FpsShapes = new();
@@ -44,12 +47,13 @@ internal static partial class Hooks
     private sealed record FpsProjectileHit(Entity Character, Vector3D SourceDirection, long At);
     private static FpsProjectileHit? fpsProjectileHit;
     // Used only by the single frame writer.
-    private static (string Category, Vector3D[] Corners, bool Mobile)[] mergedBlocks = [];
+    private static (string Category, Vector3D[] Corners, bool Mobile, bool Damaged)[] mergedBlocks = [];
     private static Vector3D[] mergedAccessPoints = [];
     private static (Vector3D Position, string Label)[] mergedStoragePoints = [];
     private static ConveyorSegment[] conveyorRoutes = [];
     private static Vector3D[][] detailedFaces = [];
     private static Vector3D[][] mobileFaces = [];
+    private static Vector3D[][] damagedFaces = [], damagedMobileFaces = [];
     private static FpsGridOcclusion? gridOcclusion;
     private static void DeclareFpsHitIndicator()
     {
@@ -158,9 +162,25 @@ internal static partial class Hooks
         if (interior) FpsSurface.Reset();
         var rooms = roomFrames;
         bool seated = seat != null;
-        // Only send the signed walking speed. No entity reads on the scan worker.
+        // Sample the character on the simulation thread. Thrust is a translation
+        // command, never inferred from world velocity, turning or moving decks.
         double walkingSpeed = 0;
-        if (!seated && anchor.TryGet<CharacterMovementComponent>()?.CurrentMovementState == CharacterMovementState.Ground &&
+        var movement = seated ? null : anchor.TryGet<CharacterMovementComponent>();
+        bool jetpack = movement?.CurrentMovementState == CharacterMovementState.Jetpack;
+        GroundStaticPoint? jetInput = null;
+        if (jetpack && !movement!.IsJetpackFuelDepleted)
+        {
+            if (anchor.Data.TryGet<CharacterMovementComponent.JetpackModeData>(out var mode) && mode.IsBoosting)
+                jetInput = new(0,1,0);
+            else if (anchor.Data.TryGet<ControlData>(out var flight))
+            {
+                var v = flight.Movement;
+                double magnitude = v.X*v.X + v.Y*v.Y + v.Z*v.Z;
+                if (double.IsFinite(magnitude) && magnitude > .0025)
+                    jetInput = new(v.X, -v.Z, v.Y);
+            }
+        }
+        else if (movement?.CurrentMovementState == CharacterMovementState.Ground &&
             anchor.Data.TryGet<CharacterPhysicsState>(out var physics) && anchor.Data.TryGet<ControlData>(out var control))
         {
             var relative = Vector3D.Transform(new Vector3D(physics.GroundVelocity),inverse);
@@ -168,6 +188,9 @@ internal static partial class Hooks
                 control.Movement.X*control.Movement.X + control.Movement.Z*control.Movement.Z, relative.X, relative.Z);
         }
         var captured = DateTimeOffset.UtcNow;
+#if SE2_PLAYTEST
+        var nearbyPlayers = CaptureFpsPlayers(origin, range, Project);
+#endif
         GroundStaticPoint? incomingFire = null;
         if (!seated && Volatile.Read(ref fpsProjectileHit) is { } impact &&
             impact.Character == anchor && now - impact.At is >= 0 and < 1600)
@@ -186,33 +209,36 @@ internal static partial class Hooks
                 {
                     var geometry = RoomGeometry(rooms).ToArray();
                     mergedBlocks = geometry.SelectMany(grid => grid.Blocks
-                        .GroupBy(block => block.Category)
+                        .GroupBy(block => (block.Category, block.Damaged))
                         .SelectMany(category => DockingGeometry.Merge(category.Select(block => (block.Min, block.Max)).ToList())
-                            .Select(box => (category.Key, GroundStaticGrids.Corners(grid.Transform, box.Min, box.Max), grid.Mobile))))
+                            .Select(box => (category.Key.Category, GroundStaticGrids.Corners(grid.Transform, box.Min, box.Max), grid.Mobile, category.Key.Damaged))))
                         .ToArray();
                     mergedAccessPoints = geometry.SelectMany(grid => grid.AccessPoints).ToArray();
                     mergedStoragePoints = geometry.SelectMany(grid => grid.StoragePoints).ToArray();
                     conveyorRoutes = geometry.SelectMany(grid => grid.Conveyors).ToArray();
                     detailedFaces = geometry.Where(grid => !grid.Mobile).SelectMany(grid => grid.DetailedFaces).ToArray();
                     mobileFaces = geometry.Where(grid => grid.Mobile).SelectMany(grid => grid.DetailedFaces).ToArray();
+                    damagedFaces = geometry.Where(grid => !grid.Mobile).SelectMany(grid => grid.DamagedFaces).ToArray();
+                    damagedMobileFaces = geometry.Where(grid => grid.Mobile).SelectMany(grid => grid.DamagedFaces).ToArray();
                     gridOcclusion = new FpsGridOcclusion(mergedBlocks.Select(block => block.Corners),
-                        [.. detailedFaces, .. mobileFaces]);
+                        [.. detailedFaces, .. mobileFaces, .. damagedFaces, .. damagedMobileFaces]);
                     mergedRooms = rooms;
                 }
                 if (!seated && gridOcclusion != null)
                     voxels = gridOcclusion.Visible(voxels, eye, origin, pose.Orientation);
                 var blocks = mergedBlocks.Where(block => WithinScan(block.Corners, origin, range)).Select(block =>
-                    new FpsBlock(block.Category, block.Corners.Select(Project).ToArray(), block.Mobile)).ToArray();
+                    new FpsBlock(block.Category, block.Corners.Select(Project).ToArray(), block.Mobile, block.Damaged)).ToArray();
                 var accessPoints = mergedAccessPoints.Where(point => (point - origin).LengthSquared() <= range * range)
                     .Select(Project).ToArray();
                 var storagePoints = mergedStoragePoints.Where(point => (point.Position - origin).LengthSquared() <= Math.Min(range, 30) * Math.Min(range, 30))
                     .Select(point => new { Position = Project(point.Position), point.Label }).ToArray();
-                var conveyors = conveyorRoutes.Where(route =>
-                        (route.Start - origin).LengthSquared() <= range * range ||
-                        (route.End - origin).LengthSquared() <= range * range).Select(route =>
+                // RoomGeometry already checked each owning block. An elbow or a
+                // long run can intersect the scan with both ports outside it.
+                var conveyors = conveyorRoutes.Select(route =>
                     new FpsConveyor(Project(route.Start), Project(route.End), route.Radius, route.Isolated)).ToArray();
                 GroundStaticPoint[][] Surfaces(Vector3D[][] faces) => faces
-                    .Where(face => face.Any(point => (point - origin).LengthSquared() <= range * range))
+                    // RoomGeometry has already range-tested the block bounds. A
+                    // triangle can span the scan even when all vertices lie outside.
                     .Select(face => face.Select(Project).ToArray()).ToArray();
                 string destination = FpsRadarPath;
                 string temporary = destination + "." + Environment.ProcessId + ".tmp";
@@ -220,9 +246,14 @@ internal static partial class Hooks
                 File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     ProcessId = Environment.ProcessId, CapturedUtc = captured,
-                    Range = range, Seated = seated, WalkingSpeed = walkingSpeed, Voxels = voxels, Blocks = blocks, AccessPoints = accessPoints,
+                    Range = range, Seated = seated, WalkingSpeed = walkingSpeed,
+                    Jetpack = jetpack, JetInput = jetInput, Voxels = voxels, Blocks = blocks, AccessPoints = accessPoints,
                     Conveyors = conveyors, DetailedFaces = Surfaces(detailedFaces), MobileFaces = Surfaces(mobileFaces),
+                    DamagedFaces = Surfaces(damagedFaces), DamagedMobileFaces = Surfaces(damagedMobileFaces),
                     IncomingFire = incomingFire, StoragePoints = storagePoints,
+#if SE2_PLAYTEST
+                    Players = nearbyPlayers,
+#endif
                     Pose = new { origin.X, origin.Y, origin.Z, Qx = pose.Orientation.X, Qy = pose.Orientation.Y,
                         Qz = pose.Orientation.Z, Qw = pose.Orientation.W }
                 }));
@@ -270,7 +301,11 @@ internal static partial class Hooks
         double squared = range * range;
         foreach (var entity in session.GetEntitiesOfType<CubeGridComponent>())
         {
-            if (!entity.Data.TryGet<BoundingBoxData>(out var gridBounds) ||
+            // Projected plans have their own source and bounds. Only read a physical
+            // grid's materialized block octree, even when it hosts an attached plan.
+            if (entity.TryGet<GridPhysicsComponent>() is not { } physics ||
+                entity.TryGet<ProjectionSourceComponent>() != null ||
+                !entity.Data.TryGet<BoundingBoxData>(out var gridBounds) ||
                 entity.TryGet<BlockOctreeComponent>() is not { } storage) continue;
             var transform = entity.Data.GetWorldTransform();
             var local = Vector3D.Transform(origin - transform.Position, Quaternion.Inverse(transform.Orientation));
@@ -279,7 +314,7 @@ internal static partial class Hooks
             double distance = (local - closest).LengthSquared();
             if (distance <= squared)
                 grids.Add((transform, local, storage, distance,
-                    entity.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static,
+                    physics.GridMotionType == BodyArgs.Motion.Static,
                     (Vector3D)gridBounds.BoundingBox.Min, (Vector3D)gridBounds.BoundingBox.Max));
         }
         var nearest = grids.OrderBy(grid => grid.Distance).ToArray();
@@ -359,47 +394,54 @@ internal static partial class Hooks
             Math.Abs(value - min) < .001 || Math.Abs(value - max) < .001;
     }
 
-    private static void ReadConveyorRoute(CubeBlockComponent block, Vector3D center, List<ConveyorSegment> routes)
+    // The network answers connectivity. It cannot supply the geometry of a line:
+    // SE2's ordinary lines have no subgraph to translate a dummy to a node ID.
+    private static bool IsolatedConveyor(ConveyorComponent? conveyor)
     {
-        if (block.Entity.TryGet<ConveyorComponent>() is not { IsRegistered: true } conveyor ||
-            conveyor.ConveyorSystem is not { } system ||
-            !system.ConveyorGraph.TryGetNodeIndices(conveyor.DEntity, out var nodes) ||
-            nodes == null || nodes.Count == 0) return;
-
-        var graph = system.ConveyorGraph;
-        bool isolated = true;
+        if (conveyor is not { IsRegistered:true } || conveyor.ConveyorSystem is not { } system ||
+            !system.ConveyorGraph.TryGetNodeIndices(conveyor.DEntity,out var nodes) ||
+            nodes==null || nodes.Count==0) return false;
+        var graph=system.ConveyorGraph;
         foreach (int index in nodes)
         {
-            var node = graph.GetNode(index);
-            if (graph.TryGetLinkedConveyorSystem(index) != null ||
-                (node.Edges != null && node.Edges.Keys.Any(other => graph.GetNode(other).Owner != node.Owner)))
-            {
-                isolated = false;
-                break;
-            }
+            var node=graph.GetNode(index);
+            if (graph.TryGetLinkedConveyorSystem(index)!=null ||
+                node.Edges!=null && node.Edges.Keys.Any(other=>graph.GetNode(other).Owner!=node.Owner)) return false;
         }
+        return true;
+    }
 
-        var model = conveyor.Model;
-        if (model == null) return;
-        var world = model.Entity.Data.GetWorldTransform();
-        var ports = new Dictionary<int, List<(Vector3D Point, double Radius)>>();
-        foreach (var type in system.Configuration.PipeableDummies)
+    private static ConveyorSegment[] ReadConveyorRoute(CubeBlockComponent block, WorldTransform grid,
+        Vector3D center, out bool isolated)
+    {
+        var conveyor=block.Entity.TryGet<ConveyorComponent>();
+        isolated=IsolatedConveyor(conveyor);
+        var model=conveyor?.Model ?? block.Entity.TryGet<ModelComponent>();
+        if (model==null || !DefinitionManager.Instance.TryGetConfiguration<ConveyorSystemConfiguration>(out var config))
+            return [];
+        var world=model.Entity.Data.GetWorldTransform();
+        var inverse=Quaternion.Inverse(grid.Orientation);
+        var ports=new List<(Vector3D Point,double Radius)>(6);
+        foreach (var type in config.PipeableDummies)
         foreach (var dummy in model.GetDummies(type))
         {
-            if (system.TryGetConveyorNodeFromDummy(conveyor.Entity, dummy) is not int node) continue;
-            if (!ports.TryGetValue(node, out var group)) ports.Add(node, group = []);
-            double radius = Math.Clamp(Math.Max(dummy.Scale.X, Math.Max(dummy.Scale.Y, dummy.Scale.Z)) * .36, .075, .45);
-            group.Add((WorldTransform.Transform((Vector3D)dummy.GetMatrix().Translation, world), radius));
+            var absolute=WorldTransform.Transform((Vector3D)dummy.GetMatrix().Translation,world);
+            var point=Vector3D.Transform(absolute-grid.Position,inverse);
+            if ((point-center).LengthSquared()<.000001 || ports.Any(p=>(p.Point-point).LengthSquared()<.000001)) continue;
+            double radius=Math.Clamp(Math.Max(dummy.Scale.X,Math.Max(dummy.Scale.Y,dummy.Scale.Z))*.36,.075,.45);
+            ports.Add((point,radius));
         }
-        foreach (var group in ports.Values)
-        {
-            if (group.Count == 2 && (group[0].Point + group[1].Point - center * 2).LengthSquared() < .04)
-            {
-                routes.Add(new(group[0].Point, group[1].Point, Math.Min(group[0].Radius, group[1].Radius), isolated));
-                continue;
-            }
-            foreach (var (point, radius) in group)
-                if ((point - center).LengthSquared() > .0001) routes.Add(new(center, point, radius, isolated));
-        }
+        return ConveyorBranches(center,ports,isolated);
+    }
+
+    private static ConveyorSegment[] ConveyorBranches(Vector3D center,
+        List<(Vector3D Point,double Radius)> ports, bool isolated)
+    {
+        if (ports.Count==2 && (ports[0].Point+ports[1].Point-center*2).LengthSquared()<.0001 &&
+            Math.Abs(ports[0].Radius-ports[1].Radius)<.001)
+            return [new(ports[0].Point,ports[1].Point,ports[0].Radius,isolated)];
+        // Keep every branch, including size transitions and distinct subgraph
+        // nodes on a sorter. These segments describe the physical path only.
+        return ports.Select(p=>new ConveyorSegment(center,p.Point,p.Radius,isolated)).ToArray();
     }
 }

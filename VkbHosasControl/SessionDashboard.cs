@@ -78,20 +78,27 @@ internal sealed partial class MfdCoordinator
     }
 }
 
-internal sealed record HomeSettings(string Engineer, bool Muted, int Volume, bool DisableMotion)
+// The names are also the stable profile keys and artwork suffixes. Male and Female
+// are the human choices saved by older builds.
+internal enum EngineerModel { Male, Female, AndroidMale, AndroidFemale, AlienMale, AlienFemale }
+
+internal sealed record HomeSettings(EngineerModel Engineer, bool Muted, int Volume, bool DisableMotion)
 {
     internal static HomeSettings Read(JsonObject? data)
     {
         bool Enabled(string key) => data?[key] is JsonValue flag && flag.TryGetValue<bool>(out var on) && on;
         int volume = data?["MusicVolume"] is JsonValue value && value.TryGetValue<int>(out var v)
             ? Math.Clamp(v,0,100) : 75;
-        return new(data?["HomeEngineer"]?.ToString() == "Female" ? "Female" : "Male",
+        string? key = data?["HomeEngineer"]?.ToString();
+        if (!Enum.TryParse<EngineerModel>(key, out var model) || !Enum.IsDefined(model) || model.ToString() != key)
+            model = EngineerModel.Male;
+        return new(model,
             Enabled("MuteMusic"), volume, Enabled("DisableHomeMotion"));
     }
 
     internal JsonObject ToJson() => new()
     {
-        ["HomeEngineer"] = Engineer, ["MuteMusic"] = Muted,
+        ["HomeEngineer"] = Engineer.ToString(), ["MuteMusic"] = Muted,
         ["MusicVolume"] = Volume, ["DisableHomeMotion"] = DisableMotion
     };
 
@@ -115,6 +122,17 @@ public partial class MainWindow
 
     private void InitializeDashboard()
     {
+        foreach (var model in Enum.GetValues<EngineerModel>())
+            EngineerChoice.Items.Add(new ComboBoxItem { Tag = model, Content = model switch
+            {
+                EngineerModel.Male => "Human · Male",
+                EngineerModel.Female => "Human · Female",
+                EngineerModel.AndroidMale => "Android · Male",
+                EngineerModel.AndroidFemale => "Android · Female",
+                EngineerModel.AlienMale => "Alien · Male",
+                EngineerModel.AlienFemale => "Alien · Female",
+                _ => throw new ArgumentOutOfRangeException(nameof(model))
+            }});
         EngineerChoice.SelectionChanged += (_,_) => { ShowEngineer(); HomeChanged(); };
         MuteMusic.Click += (_,_) => HomeChanged();
         DisableHomeMotion.Click += (_,_) => HomeChanged();
@@ -173,15 +191,17 @@ public partial class MainWindow
         };
     }
 
+    internal EngineerModel SelectedEngineer => EngineerChoice.SelectedValue is EngineerModel model ? model : EngineerModel.Male;
+
     private void ShowEngineer()
     {
-        mfd?.SetFpsEngineer(EngineerChoice.SelectedIndex == 1);
-        var name = EngineerChoice.SelectedIndex == 1 ? "HomeEngineerFemale" : "HomeEngineerMale";
+        mfd?.SetFpsEngineer(SelectedEngineer);
+        var name = $"HomeEngineer{SelectedEngineer}";
         HomeEngineer.ImageSource = new System.Windows.Media.Imaging.BitmapImage(
             new Uri($"pack://application:,,,/KrazyIvan.SE2Controls;component/Assets/{name}.png"));
     }
 
-    private HomeSettings HomeSelection() => new(EngineerChoice.SelectedIndex == 1 ? "Female" : "Male",
+    private HomeSettings HomeSelection() => new(SelectedEngineer,
         MuteMusic.IsChecked == true, (int)MusicVolume.Value, DisableHomeMotion.IsChecked == true);
 
     private void RestoreHome(HomeSettings settings)
@@ -190,7 +210,7 @@ public partial class MainWindow
         restoringHome = true;
         try
         {
-            EngineerChoice.SelectedIndex = settings.Engineer == "Female" ? 1 : 0;
+            EngineerChoice.SelectedValue = settings.Engineer;
             MuteMusic.IsChecked = settings.Muted;
             DisableHomeMotion.IsChecked = settings.DisableMotion;
             MusicVolume.Value = settings.Volume;
@@ -243,7 +263,35 @@ public partial class MainWindow
         if (gameKnown && gameRunning == running) return;
         gameKnown = true;
         gameRunning = running;
+        RefreshUpdatePulse();
         UpdateAmbience();
+    }
+
+    // The release notification is independent of Home motion and music preferences.
+    private bool updateAvailable;
+    private void RefreshUpdatePulse()
+    {
+        if (!updateAvailable || (gameKnown ? gameRunning : Se2Bindings.GameRunning()))
+        {
+            if (ReleaseStatusButton.Effect is System.Windows.Media.Effects.DropShadowEffect previous)
+            {
+                previous.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty,null);
+                ReleaseStatusButton.Effect=null;
+            }
+            return;
+        }
+        if (ReleaseStatusButton.Effect!=null) return;
+        var glow=new System.Windows.Media.Effects.DropShadowEffect
+        {
+            Color=UpdateOrange.Color, ShadowDepth=0, BlurRadius=13
+        };
+        var pulse=new DoubleAnimation(.10,.97,TimeSpan.FromSeconds(1.15))
+        {
+            AutoReverse=true, RepeatBehavior=RepeatBehavior.Forever, AccelerationRatio=.3, DecelerationRatio=.3
+        };
+        Timeline.SetDesiredFrameRate(pulse,15);
+        ReleaseStatusButton.Effect=glow;
+        glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty,pulse);
     }
 
     internal static bool AllowMusic(bool muted,bool game,double volume) => !muted && !game && volume > 0;
@@ -344,8 +392,8 @@ public partial class MainWindow
             sample.Save(first);
             sample.Save(active);
             Profile.Blank().Save(second);
-            var defaults = new HomeSettings("Male",false,75,false);
-            var custom = new HomeSettings("Female",true,32,true);
+            var defaults = new HomeSettings(EngineerModel.Male,false,75,false);
+            var custom = new HomeSettings(EngineerModel.Female,true,32,true);
             RestoreHome(custom);
             HomeSelection().Save(active,first);
             void Verify(Profile p, HomeSettings expected)
@@ -363,6 +411,20 @@ public partial class MainWindow
             Verify(Profile.Open(first),custom);
             Verify(Profile.OpenAtStartup(active,second,null),quiet);
             Verify(Profile.Open(second),quiet);
+            foreach (var model in Enum.GetValues<EngineerModel>())
+            {
+                var choice = quiet with { Engineer = model };
+                RestoreHome(choice);
+                if (HomeSelection() != choice || HomeEngineer.ImageSource is not System.Windows.Media.Imaging.BitmapImage image ||
+                    image.PixelWidth < 200 || !image.UriSource.AbsolutePath.EndsWith($"HomeEngineer{model}.png", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Incorrect portrait for {model}.");
+                HomeSelection().Save(active,second);
+                Verify(Profile.Open(first),custom);
+                Verify(Profile.OpenAtStartup(active,second,null),choice);
+                Verify(Profile.Open(second),choice);
+            }
+            if (HomeSettings.Read(new JsonObject { ["HomeEngineer"] = "Unknown" }) != defaults)
+                throw new InvalidDataException("Unknown engineer did not fall back to the default.");
             if (Profile.Open(first).VehicleMode != "Ship" || Profile.Open(second).VehicleMode != "Auto")
                 throw new InvalidDataException("Saving Home settings changed other profile fields.");
         }
@@ -379,10 +441,7 @@ public partial class MainWindow
     internal void ShowDashboardSample()
     {
         if (!checking) return;
-        EngineerChoice.SelectedIndex = 1;
-        if (HomeEngineer.ImageSource.Width < 200) throw new InvalidDataException("Female artwork unavailable.");
-        EngineerChoice.SelectedIndex = 0;
-        if (HomeEngineer.ImageSource.Width < 200) throw new InvalidDataException("Male artwork unavailable.");
+        EngineerChoice.SelectedValue = EngineerModel.Male;
         gameRunning = false;
         controllers = [];
         RefreshDashboard();

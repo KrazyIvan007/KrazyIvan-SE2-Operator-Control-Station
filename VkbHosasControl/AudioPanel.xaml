@@ -1,0 +1,103 @@
+<UserControl x:Class="VkbHosasControl.AudioPanel" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Background="{StaticResource Shell}" Foreground="{StaticResource Text}">
+ <UserControl.Resources>
+  <Style x:Key="AudioCard" TargetType="Border">
+   <Setter Property="Background" Value="{StaticResource Panel}"/><Setter Property="Padding" Value="15"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="6"/>
+  </Style>
+  <Style x:Key="AudioList" TargetType="ListBox">
+   <Setter Property="Background" Value="#091622"/><Setter Property="Foreground" Value="White"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+   <Setter Property="ItemContainerStyle"><Setter.Value>
+    <Style TargetType="ListBoxItem">
+     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+     <Setter Property="Background" Value="Transparent"/>
+     <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="ListBoxItem">
+       <Border Background="{TemplateBinding Background}" BorderThickness="3,0,0,0" BorderBrush="{TemplateBinding BorderBrush}" Padding="10,9">
+        <ContentPresenter/>
+       </Border>
+      </ControlTemplate>
+     </Setter.Value></Setter>
+     <Setter Property="BorderBrush" Value="Transparent"/>
+     <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#17334C"/></Trigger>
+      <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#204969"/><Setter Property="BorderBrush" Value="#6AE5FF"/></Trigger>
+     </Style.Triggers>
+    </Style>
+   </Setter.Value></Setter>
+  </Style>
+  <DataTemplate x:Key="AudioRow">
+   <StackPanel ToolTip="{Binding Hint}">
+    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Foreground="White" FontWeight="SemiBold"/>
+    <TextBlock Text="{Binding Detail}" TextTrimming="CharacterEllipsis" Foreground="#C4DFEE" FontSize="12" Margin="0,3,0,0"/>
+   </StackPanel>
+  </DataTemplate>
+ </UserControl.Resources>
+ <ScrollViewer x:Name="Viewport" Margin="16,12" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+  <Grid Width="{Binding ViewportWidth,ElementName=Viewport}" Height="{Binding ViewportHeight,ElementName=Viewport}" MinWidth="810" MinHeight="510">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,12">
+    <Button DockPanel.Dock="Right" x:Name="ImportButton" Content="Import Audio…" Click="ImportFiles" Background="#165571" BorderBrush="#4BABC9" Padding="16,8"/>
+    <StackPanel>
+     <TextBlock Text="Audio Panel" FontSize="22" FontWeight="SemiBold"/>
+     <TextBlock x:Name="Caption" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+    </StackPanel>
+   </DockPanel>
+   <Border Grid.Row="1" Style="{StaticResource AudioCard}" Margin="0,0,0,10">
+    <DockPanel>
+     <TextBlock Text="Audio source" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+      <Button x:Name="AddSource" Content="Add Folder…" Click="AddFolder"/>
+      <Button Content="Remove Folder" x:Name="Forget" Margin="6,0" Click="RemoveFolder" ToolTip="Removes the shortcut. Files and assigned copies are kept."/>
+      <Button Content="Refresh" Click="Reload"/>
+     </StackPanel>
+     <StackPanel x:Name="VoicePicker" DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,2,0">
+      <TextBlock Text="Voice" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+      <ComboBox x:Name="Voice" Width="164" SelectionChanged="ChooseFolder" AutomationProperties.Name="Built-in voice"/>
+     </StackPanel>
+     <ComboBox x:Name="Folder" SelectionChanged="ChooseFolder" AutomationProperties.Name="Audio source"/>
+    </DockPanel>
+   </Border>
+   <Grid Grid.Row="2">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="0.9*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
+    <Border Style="{StaticResource AudioCard}">
+     <DockPanel>
+      <TextBlock DockPanel.Dock="Top" Text="Audio library" Foreground="#74DCFB" FontWeight="SemiBold" FontSize="16"/>
+      <TextBlock DockPanel.Dock="Top" x:Name="LibraryHint" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,6,0,12"/>
+      <WrapPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+       <Button Content="Preview" x:Name="PreviewButton" Click="PreviewSound"/>
+       <Button Content="Stop Preview" Click="Halt" Margin="6,0"/>
+       <Button Content="Remove from Library" x:Name="RemoveButton" Click="ForgetClip" ToolTip="Remove from the imported list. Assigned copies stay available."/>
+      </WrapPanel>
+      <Grid>
+       <ListBox x:Name="Clips" Style="{StaticResource AudioList}" ItemTemplate="{StaticResource AudioRow}" SelectionChanged="ChooseClip"/>
+       <TextBlock x:Name="NoClips" Text="Add a folder or import audio files." HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <Border Grid.Column="2" Style="{StaticResource AudioCard}">
+     <DockPanel>
+      <TextBlock DockPanel.Dock="Top" Text="Sound blocks" Foreground="#74DCFB" FontWeight="SemiBold" FontSize="16"/>
+      <TextBlock DockPanel.Dock="Top" Text="Choose a block and click Assign to Block. OCS asks before replacing an SE2 sound. Set individual events in Autopilot → Crew alerts." TextWrapping="Wrap" Margin="0,6,0,12" Foreground="{StaticResource Muted}"/>
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+       <TextBlock Text="Single Player  ·  Local playback only. Unassign restores the previous playlist." TextWrapping="Wrap" Foreground="#C4DFEE" FontSize="12" Margin="0,0,0,9"/>
+       <WrapPanel>
+        <Button x:Name="AssignButton" Content="Assign to Block" Background="#165571" BorderBrush="#4BABC9" Click="Assign"/>
+        <Button x:Name="PlayButton" Content="Play on Block" Click="Play" Margin="6,0"/>
+        <Button x:Name="ClearButton" Content="Unassign" Click="Clear"/>
+       </WrapPanel>
+      </StackPanel>
+      <Grid>
+       <ListBox x:Name="Speakers" Style="{StaticResource AudioList}" ItemTemplate="{StaticResource AudioRow}" SelectionChanged="ChooseSpeaker"/>
+       <TextBlock x:Name="NoBlocks" Margin="20" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+      </Grid>
+     </DockPanel>
+    </Border>
+   </Grid>
+   <TextBlock Grid.Row="3" x:Name="Notice" Margin="0,12,0,0" Foreground="#AAEACD" TextWrapping="Wrap" MinHeight="22"/>
+  </Grid>
+ </ScrollViewer>
+</UserControl>

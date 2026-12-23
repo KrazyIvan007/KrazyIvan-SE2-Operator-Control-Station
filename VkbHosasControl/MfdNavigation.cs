@@ -73,9 +73,9 @@ internal sealed class MfdNavigation
     internal string SendCockpitStream(string context, string? screen, string? page, int slot, int direction = 0,
         Ocs.Lcd.LcdRadarView? radar = null, string? block = null, bool radarCommand = false, bool? identify = null,
         string? expectedPage = null, int expectedSlot = 0, string? expectedProfile = null,
-        Dictionary<string,string>? moveFrom = null)
+        Dictionary<string,string>? moveFrom = null, Ocs.Lcd.NoteSource? notes = null, bool unlinkNotes = false)
     {
-        if (radarCommand) SaveRadarProfile?.Invoke();
+        if (radarCommand || notes!=null) SaveRadarProfile?.Invoke();
         string id = Guid.NewGuid().ToString("N");
         string staging = cockpitCommandPath + "." + id + ".tmp";
         try
@@ -85,7 +85,7 @@ internal sealed class MfdNavigation
             {
                 Context = context, CommandId = id, Screen = screen, Page = page, Slot = slot, Direction = direction,
                 ExpectedPage = expectedPage, ExpectedSlot = expectedSlot, ExpectedProfile = expectedProfile,
-                MoveFrom = moveFrom,
+                MoveFrom = moveFrom, Notes = notes, UnlinkNotes = unlinkNotes,
                 Identify = identify, Radar = radar, Block = block, RadarProfile = radarCommand ? RadarProfile : null
             }));
             File.Move(staging, cockpitCommandPath);

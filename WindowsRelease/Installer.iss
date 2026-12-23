@@ -1,5 +1,5 @@
 #ifndef ReleaseVersion
-  #define ReleaseVersion "1.6.0"
+  #define ReleaseVersion "1.6.13"
 #endif
 #ifndef PayloadDir
   #define PayloadDir "..\..\work\" + ReleaseVersion + "-payload"
@@ -19,6 +19,8 @@
 AppId={{{#SetupId}}
 AppName={#ProductName}
 AppVersion={#ReleaseVersion}
+VersionInfoVersion={#ReleaseVersion}.0
+VersionInfoProductVersion={#ReleaseVersion}.0
 AppPublisher=KrazyIvan
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -180,7 +182,7 @@ begin
         if ((Entry.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0) and
           ((Extension = '.se2controls') or (Extension = '.json')) then
         begin
-          if not FileCopy(Source + '\' + Entry.Name, Destination + '\' + Entry.Name, True) then
+          if not CopyFile(Source + '\' + Entry.Name, Destination + '\' + Entry.Name, True) then
           begin
             Result := False;
             Exit;
@@ -213,7 +215,7 @@ begin
   Success := ForceDirectories(Backup + '\profiles');
   if Success then Success := CopySavedProfiles(Root + '\profiles', Backup + '\profiles');
   if Success and FileExists(Root + '\bindings.json') then
-    Success := FileCopy(Root + '\bindings.json', Backup + '\bindings.json', True);
+    Success := CopyFile(Root + '\bindings.json', Backup + '\bindings.json', True);
   if Success then
     Log('Saved SE2 Controls profile backup to ' + Backup)
   else

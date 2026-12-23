@@ -13,6 +13,10 @@ internal static class Sessions
 {
     public static Session? Client { get; private set; }
     public static Session? Server { get; private set; }
+    private sealed class World { internal readonly Guid Id=Guid.NewGuid(); }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Session,World> worlds=new();
+    internal static Guid WorldKey(Guid world) => world==Guid.Empty && Client is { } client
+        ? worlds.GetValue(client,static _=>new()).Id : world;
 
     public static void Refresh()
     {

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -10,7 +11,11 @@ namespace VkbHosasControl;
 
 internal sealed partial class GroundRadarView
 {
-    internal bool CanInspect => !DockingActive && latest is {Altitude:null,Asteroids:{Length:>0}} data &&
+    // This window already has per-profile placement, independent of the desktop workspace.
+    internal sealed class ScanWindow : Window { }
+    private (ScanWindow Owner, string Key, int Number)? highlightedScan;
+
+    internal bool CanInspect => (!DockingActive || dockingMap != null) && latest is {Altitude:null,Asteroids:{Length:>0}} data &&
         data.Asteroids.Any(r=>r.Points.Length>=9 && r.Indices.Length>=3 && DistanceTo(r,data.Range)<=altitudeLimit);
 
     private static double DistanceTo(Rock rock,double range)
@@ -22,23 +27,26 @@ internal sealed partial class GroundRadarView
         return Math.Sqrt(nearest);
     }
 
+    private static string RockKey(Rock rock,int id) => rock.Body ?? (rock.Partial ? "partial" : $"legacy/{id}");
+
     private sealed record ScanChoice(Rock Rock,int Id,double Distance,Snapshot Frame,DateTimeOffset Captured)
     {
         // Older plugins only supplied an ordered list. New scans carry a body ID.
-        internal string Key => Rock.Body ?? (Rock.Partial ? "partial" : $"legacy/{Id}");
+        internal string Key => RockKey(Rock,Id);
     }
 
-    internal Window? Inspect(Window owner)
+    internal Window? Inspect(Window owner, string? requestedKey=null)
     {
         if (!CanInspect) return null;
         string? selectedKey=null;
         bool partial=false;
         long missingMs=-1;
         var root=new DockPanel { Margin=new Thickness(14) };
-        var window=new Window { Title="Topo Radar · Asteroid inspection",Owner=owner,Width=640,Height=540,
+        var window=new ScanWindow { Title="Detailed Asteroid Scan",Owner=owner,Width=640,Height=540,
             MinWidth=460,MinHeight=330,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,
             Background=Shell,Foreground=Ink,Content=root };
         var display=owner as MfdDisplayWindow;
+        bool multiplayer=display?.PlayTestSession==true;
         var preferences=display?.TopoViews ?? new TopoViewSettings();
         var gps=display==null ? null : new ScanGpsEditor(display);
         if (preferences.InspectorPlacement is { } saved && double.IsFinite(saved.Left) &&
@@ -53,7 +61,13 @@ internal sealed partial class GroundRadarView
             window.Height=bounds.Height;
             if (saved.Maximized) window.Loaded+=(_,_)=>window.WindowState=WindowState.Maximized;
         }
-        var tools=new WrapPanel();
+        var previous=new Button { Content="Previous", Padding=new Thickness(9,4,9,4) };
+        var nextScan=new Button { Content="Next", Padding=new Thickness(9,4,9,4) };
+        previous.ToolTip="Show the previous asteroid on Topo Radar. Wraps to the last scan.";
+        nextScan.ToolTip="Show the next asteroid on Topo Radar. Wraps to the first scan.";
+        previous.IsEnabled=nextScan.IsEnabled=false;
+        previous.MinWidth=nextScan.MinWidth=76;
+        previous.Margin=nextScan.Margin=new Thickness(6,0,0,0);
         static string Bearing(Rock rock,double range)
         {
             double x=0,y=0,z=0;
@@ -63,23 +77,38 @@ internal sealed partial class GroundRadarView
             if (Math.Abs(x)>Math.Abs(y)) return x>0 ? "Right" : "Left";
             return y>0 ? "Ahead" : "Behind";
         }
-        var select=new ComboBox { MinWidth=168,Margin=new Thickness(0,0,8,0),
-            ToolTip="Select an asteroid by direction and nearest sampled surface. The view stays fixed as you fly." };
+        const double styleWidth=304;
+        var select=new ComboBox { MinHeight=28, VerticalContentAlignment=VerticalAlignment.Center,
+            ToolTip="The cyan ring on Topo Radar follows this scan number. Distance is to the nearest sampled surface." };
+        var picker=new Grid();
+        picker.ColumnDefinitions.Add(new ColumnDefinition());
+        picker.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+        picker.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+        Grid.SetColumn(previous,1);
+        Grid.SetColumn(nextScan,2);
+        picker.Children.Add(select);
+        picker.Children.Add(previous);
+        picker.Children.Add(nextScan);
         var warning=new TextBlock { Foreground=Paint("#FFD071"),TextWrapping=TextWrapping.Wrap,
             FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed };
-        var style=new ComboBox { ItemsSource=new[]{"Solid","Contour","Wireframe"},SelectedIndex=preferences.InspectorStyle is >=0 and <=2 ? preferences.InspectorStyle.Value : AsteroidStyle,MinWidth=105,Margin=new Thickness(0,0,8,0) };
+        int scanStyle=preferences.InspectorStyle is >=0 and <=3 ? preferences.InspectorStyle.Value : Math.Clamp(AsteroidStyle,0,2);
         var detail=new TextBlock { TextWrapping=TextWrapping.Wrap,Foreground=Accent,Margin=new Thickness(0,8,0,8) };
         var hint=new TextBlock { Text="Drag to orbit    ·    Scroll to zoom    ·    Double-click to reset",
             Foreground=Ink,Margin=new Thickness(0,8,0,0),TextWrapping=TextWrapping.Wrap };
         var area=new Image { Stretch=Stretch.Fill,Cursor=Cursors.SizeAll };
-        var panel=new Border { Background=Surface,Child=area,ClipToBounds=true };
+        var oreNames=new OreNameLayer { IsHitTestVisible=false };
+        var scene=new Grid();
+        scene.Children.Add(area);
+        scene.Children.Add(oreNames);
+        var panel=new Border { Background=Surface,Child=scene,ClipToBounds=true };
         var raster=new RockRaster();
         WriteableBitmap? image=null;
         double yaw=0, tilt=0, zoom=1, extent=1;
         System.Windows.Point? last=null;
         float[] vertices=[];
         int[] indices=[];
-        var deposits=new List<(double X,double Y,double Z,bool Estimate,string Name,double Distance)>();
+        var deposits=new List<(double X,double Y,double Z,bool Estimate,string Name,double Distance,float? Fraction)>();
+        AsteroidHeatmap? heatmap=null;
         var labels=new List<(System.Windows.Point Pixel,string Text)>();
         bool showOre=display?.RadarOreEnabled ?? kinds.HasFlag(RadarContactKinds.Ore);
         string summary="", materials="";
@@ -103,14 +132,32 @@ internal sealed partial class GroundRadarView
             if (oreButton!=null) oreButton.Content=showOre ? "Hide Ore Hotspots" : "Show Ore Hotspots";
             legend.Foreground=showOre ? Ink : Paint("#FFE36D");
             legend.Text=!showOre ? "Ore Detection is disabled in OCS Radar. Enable to see Ore deposits." :
-                selectedKey==null ? "" : deposits.Count==0 ? "No ore signals in this scan" :
-                "Amber · Possible ore     Green · Detector contact     Hover for details";
+                selectedKey==null ? "" : multiplayer ? (deposits.Count==0 ?
+                "No detector contacts on this asteroid. Topo range does not extend ore detection." :
+                "Green · SE2 detector contacts only     Hover for details") : deposits.Count==0 ? "No ore signals in this scan" :
+                "Green · Detected     Amber ? · Possible ore     Hover for details";
+            legend.ToolTip=null;
+            if (scanStyle==3 && showOre && deposits.Count>0)
+            {
+                bool measured=deposits.Any(d=>d.Fraction.HasValue);
+                legend.Text=measured ? "Local ore estimate    " : multiplayer ? "Detector clusters    " : "Signal clusters    ";
+                void Key(string label,string color) =>
+                    legend.Inlines.Add(new System.Windows.Documents.Run(label) { Foreground=Paint(color) });
+                Key("Low   ","#66F39B");
+                Key("Medium   ","#FFE36D");
+                Key("High","#FF8374");
+                legend.Inlines.Add("    ·    Orbit to see all sides");
+                legend.ToolTip=measured
+                    ? "Colors estimate the share of nearby solid samples containing this ore. Amber ? marks estimates. Green labels mark detector contacts. Colors do not measure yield."
+                    : "Green shows an isolated reading. Yellow and red show more overlapping readings. Ore concentration is unavailable.";
+            }
             detail.Text=summary+(showOre ? materials : "");
         }
         void SyncOre()
         {
             if (display==null || display.RadarOreEnabled==showOre) return;
             showOre=display.RadarOreEnabled;
+            heatmap=null;
             area.ToolTip=null;
             DescribeScan();
             Draw();
@@ -125,25 +172,51 @@ internal sealed partial class GroundRadarView
         void Draw()
         {
             if (vertices.Length==0 || panel.ActualWidth<2 || panel.ActualHeight<2) return;
-            double ratio=Math.Min(1,1000/Math.Max(panel.ActualWidth,panel.ActualHeight));
+            double ratio=Math.Min(VisualTreeHelper.GetDpi(panel).DpiScaleX,1920/Math.Max(panel.ActualWidth,panel.ActualHeight));
             int w=(int)(panel.ActualWidth*ratio),h=(int)(panel.ActualHeight*ratio);
             double scale=.46*Math.Min(w,h)/extent*zoom;
-            raster.Begin(w,h,w*.5,h*.5,scale,extent,yaw,tilt,style.SelectedIndex);
-            raster.Add(vertices,indices,extent,partial);
-            labels.Clear();
-            if (showOre) foreach (var v in deposits)
+            bool heated=scanStyle==3 && showOre && deposits.Count>0;
+            if (scanStyle==3 && heatmap==null)
             {
-                double across=v.X*Math.Cos(yaw)-v.Y*Math.Sin(yaw);
-                double ahead=v.X*Math.Sin(yaw)+v.Y*Math.Cos(yaw);
-                int px=(int)(w*.5+across*scale),py=(int)(h*.5-(ahead*Math.Sin(tilt)+v.Z*Math.Cos(tilt))*scale);
+                heatmap=new AsteroidHeatmap(vertices,indices,extent,heated ? deposits.Select(v=>
+                    new AsteroidHeatmap.Reading(new((float)(v.X/extent),(float)(v.Y/extent),(float)(v.Z/extent)),v.Fraction)).ToArray() : []);
+            }
+            raster.Begin(w,h,w*.5,h*.5,scale,extent,yaw,tilt,scanStyle,enablePicking:heated);
+            raster.Add(vertices,indices,extent,partial,id:0,tint:scanStyle==3 ? heatmap?.Surface : null);
+            labels.Clear();
+            oreNames.Clear();
+            if (showOre) for (int i=0;i<deposits.Count;i++)
+            {
+                var v=deposits[i];
+                double x=v.X,y=v.Y,z=v.Z;
+                if (heated)
+                {
+                    var surface=heatmap!.Anchors[i];
+                    x=surface.X*extent; y=surface.Y*extent; z=surface.Z*extent;
+                }
+                double across=x*Math.Cos(yaw)-y*Math.Sin(yaw);
+                double ahead=x*Math.Sin(yaw)+y*Math.Cos(yaw);
+                int px=(int)(w*.5+across*scale),py=(int)(h*.5-(ahead*Math.Sin(tilt)+z*Math.Cos(tilt))*scale);
                 if ((uint)px>=w || (uint)py>=h) continue;
-                labels.Add((new(px/ratio,py/ratio),$"{(v.Estimate ? "Possible" : "Detected")} {v.Name}  ·  ≈ {v.Distance:N0} m at capture"));
+                // In Heatmap the labels follow the visible crust. Orbit to see the far side.
+                if (heated && raster.DepthAt((px+.5)/w,(py+.5)/h) is double front &&
+                    ahead*Math.Cos(tilt)-z*Math.Sin(tilt)>front+Math.Max(extent*.025,2/scale)) continue;
+                var sample=heated && v.Fraction is float fraction ? $"  ·  Local sample ≈ {fraction:P0}" : "";
+                labels.Add((new(px/ratio,py/ratio),$"{(v.Estimate ? "Possible" : "Detected")} {v.Name}  ·  ≈ {v.Distance:N0} m at capture{sample}"));
+                oreNames.Add(new(px/ratio,py/ratio),v.Name,v.Estimate);
                 int color=v.Estimate ? unchecked((int)0xFFFFB84C) : unchecked((int)0xFF76FFAD);
                 for (int dy=-8;dy<=8;dy++)
                 for (int dx=-8;dx<=8;dx++)
                 {
                     int r=dx*dx+dy*dy;
-                    if ((uint)(px+dx)>=w || (uint)(py+dy)>=h || r>64 || r is >16 and <25) continue;
+                    if ((uint)(px+dx)>=w || (uint)(py+dy)>=h) continue;
+                    if (heated)
+                    {
+                        if (r is >=9 and <=30)
+                            raster.Pixels[(py+dy)*w+px+dx]=r is >=13 and <=21 ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF10212D);
+                        continue;
+                    }
+                    if (r>64 || r is >16 and <25) continue;
                     raster.Pixels[(py+dy)*w+px+dx]=r is <=9 or >=29 and <=49 ? color : unchecked((int)0xFF10212D);
                 }
             }
@@ -156,6 +229,8 @@ internal sealed partial class GroundRadarView
         {
             var rock=choice.Rock;
             selectedKey=choice.Key;
+            highlightedScan=(window,choice.Key,Number(choice.Key));
+            InvalidateVisual();
             gps?.Select(rock.Marker);
             missingMs=-1;
             warning.Visibility=Visibility.Collapsed;
@@ -187,6 +262,7 @@ internal sealed partial class GroundRadarView
                 vertices[i+1]=(float)((p[i+1]*data.Range-cy)/extent);
                 vertices[i+2]=(float)(p[i+2]-cz);
             }
+            heatmap=null;
             deposits.Clear();
             var names=new HashSet<string>();
             // Keep these positions in the captured model's coordinate frame even when hidden.
@@ -194,12 +270,15 @@ internal sealed partial class GroundRadarView
             {
                 double x=t.X*data.Range,y=t.Y*data.Range,z=t.Elevation;
                 bool estimate=t.Relation=="Sample";
+                if (!double.IsFinite(x+y+z) || (estimate && multiplayer)) continue;
                 if (estimate ? t.Id!=$"rock/{choice.Id}" :
                     x<loX || x>hiX || y<loY || y>hiY || z<loZ || z>hiZ) continue;
                 double distance=Math.Sqrt(x*x+y*y+z*z);
                 if (distance>scanRange) continue;
-                deposits.Add((x-cx,y-cy,z-cz,estimate,t.Name??"ore",distance));
-                names.Add(t.Name??"Ore");
+                string mineral=string.IsNullOrWhiteSpace(t.Name) ? "Ore" : t.Name.Trim();
+                float? fraction=estimate && t.OreFraction is >=0 and <=1 ? t.OreFraction : null;
+                deposits.Add((x-cx,y-cy,z-cz,estimate,mineral,distance,fraction));
+                names.Add(mineral);
             }
             summary=(rock.Partial ? "Partial surface" : "Snapshot") + $"   ·   {captured:HH:mm:ss}   ·   Approx. span {hiX-loX:N0} × {hiY-loY:N0} × {hiZ-loZ:N0} m";
             materials=names.Count>0 ? "   ·   "+string.Join(", ",names.Take(5)) : "";
@@ -207,13 +286,23 @@ internal sealed partial class GroundRadarView
             DescribeScan();
             Reset();
         }
+        void RemoveHighlight()
+        {
+            // A replacement window picks its rock before the old window closes.
+            if (highlightedScan?.Owner!=window) return;
+            highlightedScan=null;
+            InvalidateVisual();
+        }
         void ClearScan()
         {
             selectedKey=null;
+            RemoveHighlight();
             gps?.Select(null);
             vertices=[];
             indices=[];
             labels.Clear();
+            oreNames.Clear();
+            heatmap=null;
             deposits.Clear();
             area.Source=image=null;
             area.ToolTip=null;
@@ -233,8 +322,22 @@ internal sealed partial class GroundRadarView
             if (!numbers.TryGetValue(key,out int n)) numbers[key]=n=nextNumber++;
             return n;
         }
+        void Step(int direction)
+        {
+            select.IsDropDownOpen=false;
+            RefreshScans();
+            if (available.Length==0) return;
+            int index=Array.FindIndex(available,c=>c.Key==selectedKey);
+            // During the grace period the missing scan is not a navigation target.
+            int target=index<0 ? (direction>0 ? 0 : available.Length-1)
+                : (index+direction+available.Length)%available.Length;
+            if (available[target].Key==selectedKey) return;
+            Choose(available[target]);
+            UpdatePicker();
+        }
         void UpdatePicker()
         {
+            previous.IsEnabled=nextScan.IsEnabled=available.Any(item=>item.Key!=selectedKey);
             // Keep the open list stable while a pilot points at a row. Resolve a
             // click by body identity against the newest scan, never by row number.
             if (select.IsDropDownOpen) return;
@@ -258,6 +361,7 @@ internal sealed partial class GroundRadarView
             int index=select.SelectedIndex;
             if (updating || index<0 || index>=keys.Length || keys[index]==selectedKey) return;
             if (available.FirstOrDefault(item=>item.Key==keys[index]) is { } next) Choose(next);
+            UpdatePicker();
         };
         select.DropDownClosed+=(_,_)=>UpdatePicker();
 
@@ -277,7 +381,8 @@ internal sealed partial class GroundRadarView
             available=report.Altitude!=null ? [] : (report.Asteroids ?? [])
                 .Select((rock,id)=>new ScanChoice(rock,id,DistanceTo(rock,report.Range),report,timestamp))
                 .Where(item=>item.Distance<=altitudeLimit && item.Rock.Points.Length>=9 && item.Rock.Indices.Length>=3)
-                .OrderBy(item=>item.Distance).ToArray();
+                .OrderBy(item=>item.Distance).DistinctBy(item=>item.Key).ToArray();
+            foreach (var item in available) Number(item.Key);
 
             if (selectedKey!=null && !available.Any(item=>item.Key==selectedKey))
             {
@@ -301,20 +406,50 @@ internal sealed partial class GroundRadarView
                 missingMs=-1;
                 warning.Visibility=Visibility.Collapsed;
             }
-            if (selectedKey==null && available.Length!=0) Choose(available[0]);
+            if (selectedKey==null && available.Length!=0)
+            {
+                var target = requestedKey==null ? available[0] : available.FirstOrDefault(c=>c.Key==requestedKey);
+                if (target != null) Choose(target);
+                requestedKey=null;
+            }
             UpdatePicker();
         }
+        previous.Click+=(_,_)=>Step(-1);
+        nextScan.Click+=(_,_)=>Step(1);
         var monitor=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(250) };
         monitor.Tick+=(_,_)=>{ SyncOre(); RefreshScans(); gps?.Refresh(); };
         window.Loaded+=(_,_)=>monitor.Start();
-        window.Closed+=(_,_)=>monitor.Stop();
-        style.SelectionChanged+=(_,_)=>
+        window.Closed+=(_,_)=> { monitor.Stop(); RemoveHighlight(); };
+        var styles=new UniformGrid { Columns=4,Width=styleWidth,HorizontalAlignment=HorizontalAlignment.Left,
+            Margin=new Thickness(0,0,8,0) };
+        void HighlightStyle()
         {
-            if (style.SelectedIndex<0) return;
-            preferences.InspectorStyle=style.SelectedIndex;
-            display?.InspectorChanged?.Invoke();
-            Draw();
-        };
+            for (int i=0;i<styles.Children.Count;i++)
+            {
+                var button=(Button)styles.Children[i];
+                Selector.SetIsSelected(button,i==scanStyle);
+                System.Windows.Automation.AutomationProperties.SetItemStatus(button,i==scanStyle ? "Selected" : "");
+            }
+        }
+        foreach (var label in new[] { "Solid","Contour","Wireframe","Heatmap" })
+        {
+            int index=styles.Children.Count;
+            var button=new Button { Content=label,Padding=new Thickness(3,3,3,3),
+                Margin=new Thickness(index==0 ? 0 : 2,0,index==styles.Columns-1 ? 0 : 2,0) };
+            button.Click+=(_,_)=>
+            {
+                if (index==scanStyle) return;
+                scanStyle=index;
+                HighlightStyle();
+                preferences.InspectorStyle=index;
+                display?.InspectorChanged?.Invoke();
+                area.ToolTip=null;
+                DescribeScan();
+                Draw();
+            };
+            styles.Children.Add(button);
+        }
+        HighlightStyle();
         var save=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(180) };
         void Remember()
         {
@@ -359,8 +494,10 @@ internal sealed partial class GroundRadarView
         panel.MouseLeftButtonUp+=(_,_)=>panel.ReleaseMouseCapture();
         panel.LostMouseCapture+=(_,_)=>last=null;
         panel.MouseWheel+=(_,e)=>{ zoom=Math.Clamp(zoom*Math.Pow(1.16,e.Delta/120d),.35,8); Draw(); e.Handled=true; };
-        tools.Children.Add(select);
-        tools.Children.Add(style);
+        DockPanel.SetDock(picker,Dock.Top);
+        root.Children.Add(picker);
+        var tools=new WrapPanel { Margin=new Thickness(0,6,0,0) };
+        tools.Children.Add(styles);
         tools.Children.Add(NavigationButton("Reset view",Reset));
         if (gps!=null) tools.Children.Add(gps.Add);
         DockPanel.SetDock(tools,Dock.Top); root.Children.Add(tools);
@@ -371,7 +508,10 @@ internal sealed partial class GroundRadarView
         DockPanel.SetDock(hint,Dock.Bottom); root.Children.Add(hint);
         root.Children.Add(panel);
         DescribeScan();
+        bool targeted=requestedKey!=null;
         RefreshScans();
+        // Don't silently select a different rock when the clicked body just left range.
+        if (targeted && selectedKey==null) { window.Close(); return null; }
         return window;
     }
 }

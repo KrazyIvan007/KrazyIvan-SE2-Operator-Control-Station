@@ -25,7 +25,12 @@ internal sealed class PressBindings
             {
                 var device = settings.FindDevice(b.Device, devices);
                 if (device?.State == null) { down = null; break; }
-                if (b.PovAngle is int angle)
+                if (b.Axis is { } axis)
+                {
+                    if (settings.Gestures.IsOrbitAxis(b.Device,axis)) { down=null; break; }
+                    if (down==true && !device.AxisPressed(axis,b.Direction)) down=false;
+                }
+                else if (b.PovAngle is int angle)
                 {
                     var hats = device.State.PointOfViewControllers;
                     if (down == true && (b.Number > hats.Length || hats[b.Number-1] != angle)) down = false;
@@ -43,8 +48,8 @@ internal sealed class PressBindings
         string? onlyAction = null, bool shipBoost = false, bool flightActive = false)
     {
         var actions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var orbitInputs=settings.HatOrbits.Values.SelectMany(hat=>hat.ResolvedDirections).Select(direction=>Key(direction.Input)).ToHashSet();
-        foreach (var group in settings.Buttons.Where(binding=>!orbitInputs.Contains(Key(binding))).GroupBy(binding =>
+        var orbitInputs=settings.HatOrbits.Values.Where(h=>!h.Analog).SelectMany(hat=>hat.ResolvedDirections).Select(direction=>Key(direction.Input)).ToHashSet();
+        foreach (var group in settings.Buttons.Where(binding=>!orbitInputs.Contains(Key(binding)) && !settings.Gestures.IsOrbitAxis(binding.Device,binding.Axis)).GroupBy(binding =>
                      Key(binding)))
         {
             if (onlyAction != null && !group.Any(b=>string.Equals(b.Action,onlyAction,StringComparison.OrdinalIgnoreCase))) continue;

@@ -283,7 +283,7 @@ internal static class CargoManager
         }
     }
 
-    private static bool CanEditGrid(CubeGridComponent grid)
+    internal static bool CanEditGrid(CubeGridComponent grid)
     {
         var owner = grid.Entity.TryGet<OwnershipComponent>();
         if (owner == null || (long)owner.Owner == 0)
@@ -361,7 +361,18 @@ internal static class CargoManager
     }
 
     private static string ItemId(ItemDefinition item) => item.Guid.ToString("N");
-    private static string Category(ItemDefinition item)
+    internal static IEnumerable<Ocs.Lcd.LcdStock> StockTargets(CubeBlockComponent block,int index,Guid worldId)
+    {
+        if(worldId!=world || world==Guid.Empty) yield break;
+        var pos=block.AABB.Min;
+        string key=$"{pos.X},{pos.Y},{pos.Z}/{block.Definition.Guid:N}/{index}";
+        if(rules.GetValueOrDefault(GridHelper.GetGridId(block.Grid.Data))?.Containers.GetValueOrDefault(key)?.Quotas is not { Count:>0 } goals) yield break;
+        EnsureCatalog();
+        foreach(var item in catalog!)
+            if(goals.TryGetValue(item.Id,out decimal target) && target>0) yield return new(item.Name,0,item.Category,(double)target);
+    }
+
+    internal static string Category(ItemDefinition item)
     {
         var key = item.DisplayName.TextId.ToString();
         if (key.Contains("Bottle", StringComparison.OrdinalIgnoreCase)) return "Bottles";

@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>KrazyIvan.SE2Controls</AssemblyName>
-    <ReleaseDate>December 18, 2026</ReleaseDate>
+    <ReleaseDate>December 23, 2026</ReleaseDate>
     <Deterministic>true</Deterministic>
     <PathMap>$(MSBuildProjectDirectory)=/_/VkbHosasControl</PathMap>
     <Product>KrazyIvan's SE2 Controls</Product>
@@ -18,21 +18,36 @@
     <Game2Dir Condition="'$(Game2Dir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2\Game2</Game2Dir>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="LCD Command Guide.md" LogicalName="OCS.LcdCommandGuide" />
+    <EmbeddedResource Include="Assets\CrewAlerts\*.mp3" LogicalName="OCS.CrewAlerts.%(Filename)%(Extension)" />
     <AssemblyMetadata Include="ReleaseDate" Value="$(ReleaseDate)" />
-    <Resource Include="Assets\*.jpg;Assets\DashboardArtwork.png;Assets\LaunchEngineer.png;Assets\HomeEngineerMale.png;Assets\HomeEngineerFemale.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
+    <Resource Include="Assets\*.jpg;Assets\DashboardArtwork.png;Assets\LaunchEngineer.png;Assets\HomeEngineer*.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
     <None Update="PATCH NOTES.md;Operator's Manual.pdf;Operator's Manual.version" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets\HomeAmbience.mp3;Assets\MusicCredits.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="..\SE2VkbHosas\VkbDevices.cs" Link="VkbDevices.cs" />
     <Compile Include="..\SE2VkbHosas\ButtonGesture.cs" Link="ButtonGesture.cs" />
+    <Compile Include="..\SE2VkbHosas\CustomActions.cs" Link="CustomActions.cs" />
     <Compile Include="..\SE2VkbHosas\TobiiDirectSession.cs" Link="TobiiDirectSession.cs" />
     <Compile Include="..\SE2VkbHosas\HeadDeadZone.cs" Link="HeadDeadZone.cs" />
     <Compile Include="..\SE2VkbHosas\TrackingShortcut.cs" Link="TrackingShortcut.cs" />
     <Compile Include="..\SE2OCS\FactionExchange.cs" Link="FactionExchange.cs" />
     <Compile Include="..\SE2OCS\FactionPeer.cs" Link="FactionPeer.cs" />
     <Compile Include="..\SE2DamageMfd\RemoteGridFeature.cs" Link="RemoteGridFeature.cs" />
+    <Compile Include="..\SE2DamageMfd\ToolbarState.cs" Link="ToolbarState.cs" />
+    <Compile Include="..\SE2DamageMfd\AudioLibrary.cs" Link="AudioLibrary.cs" />
     <Compile Include="..\SE2DamageMfd\LcdLayout.cs" Link="LcdLayout.cs" />
+    <Compile Include="..\SE2DamageMfd\NoteDisplay.cs" Link="NoteDisplay.cs" />
+    <Compile Include="..\SE2VkbHosas\ObstacleCallouts.cs" Link="ObstacleCallouts.cs" />
+    <Compile Include="..\SE2DamageMfd\LcdReports.cs" Link="LcdReports.cs" />
+    <Compile Include="..\SE2DamageMfd\ProjectGeometry.cs" Link="ProjectGeometry.cs" />
+    <Compile Include="..\SE2DamageMfd\ProjectAccess.cs" Link="ProjectAccess.cs" />
+    <Compile Include="..\SE2DamageMfd\ProjectGlass.cs" Link="ProjectGlass.cs" />
+    <Compile Include="..\SE2DamageMfd\ProjectionPlan.cs" Link="ProjectionPlan.cs" />
+    <Compile Include="..\SE2DamageMfd\ProjectConveyors.cs" Link="ProjectConveyors.cs" />
+    <Compile Include="..\SE2DamageMfd\LcdSources.cs" Link="LcdSources.cs" />
     <Compile Include="..\SE2DamageMfd\LcdVideoLoop.cs" Link="LcdVideoLoop.cs" />
     <Compile Include="..\SE2DamageMfd\RockRaster.cs" Link="RockRaster.cs" />
+    <Compile Include="..\SE2DamageMfd\TopoShip.cs" Link="TopoShip.cs" />
     <Compile Include="..\SE2DamageMfd\TopoFrameFiles.cs" Link="TopoFrameFiles.cs" />
     <Compile Include="..\SE2DamageMfd\LcdRadarView.cs" Link="LcdRadarView.cs" />
     <Reference Include="SharpDX"><HintPath>$(Game2Dir)\SharpDX.dll</HintPath><Private>false</Private></Reference>

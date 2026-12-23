@@ -12,10 +12,10 @@ internal sealed class ProfileManagerWindow : Window
     private readonly TextBlock status = new() { TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0) };
     private readonly TextBlock editing = new() { Margin=new Thickness(0,8,0,0),TextWrapping=TextWrapping.Wrap };
     private readonly List<(string Path,CheckBox Check)> entries = [];
-    private readonly Button backup = new() { Content="Back up checked" };
-    private readonly Button remove = new() { Content="Delete checked" };
-    private readonly Button rename = new() { Content="Rename checked" };
-    private readonly Button match = new() { Content = "Load and match checked profile" };
+    private readonly Button backup = new() { Content="Back Up Selected Profiles" };
+    private readonly Button remove = new() { Content="Delete Selected Profiles" };
+    private readonly Button rename = new() { Content="Rename Selected Profile" };
+    private readonly Button match = new() { Content = "Load and Match Controllers" };
     private readonly Func<IEnumerable<string>> paths;
     private readonly Func<string?> active;
     private readonly Func<string> editingName;
@@ -24,7 +24,7 @@ internal sealed class ProfileManagerWindow : Window
     public ProfileManagerWindow(Func<IEnumerable<string>> paths,Func<string?> active,Func<string> editingName,
         Func<Window,string[],int> delete, Action<Window,string> renameProfile,Action<Window> openApplied,
         Action apply,Action<Window> setFolder,Func<string> profileFolder,Func<string> backupFolder,Action<Window>? importBindings=null,
-        Action<Window,string>? matchControllers=null)
+        Action<Window,string>? matchControllers=null, Action<Window>? saveAs=null)
     {
         this.paths=paths;
         this.active=active;
@@ -63,11 +63,20 @@ internal sealed class ProfileManagerWindow : Window
         body.Children.Add(actions);
         body.Children.Add(editing);
         var applied = new WrapPanel { Margin=new Thickness(0,8,0,0) };
-        applied.Children.Add(ActionButton("Save active profile",apply));
-        applied.Children.Add(ActionButton("Open applied profile",() => openApplied(this)));
+        applied.Children.Add(ActionButton("Save Active Profile",apply));
+        if (saveAs != null)
+        {
+            var saveCopy=ActionButton("Save Profile As",() => {
+                status.Text="";
+                saveAs(this);
+            });
+            saveCopy.ToolTip="Save the setup you are editing under a new name and switch to that copy.";
+            applied.Children.Add(saveCopy);
+        }
+        applied.Children.Add(ActionButton("Load Active Profile",() => openApplied(this)));
         applied.Children.Add(ActionButton("Choose Backup Folder",() => setFolder(this)));
         applied.Children.Add(ActionButton("Open Profile Folder",() => OpenFolder(profileFolder())));
-        applied.Children.Add(ActionButton("Open Backup Profile Folder",() => OpenFolder(backupFolder())));
+        applied.Children.Add(ActionButton("Open Backup Folder",() => OpenFolder(backupFolder())));
         applied.Children.Add(new Button { Content="Close",IsCancel=true,Margin=new Thickness(0,0,8,5) });
         body.Children.Add(applied);
         body.Children.Add(status);

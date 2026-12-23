@@ -110,6 +110,7 @@ internal static partial class NativeLcdImages
     // The game still owns the render target, material state and dirty flags.
     private static void RefreshGraphic(LcdContentRendererSessionComponent __instance, IDrawBatch __0, LcdPanelSurfaceContext __1)
     {
+        if (ReferenceEquals(__instance,activeRenderer) && PaintLinkedNote(__0,__1)) return;
         if (!RadarActive || !ReferenceEquals(__instance,activeRenderer) || contracts == null ||
             !radarSurfaces.TryGetValue(__1,out var target) || !target.Drew || !target.Ready ||
             !__1.RenderTarget.HasValue || __1.CurrentMaterialState != LcdPanelRenderState.CustomRender ||

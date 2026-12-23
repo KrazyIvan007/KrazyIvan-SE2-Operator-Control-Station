@@ -58,17 +58,27 @@ internal sealed partial class GpsFlight
     // loaded generator directly, including planets outside the departure well.
     private sealed record Source(GravityGeneratorComponent Generator, Vector3D Center, double Radius);
 
-    private static List<Source> GravitySources()
+    private List<Source> GravitySources()
     {
         var sources = new List<Source>();
-        if (Sessions.Server is not { } server) return sources;
+        // Match SE2 CanAffect. A gravity generator that acts on an engineer
+        // need not accelerate the grid flying through the same volume.
+        int? shipTypes = simulationGrid is { } controlled &&
+            controlled.Data.TryGet<Keen.VRage.Core.Game.GameSystems.Gravity.CanBeAffectedByGravity>(out var affected)
+            ? affected.GravityTypeBitField : null;
+        var server=Sessions.Server;
+#if SE2_PLAYTEST
+        server ??= Sessions.Client;
+#endif
+        if (server==null || server.IsUnloading) return sources;
         var start = Stopwatch.GetTimestamp();
         foreach (var entity in server.GetEntitiesOfType<GravityGeneratorComponent>())
         {
-            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > 5) return [];
+            if (Stopwatch.GetElapsedTime(start).TotalMilliseconds > 12) return [];
             foreach (var component in entity.Components)
             {
                 if (component is not GravityGeneratorComponent source) continue;
+                if (!FlightPlan.AffectsShip(shipTypes,source.Definition.GravityTypesBitField)) continue;
                 double radius = source.AffectDistance;
                 var position = source.Data.GetWorldTransform().Position;
                 if (!double.IsFinite(radius + position.LengthSquared())) return [];
@@ -95,17 +105,17 @@ internal sealed partial class GpsFlight
     {
         internal double Stored, Output, Load, Production;
         internal readonly List<(Vector3D Axis, double Rate)> Banks = [];
-        internal FlightPlan.Budget Forecast(List<(FlightPlan Plan, Vector3D Heading)> plans,
+        internal FlightPlan.Budget Forecast(List<(FlightPlan Plan, Vector3D Heading, bool InWell)> plans,
             Vector3D lift, Vector3D endLift, Vector3D peakLift)
         {
             double need = 0, peak = 0;
-            foreach (var (plan, heading) in plans)
+            foreach (var (plan, heading, inWell) in plans)
             {
                 double up = 0, forward = 0, reverse = 0;
                 foreach (var (axis,rate) in Banks)
                 {
                     double projection = Vector3D.Dot(axis, heading);
-                    if (Math.Max(Vector3D.Dot(axis, peakLift), Math.Max(Vector3D.Dot(axis, lift),
+                    if (inWell && Math.Max(Vector3D.Dot(axis, peakLift), Math.Max(Vector3D.Dot(axis, lift),
                         Vector3D.Dot(axis, endLift))) > .01) up += rate;
                     else if (projection > .001) forward += rate;
                     else if (projection < -.001) reverse += rate;
@@ -134,22 +144,38 @@ internal sealed partial class GpsFlight
     }
 
     private void CheckRoute(CubeBlockComponent seat, Vector3D point, Vector3D center, Vector3D gravity,
-        Vector3D? arrival, double accel, double speed, double cruise, bool gps)
+        Vector3D? arrival, double accel, double speed, double cruise, bool gps, DockRun? entry,DockRun? departurePort=null)
     {
         speakers = [];
         soundBlocks.Clear();
         double g = peakGravity.Length();
         bool capable = routeKnown && FlightPlan.CanSustain(accel, g);
-        var plans = new List<(FlightPlan Plan, Vector3D Heading)>();
+        var plans = new List<(FlightPlan Plan, Vector3D Heading, bool InWell)>();
         var inverse = Quaternion.Inverse(seat.Grid.Data.GetWorldTransform().Orientation);
         var from = center;
-        if (gps && capable)
-        foreach (var end in legs.Append(point))
+        void EstimateLeg(Vector3D end, double limit)
         {
             double metres = (end - from).Length();
-            plans.Add((FlightPlan.Estimate(metres, cruise, plans.Count == 0 ? speed : 0, (accel - g) / 2),
-                metres > .01 ? Vector3D.Transform((end - from) / metres, inverse) : Vector3D.Zero));
+            var direction=metres>.01 ? Vector3D.Transform((end-from)/metres,inverse) : Vector3D.Zero;
+            // Keep the upper bound for lift and a fresh acceleration/braking
+            // budget within each well. No lift is required on a vacuum leg.
+            foreach (var (distance,inWell) in FlightPath.ResourceLegs(from,end,surveyedFields))
+                plans.Add((FlightPlan.Estimate(distance,limit,plans.Count==0 ? speed : 0,
+                    (accel-(inWell ? g : 0))*.5),direction,inWell));
             from = end;
+        }
+        if (gps && capable)
+        {
+            if (entry is { Resume:true })
+            {
+                from = entry.Ship.Port.WorldSpacePivotTransform.Position;
+                EstimateLeg(entry.Position,4);
+            }
+            else
+            {
+                if ((departurePort??entry)?.LiftPoint is { } liftPoint) EstimateLeg(liftPoint,4);
+                foreach (var end in legs.Append(point)) EstimateLeg(end,cruise);
+            }
         }
         survey = gps ? new(point.X, point.Y, point.Z,
             $"{DescribeRoute()} · {(routeKnown ? $"peak {g / 9.81:F2} g" : "gravity incomplete")}",
@@ -157,7 +183,7 @@ internal sealed partial class GpsFlight
             !routeKnown || arrival == null ? "Arrival thrust unverified" :
             $"Weakest axis {accel:F2} m/s² · {(capable ? "adequate" : "insufficient")} for gravity",
             "Hydrogen estimate unavailable", "Power estimate unavailable", true, capable ? plans.Sum(p => p.Plan.Seconds) : null) : null;
-        if (simulationGrid is not { } grid || grid.Entity.TryGet<BlockOctreeComponent>() is not { } storage) return;
+        if (Sessions.Server==null || simulationGrid is not { } grid || grid.Entity.TryGet<BlockOctreeComponent>() is not { } storage) return;
         var start = Stopwatch.GetTimestamp();
         var power = new Resource();
         var fuel = new Resource();
@@ -179,8 +205,11 @@ internal sealed partial class GpsFlight
                 var cell = block.AABB.Min;
                 string id = $"{cell.X},{cell.Y},{cell.Z}";
                 string? name = (block as FunctionalBlockComponent)?.DisplayName.EvaluateText();
-                bool ready = speaker.Sounds.Count > 0 && !speaker.Looping && block is FunctionalBlockComponent { Working: true };
-                list.Add(new(id, $"{name ?? "Sound block"} ({id}){(ready ? "" : " · check power, sound or loop")}"));
+                bool ready = !speaker.Looping && block is FunctionalBlockComponent { Working: true };
+                bool hasDefault = speaker.Sounds.Count > 0 || LocalSpeaker?.Invoke(block,false) == true;
+                string hint = !ready ? " · check power or loop" : hasDefault ? "" :
+                    LocalCue != null ? " · choose a sound" : " · no sound";
+                list.Add(new(id, $"{name ?? "Sound block"} ({id}){hint}"));
                 soundBlocks[id] = block;
             }
             if (!gps || block is PowerableBlockComponent { Enabled: false } or FunctionalBlockComponent { Functional: false }) continue;
@@ -237,7 +266,7 @@ internal sealed partial class GpsFlight
         {
             Fuel = $"H₂ {h.Required:N1} L needed · {h.Stored:N1} L stored · {h.Verdict}",
             Power = $"Power {e.Required / 3600:N3} / {e.Stored / 3600:N3} kWh · {e.Verdict} ({e.Peak:N0} / {e.Output:N0} kW)",
-            Warning = !routeKnown || !h.Enough || !e.Enough
+            Warning = !capable || !h.Enough || !e.Enough
         };
     }
 

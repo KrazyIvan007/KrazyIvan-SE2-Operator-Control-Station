@@ -79,7 +79,7 @@ internal sealed class CustomHardwareWizard : Window
     internal bool SaveProfile { get; private set; }
     internal IReadOnlyList<InputRow> Inputs { get; private set; } = [];
 
-    internal CustomHardwareWizard(string suggestedName, IEnumerable<InputRow> detected, BitmapSource? existingPhoto = null, Guid? deviceId = null)
+    internal CustomHardwareWizard(string suggestedName, IEnumerable<InputRow> detected, BitmapSource? existingPhoto = null, Guid? deviceId = null, bool allowProfileSave = true)
     {
         rows = detected.Select(row => new EditableInput(row)).ToArray();
         Title = "Add custom hardware";
@@ -101,7 +101,7 @@ internal sealed class CustomHardwareWizard : Window
         var nameLabel = new Label { Content="_Model name", Foreground=ForegroundBrush, Padding=new Thickness(0,0,10,0), VerticalAlignment=VerticalAlignment.Center };
         DockPanel.SetDock(nameLabel,Dock.Left);
         naming.Children.Add(nameLabel);
-        name = new TextBox { Text=suggestedName, MaxLength=80, Padding=new Thickness(5,3,5,3), Foreground=Brushes.Black, Background=Brushes.White };
+        name = new TextBox { Text=suggestedName, MaxLength=80, Padding=new Thickness(5,3,5,3) };
         nameLabel.Target = name;
         AutomationProperties.SetName(name,"Model name");
         naming.Children.Add(name);
@@ -119,7 +119,7 @@ internal sealed class CustomHardwareWizard : Window
         save.Click += (_,_) => { SaveProfile = true; Finish(); };
         actions.Children.Add(cancel);
         actions.Children.Add(finish);
-        actions.Children.Add(save);
+        if (allowProfileSave) actions.Children.Add(save);
         DockPanel.SetDock(actions,Dock.Right);
         footer.Children.Add(actions);
         status.Margin = new Thickness(0,0,12,0);
@@ -162,8 +162,8 @@ internal sealed class CustomHardwareWizard : Window
         cells.Triggers.Add(selection);
         inputs.CellStyle = cells;
         var editor = new Style(typeof(TextBox));
-        editor.Setters.Add(new Setter(Control.ForegroundProperty,Brushes.Black));
-        editor.Setters.Add(new Setter(Control.BackgroundProperty,Brushes.White));
+        editor.Setters.Add(new Setter(Control.ForegroundProperty,ForegroundBrush));
+        editor.Setters.Add(new Setter(Control.BackgroundProperty,BackgroundBrush));
 
         AutomationProperties.SetName(inputs,"Detected Windows inputs");
         inputs.Columns.Add(new DataGridTextColumn { Header="Windows input", Binding=new Binding(nameof(EditableInput.InputName)), IsReadOnly=true, Width=new DataGridLength(100) });

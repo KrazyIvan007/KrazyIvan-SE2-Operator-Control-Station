@@ -13,7 +13,7 @@ internal static class BindingReview
     private static int? ReadNumber(JsonObject row, string name) =>
         row[name] is JsonValue value && value.TryGetValue<int>(out var number) ? number : null;
 
-    private static IEnumerable<(string Action, string Input)> Assignments(Profile profile)
+    internal static IEnumerable<(string Action, string Input)> Assignments(Profile profile)
     {
         if (profile.Data["Buttons"] is JsonArray buttons)
         {
@@ -30,14 +30,14 @@ internal static class BindingReview
                     _ when ReadNumber(row, "Button") is int button => $"Button {button}",
                     _ => null
                 };
-                if (control != null) yield return (action, $"{device} · {control} · {Press(row)}");
+                if (control != null) yield return (GameActions.ButtonToken(action), $"{device} · {control} · {Press(row)}");
             }
         }
         if (profile.Data["KeyboardBindings"] is JsonArray keys)
         {
             foreach (var row in keys.OfType<JsonObject>())
                 if (ReadText(row, "Action") is { Length: > 0 } action && ReadNumber(row, "VirtualKey") is int key)
-                    yield return (action, $"Keyboard · {MfdBinding.KeyName(key)} · {Press(row)}");
+                    yield return (GameActions.ButtonToken(action), $"Keyboard · {MfdBinding.KeyName(key)} · {Press(row)}");
         }
         if (profile.Data["Axes"] is JsonObject axes)
         {

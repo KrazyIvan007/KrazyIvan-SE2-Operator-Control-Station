@@ -13,7 +13,7 @@ internal sealed partial class RadarPainter
     private static readonly int[] Relief = [0x14243B,0x16354E,0x184556,0x205B60,0x326F72,0x4C8388,0x719BA2,0x94B2BC];
     // Worker geometry and submitted sprites have independent budgets. Reserve room
     // for a full nearby hull even in dense terrain and adjoining station grids.
-    private const int WorldFaces=4096, TotalFaces=WorldFaces+8192;
+    private const int WorldFaces=12288, TotalFaces=WorldFaces+8192;
     private static readonly int[][] BoxFaces =
         [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]];
     private static readonly int[][] ShipColors =
@@ -31,7 +31,8 @@ internal sealed partial class RadarPainter
         internal readonly List<Symbol> Markers = new(64);
         internal int W,H,Interval;
         internal V? Ship,Target,Base;
-        internal double Angle;
+        internal readonly TopoShip.View Hull = new();
+        internal float MarkerScale;
         internal string Mode="",Title="",Status="";
         internal GroundFlight? Flight;
         internal bool Safe, Dock;
@@ -93,15 +94,25 @@ internal sealed partial class RadarPainter
             {
                 if (front.Base is { } bottom)
                 {
-                    Line(batch,bottom,p,Gold,u);
-                    Ellipse(batch,bottom,4*u,2*u,Gold,u);
+                    Line(batch,bottom,p,Ink,u);
+                    Ellipse(batch,bottom,4*u,2*u,Ink,u);
                 }
-                V dir=new(-(float)Math.Sin(front.Angle),-(float)Math.Cos(front.Angle));
-                V side=new(-dir.Y,dir.X);
-                for (int i=0;i<2;i++)
+                float unit=u*front.MarkerScale;
+                V Point(System.Numerics.Vector2 v) => p+new V(v.X,v.Y)*(36*unit);
+                V Edge(System.Numerics.Vector2 v) => p+new V(v.X,v.Y)*(40*unit);
+                foreach (var face in front.Hull.Faces)
+                    Polygon(batch,[Edge(face.A),Edge(face.B),Edge(face.C),Edge(face.D)],Surface);
+                foreach (var face in front.Hull.Faces)
+                    Polygon(batch,[Point(face.A),Point(face.B),Point(face.C),Point(face.D)],Rgb(face.Color));
+                var bow=front.Hull.Bow;
+                if (bow.Length()>.12f)
                 {
-                    float r=(i==0 ? 11 : 8)*u;
-                    Polygon(batch,[p+dir*r*1.4f,p-dir*r+side*r*.8f,p-dir*r-side*r*.8f],i==0?Surface:Gold);
+                    V dir=new V(bow.X,bow.Y)*(unit/bow.Length());
+                    V side=new(-dir.Y,dir.X);
+                    Line(batch,p+dir*20-side*4,p+dir*25,Surface,4*u);
+                    Line(batch,p+dir*20+side*4,p+dir*25,Surface,4*u);
+                    Line(batch,p+dir*20-side*4,p+dir*25,Ink,2*u);
+                    Line(batch,p+dir*20+side*4,p+dir*25,Ink,2*u);
                 }
             }
         }
@@ -111,7 +122,15 @@ internal sealed partial class RadarPainter
         Text(batch,font,new(w*.045f,12*u),Accent,front.Title,18*u);
         if (front.Safe) Text(batch,font,new(w*.52f,14*u),Port,"(SAFE ZONE)",14*u);
         Text(batch,font,new(w*.045f,h-30*u),Ink,front.Status,15*u);
-        if (front.Flight is { } flight) Horizon(batch,flight,new(w-55*u,59*u),u);
+        if (front.Flight is { } flight)
+        {
+            Horizon(batch,flight,new(w-55*u,59*u),u);
+            if (flight.GravityG is { } g && double.IsFinite(g) && g>0)
+            {
+                Box(batch,w-95*u,94*u,82*u,21*u,Plane);
+                Text(batch,font,new(w-88*u,96*u),Ink,g<.01 ? "<0.01 g" : $"{g:0.00} g",14*u);
+            }
+        }
     }
 
     private static void Horizon(IDrawBatch b,GroundFlight attitude,V center,float u)
@@ -146,7 +165,6 @@ internal sealed partial class RadarPainter
         scene.Title=dock!=null ? $"DOCKING   /   {Distance(dock.Range)}" : $"TOPO   /   {Distance(meters)}";
         scene.Flight=dock==null ? data.Flight : null;
         scene.Interval=planet ? 20 : 3;
-        scene.Angle=view.Yaw;
         var rocks=dock?.Voxels ?? (dock==null ? data.SpaceVoxels : null) ?? [];
         var grids=dock?.Grids ?? data.StaticGrids ?? [];
         double limit=dock?.Range ?? data.Range;
@@ -155,17 +173,9 @@ internal sealed partial class RadarPainter
             Math.Clamp(Math.Asin(.65)+view.Tilt,-Math.PI/2,Math.PI/2);
         double cos=Math.Cos(yaw),sin=Math.Sin(yaw),up=Math.Cos(tilt),depth=Math.Sin(tilt);
         double halfW=w*.45,halfH=h*.373;
-        double scale=Math.Min(halfW,halfH)/Math.Max(1,limit)*(dock==null?1:view.Zoom);
-        double spaceRange=Math.Min(meters,limit);
-        if (!planet && dock==null) scale=Math.Min(halfW,halfH)/Math.Max(1,spaceRange);
-        scene.ShowRocks=!planet && dock==null && data.Asteroids is {Length:>0};
-        if (scene.ShowRocks)
-        {
-            double ratio=Math.Min(1,384d/Math.Max(w,h));
-            scene.Rocks.Begin(Math.Clamp((int)(w*ratio),1,384),Math.Clamp((int)(h*ratio),1,384),
-                w*.5*ratio,h*.5*ratio,scale*ratio,spaceRange,yaw,tilt,view.AsteroidStyle);
-            foreach (var rock in data.Asteroids!) scene.Rocks.Add(rock.Points,rock.Indices,limit,rock.Partial);
-        }
+        double scale=Math.Min(halfW,halfH)/Math.Max(1,limit);
+        double spaceRange=Math.Min(meters,data.Range);
+        if (!planet && dock==null) scale=view.MapZoom*Math.Min(halfW,halfH)/Math.Max(1,spaceRange);
         double low=double.PositiveInfinity,high=double.NegativeInfinity;
         void Height(double z) { if (double.IsFinite(z)) { low=Math.Min(low,z); high=Math.Max(high,z); } }
         if (planet)
@@ -173,7 +183,7 @@ internal sealed partial class RadarPainter
             foreach (var z in data.Heights) if (z.HasValue) Height(z.Value);
             depth=Math.Clamp(depth+Math.Clamp(data.Pitch,-.8,.8)*.09,.30,1);
             double extent=Math.Abs(cos)+Math.Abs(sin);
-            scale=Math.Min(halfW,halfH/Math.Max(.45,depth+.10))/extent;
+            scale=view.MapZoom*Math.Min(halfW,halfH/Math.Max(.45,depth+.10))/extent;
         }
         else foreach (var tile in rocks) foreach (var v in tile) Height(v.Elevation);
         if (!double.IsFinite(low)) low=high=0;
@@ -193,6 +203,16 @@ internal sealed partial class RadarPainter
             foreach (var v in dock.ShipBounds) Fit(v);
             Fit(dock.ShipConnector);
             Fit(dock.TargetConnector);
+            scale*=view.Zoom;
+        }
+        double offsetX=0,offsetY=0;
+        if (dock is { ShipConnector: { } ownPort, TargetConnector: { } otherPort } && view.Zoom>1)
+        {
+            double x=(ownPort.X+otherPort.X)*.5*limit, y=(ownPort.Y+otherPort.Y)*.5*limit;
+            double height=(ownPort.Elevation+otherPort.Elevation)*.5;
+            double factor=scale*(1-1/view.Zoom);
+            offsetX=-(x*cos-y*sin)*factor;
+            offsetY=((x*sin+y*cos)*depth+height*up)*factor;
         }
         Vertex Project(double x,double y,double z)
         {
@@ -200,9 +220,19 @@ internal sealed partial class RadarPainter
             double across=x*cos-y*sin, ahead=x*sin+y*cos;
             double dx=across*scale*(planet?1:limit);
             double dy=planet ? -ahead*depth*scale-(z-center)*lift : (-ahead*limit*depth-z*up)*scale;
-            return new(new((float)(w*.5+dx-dy*bank),(float)(h*.5+dy+dx*bank)),ahead*limit*up-z*depth,z);
+            return new(new((float)(w*.5+dx-dy*bank+offsetX),(float)(h*.5+dy+dx*bank+offsetY)),ahead*limit*up-z*depth,z);
         }
         Vertex Map(Point3 v) => Project(v.X,v.Y,v.Elevation);
+        scene.ShowRocks=!planet && (dock==null || dock.RockOrigin!=null) && data.Asteroids is {Length:>0};
+        if (scene.ShowRocks)
+        {
+            double ratio=Math.Min(1,384d/Math.Max(w,h));
+            var origin=dock?.RockOrigin is { } seat ? Map(seat).P : new V(w*.5f,h*.5f);
+            scene.Rocks.Begin(Math.Clamp((int)(w*ratio),1,384),Math.Clamp((int)(h*ratio),1,384),
+                origin.X*ratio,origin.Y*ratio,scale*ratio,dock == null ? spaceRange : Math.Min(dock.RockRadius,spaceRange),yaw,tilt,
+                view.AsteroidStyle);
+            foreach (var rock in data.Asteroids!) scene.Rocks.Add(rock.Points,rock.Indices,data.Range,rock.Partial);
+        }
         bool Visible(V v) => v.X>=0 && v.X<=w && v.Y>=0 && v.Y<=h;
         void Add(Vertex a,Vertex b,Vertex c,Vertex last,int count,Tint ink,bool own=false)
         {
@@ -263,7 +293,7 @@ internal sealed partial class RadarPainter
         }
         else foreach (var tile in rocks)
         {
-            if (scene.Faces.Count>=WorldFaces/2) break;
+            if (scene.Faces.Count>=3072) break;
             if (dock==null && spaceRange<limit && tile.Any(v=>
                 (v.X*v.X+v.Y*v.Y)*limit*limit+v.Elevation*v.Elevation>spaceRange*spaceRange)) continue;
             if (tile.Length==3) Terrain(Map(tile[0]),Map(tile[1]),Map(tile[2]));
@@ -350,6 +380,10 @@ internal sealed partial class RadarPainter
         }
         else
         {
+            scene.MarkerScale=(float)TopoShip.MarkerScale(view.MapZoom);
+            scene.Hull.Update(data.ShipModel,view.Yaw,tilt,
+                planet ? (data.Flight?.PitchDegrees??0)*Math.PI/180 : 0,
+                planet ? (data.Flight?.BankDegrees??0)*Math.PI/180 : 0);
             scene.Ship=planet ? Project(data.ShipX,data.ShipY,altitude).P : new(w*.5f,h*.5f);
             if (planet) scene.Base=Project(data.ShipX,data.ShipY,data.GroundElevation).P;
             scene.Status=planet ? $"{data.Altitude:0} m AGL   /   20 m" : scene.ShowRocks && float.IsFinite(scene.Rocks.Closest) ?

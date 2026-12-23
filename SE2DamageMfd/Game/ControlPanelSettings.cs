@@ -61,7 +61,7 @@ internal static class ControlPanelSettings
         typeof(HingeComponent).GetField("_definition", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? TimerDefinitionField =
         typeof(TimerBlockServerComponent).GetField("_definition", BindingFlags.Instance | BindingFlags.NonPublic);
-    private static readonly FieldInfo? SoundDefinitionField =
+    internal static readonly FieldInfo? SoundDefinitionField =
         typeof(SoundBlockServerComponent).GetField("_definition", BindingFlags.Instance | BindingFlags.NonPublic);
     private static readonly FieldInfo? WarheadCountdownField =
         typeof(TimerExplosiveBlockComponent).GetField("_resetCountdownTime", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -350,10 +350,15 @@ internal static class ControlPanelSettings
                 yield return PreciseNumber("sound-loop-delay", "Loop delay (s)", speaker.LoopDelay.TotalSeconds, 0, 3600,
                     value => speaker.LoopDelay = TimeSpan.FromSeconds(value));
             yield return Toggle("sound-random", "Random playback", speaker.Random, value => speaker.Random = value);
-            if (speaker.Sounds.Count > 0 || speaker.IsPlaying)
-                yield return Choice("sound-playback", "Playback", speaker.IsPlaying ? "Playing" : "Stopped",
-                    speaker.IsPlaying ? ["Stop"] : ["Play"],
-                    value => { if (value == "Play") speaker.RequestPlay(); else speaker.RequestStop(); });
+            bool local = LocalAudio.Assigned(block), playing = speaker.IsPlaying || LocalAudio.Playing(block);
+            if (speaker.Sounds.Count > 0 || playing || local)
+                yield return Choice("sound-playback", "Playback", playing ? "Playing" : "Stopped",
+                    playing ? ["Stop"] : ["Play"], value =>
+                    {
+                        if ((local || LocalAudio.Playing(block)) && !speaker.IsPlaying) LocalAudio.Set(block, value == "Play");
+                        else if (value == "Play") speaker.RequestPlay();
+                        else speaker.RequestStop();
+                    });
             if (SoundDefinitionField?.GetValue(speaker) is SoundBlockDefinition definition)
             {
                 var sounds = definition.AvailableEvents.DistinctBy(entry => entry.AudioEvent).ToArray();

@@ -37,13 +37,13 @@ internal sealed record LcdLandingView(int Range, string? ConnectorId, bool Named
 }
 
 internal sealed record LcdTopoView(int Meters, bool Auto, bool Manual, int DockRange, int Transparency,
-    double Yaw, double Tilt, double DockYaw, double DockPitch, double Zoom, int AsteroidStyle = 0, bool SpaceCloseUp = false, int? SpaceMeters = null)
+    double Yaw, double Tilt, double DockYaw, double DockPitch, double Zoom, int AsteroidStyle = 0, bool SpaceCloseUp = false, int? SpaceMeters = null, double MapZoom = 1)
 {
     internal int RangeFor(bool space) => space ? SpaceMeters ?? (SpaceCloseUp ? 100 : Meters) : Meters;
     private static bool ValidRange(int meters) => meters == 500 || meters is >= 1000 and <= 10000 && meters % 1000 == 0;
     internal bool Valid => ValidRange(Meters) && (SpaceMeters is null or 100 || ValidRange(SpaceMeters.Value)) &&
         !(Auto && Manual) && DockRange is >= 20 and <= 5000 && Transparency is >= 0 and <= 100 &&
         double.IsFinite(Yaw) && double.IsFinite(Tilt) && double.IsFinite(DockYaw) &&
-        double.IsFinite(DockPitch) && Zoom is >= .25 and <= 16;
+        double.IsFinite(DockPitch) && Zoom is >= .25 and <= 64 && MapZoom is >= .25 and <= 64;
     internal bool ShowDock(bool automatic) => Manual || Auto && automatic;
 }

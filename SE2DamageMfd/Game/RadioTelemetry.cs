@@ -37,8 +37,8 @@ internal static class RadioTelemetry
     internal static string RadarRelation(Entity entity)
     {
         var player = Sessions.Client?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerIdentity;
-        var relations = Sessions.Server?.SessionComponents.TryGet<RelationsSessionComponent>();
-        var factions = Sessions.Server?.SessionComponents.TryGet<FactionsSessionComponent>();
+        var relations = (Sessions.Server ?? Sessions.Client)?.SessionComponents.TryGet<RelationsSessionComponent>();
+        var factions = (Sessions.Server ?? Sessions.Client)?.SessionComponents.TryGet<FactionsSessionComponent>();
         var owner = entity.Components.OfType<OwnershipComponent>().FirstOrDefault();
         if (owner == null && entity.TryGet<BlockOctreeComponent>() is { } storage)
         {
@@ -69,7 +69,7 @@ internal static class RadioTelemetry
     internal static RadioReport? Capture(CubeGridComponent? serverGrid, CubeBlockComponent cockpit,
         Action<CubeGridComponent>? received = null)
     {
-        if (serverGrid == null || Sessions.Server is not { } server)
+        if (serverGrid == null || (Sessions.Server ?? Sessions.Client) is not { } server)
             return null;
 
         var ownShip = serverGrid.GetAllGridsInShip().ToHashSet();

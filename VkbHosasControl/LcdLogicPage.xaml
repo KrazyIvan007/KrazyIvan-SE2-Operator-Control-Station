@@ -27,45 +27,65 @@
   </Style>
  </UserControl.Resources>
  <ScrollViewer x:Name="Viewport" Margin="16,12" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-  <Grid MinWidth="830" MinHeight="566" Width="{Binding ViewportWidth,ElementName=Viewport}" Height="{Binding ViewportHeight,ElementName=Viewport}">
+  <Grid MinWidth="830" MinHeight="582" Width="{Binding ViewportWidth,ElementName=Viewport}" Height="{Binding ViewportHeight,ElementName=Viewport}">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <DockPanel Margin="0,0,0,10">
     <TextBlock Text="OCS-LCDs" FontWeight="SemiBold" FontSize="22" VerticalAlignment="Center"/>
-    <TextBlock x:Name="ProfileName" MaxWidth="190" TextTrimming="CharacterEllipsis" Text="Logic Setups" Foreground="{StaticResource Muted}" Margin="15,0,0,0" VerticalAlignment="Center"/>
+    <TextBlock x:Name="ProfileName" MaxWidth="148" TextTrimming="CharacterEllipsis" Text="Logic Setups" Foreground="{StaticResource Muted}" Margin="15,0,0,0" VerticalAlignment="Center"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-     <ComboBox x:Name="Saved" Width="171" DisplayMemberPath="Name" ToolTip="Saved Logic Setups"/>
-     <Button Content="Load" Click="LoadSetup" Margin="5,0,12,0"/>
-     <TextBox x:Name="TitleBox" Width="150" MaxLength="60" Padding="6,3" VerticalContentAlignment="Center" ToolTip="Use a new name to save a copy"/>
+     <Button Content="New Setup" Click="NewSetup" ToolTip="Start with an empty display. Saved setups and applied LCDs stay unchanged." Margin="0,0,8,0"/>
+     <ComboBox x:Name="Saved" Width="148" AutomationProperties.Name="Saved setups" DisplayMemberPath="Name" ToolTip="Saved Logic Setups"/>
+     <Button Content="Load Setup" Click="LoadSetup" ToolTip="Open the selected saved setup in the editor." x:Name="LoadButton" Margin="5,0,12,0"/>
+     <TextBox x:Name="TitleBox" Width="134" AutomationProperties.Name="Setup name" MaxLength="60" Padding="6,3" VerticalContentAlignment="Center" ToolTip="Use a new name to save a copy"/>
      <Button Content="Save Setup" Click="SaveSetup" Margin="5,0,0,0"/>
     </StackPanel>
    </DockPanel>
    <DockPanel Grid.Row="1" Margin="0,0,0,12">
-    <TextBlock Text="Target LCD" VerticalAlignment="Center" Margin="0,0,9,0"/>
-    <Button x:Name="Recall" DockPanel.Dock="Right" Content="Load from LCD" Click="LoadCurrent" Margin="6,0,0,0"/>
-    <ComboBox x:Name="Screen" DisplayMemberPath="Title" SelectionChanged="ScreenChanged"/>
+    <TextBlock Text="Target LCD" Foreground="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+    <Button x:Name="Recall" DockPanel.Dock="Right" Content="Load from LCD" ToolTip="Open the layout already assigned to this screen." Click="LoadCurrent" Margin="6,0,0,0"/>
+    <ComboBox x:Name="Screen" DisplayMemberPath="Title" SelectionChanged="ScreenChanged" AutomationProperties.Name="Target LCD"/>
    </DockPanel>
    <Grid Grid.Row="2">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.35*"/></Grid.ColumnDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="208"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="1.35*"/></Grid.ColumnDefinitions>
     <Border Style="{StaticResource Card}">
      <DockPanel>
-      <TextBlock DockPanel.Dock="Top" Text="Functions" Style="{StaticResource Heading}"/>
-      <Button DockPanel.Dock="Bottom" Content="+  Add function" Click="Add" Margin="0,8,0,0"/>
-      <ListBox x:Name="Palette" MouseDoubleClick="Add" MaxHeight="750"/>
+      <TextBlock DockPanel.Dock="Top" Text="1   Add functions" Style="{StaticResource Heading}"/>
+      <TextBlock DockPanel.Dock="Top" Text="Double-click to add. Search by name or SE1 command." Foreground="{StaticResource Muted}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4"/>
+      <TextBox DockPanel.Dock="Top" x:Name="FunctionSearch" AutomationProperties.Name="Search functions or SE1 commands"
+               Padding="6,4" MaxLength="80"/>
+      <ComboBox DockPanel.Dock="Top" x:Name="FunctionFilter" SelectedIndex="0" Margin="0,6,0,7" AutomationProperties.Name="Filter functions">
+       <ComboBoxItem Content="All functions"/>
+       <ComboBoxItem Content="Available now"/>
+       <ComboBoxItem Content="Roadmap"/>
+      </ComboBox>
+      <Button x:Name="GuideToggle" DockPanel.Dock="Bottom" Content="Command guide" Click="ToggleGuide" Margin="0,6,0,0"/>
+      <Button x:Name="AddFunction" DockPanel.Dock="Bottom" Content="+  Add function" Click="Add" Margin="0,8,0,0"/>
+      <ListBox x:Name="Palette" MouseDoubleClick="Add" MaxHeight="750" SelectionChanged="SelectFunction" ScrollViewer.CanContentScroll="False"/>
      </DockPanel>
     </Border>
-    <Border Grid.Column="2" Style="{StaticResource Card}">
+    <Border x:Name="LineCard" Grid.Column="2" Style="{StaticResource Card}">
      <DockPanel>
-      <TextBlock DockPanel.Dock="Top" Text="Display order" Style="{StaticResource Heading}"/>
-      <TextBlock DockPanel.Dock="Top" Text="Drag a function here. Drag rows to reorder." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
+      <TextBlock DockPanel.Dock="Top" Text="2   Arrange and edit" Style="{StaticResource Heading}"/>
+      <TextBlock DockPanel.Dock="Top" Text="Drag to reorder. Select a row to edit it." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,7"/>
       <StackPanel DockPanel.Dock="Bottom">
        <UniformGrid Columns="3" Margin="0,7,0,12">
-        <Button Content="↑  Up" Click="MoveUp" Padding="3,6"/><Button Content="↓  Down" Click="MoveDown" Padding="3,6" Margin="4,0"/>
-        <Button Content="Remove" Padding="3,6" Click="DeleteLine"/>
+        <Button x:Name="UpButton" Content="↑  Up" Click="MoveUp" Padding="3,6"/><Button x:Name="DownButton" Content="↓  Down" Click="MoveDown" Padding="3,6" Margin="4,0"/>
+        <Button x:Name="RemoveLineButton" Content="Remove" ToolTip="Remove the selected function from this layout." Padding="3,6" Click="DeleteLine"/>
        </UniformGrid>
        <StackPanel x:Name="Edit">
+        <DockPanel x:Name="SourcePanel" Margin="0,0,0,9">
+         <Button x:Name="BlockButton" Content="Choose blocks…" Click="ChooseBlocks" Background="#175977" BorderBrush="#4BABC9" Padding="9,6" ToolTip="Pick individual blocks, use a name or group, or include everything."/>
+         <TextBlock x:Name="SourceSummary" Foreground="#ABF6E3" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
         <TextBlock x:Name="Editing" Style="{StaticResource Heading}"/>
+        <ComboBox x:Name="MirrorSource" Visibility="Collapsed" DisplayMemberPath="Name" SelectionChanged="PickMirror"
+             ToolTip="Select another LCD showing native text. Graphic feeds, mirror chains and the target screen cannot be sources."/>
+        <DockPanel x:Name="BudgetPanel" Visibility="Collapsed" Margin="0,0,0,5">
+         <TextBlock x:Name="ReferenceTitle" VerticalAlignment="Center" Margin="0,0,8,0"/>
+         <TextBox x:Name="ReferenceValue" Padding="6,4" MaxLength="16" ToolTip="Optional. The bar and alerts compare the reading with this target."/>
+        </DockPanel>
         <TextBox x:Name="Caption" Padding="6,5" MaxLength="80" ToolTip="Custom label or text"/>
-        <DockPanel Margin="0,7,0,7"><CheckBox DockPanel.Dock="Right" x:Name="Bar" Content="Bar" VerticalAlignment="Center" Margin="9,0,0,0"/><ComboBox x:Name="StyleChoice"/></DockPanel>
+        <DockPanel Margin="0,7,0,7"><CheckBox DockPanel.Dock="Right" x:Name="Bar" Content="Bar" ToolTip="Show a percentage bar for each reading" VerticalAlignment="Center" Margin="9,0,0,0"/><ComboBox x:Name="StyleChoice"/></DockPanel>
         <DockPanel x:Name="Rule">
          <TextBlock DockPanel.Dock="Right" Text="%" Margin="4,0,0,0" VerticalAlignment="Center"/>
          <ComboBox x:Name="Limit" DockPanel.Dock="Right" Width="67" Margin="6,0,0,0"/>
@@ -78,12 +98,15 @@
         </StackPanel>
        </StackPanel>
       </StackPanel>
-      <ListBox x:Name="Order" MinHeight="100" AllowDrop="True" Drop="DropLine" DragOver="DragLine" SelectionChanged="PickLine"/>
+      <Grid>
+       <ListBox x:Name="Order" MinHeight="74" AllowDrop="True" Drop="DropLine" DragOver="DragLine" SelectionChanged="PickLine" MouseDoubleClick="EditSource" AutomationProperties.Name="Display order"/>
+       <TextBlock x:Name="EmptyOrder" Foreground="{StaticResource Muted}" IsHitTestVisible="False" TextAlignment="Center" TextWrapping="Wrap" VerticalAlignment="Center" Margin="18" Text="Double-click a function or drag it here to start your display."/>
+      </Grid>
      </DockPanel>
     </Border>
-    <Border Grid.Column="4" Style="{StaticResource Card}">
+    <Border x:Name="PreviewCard" Grid.Column="4" Style="{StaticResource Card}">
      <DockPanel>
-      <TextBlock DockPanel.Dock="Top" Text="LCD preview" Style="{StaticResource Heading}"/>
+      <TextBlock DockPanel.Dock="Top" Text="3   Preview and apply" Style="{StaticResource Heading}"/>
       <ComboBox DockPanel.Dock="Top" x:Name="Mode" SelectedIndex="0" Margin="0,0,0,7">
        <ComboBoxItem Content="Live · Native SE2 text"/><ComboBoxItem Content="Styled image · Local snapshot"/>
       </ComboBox>
@@ -104,6 +127,18 @@
       <Border Background="#101B27" MinHeight="116" CornerRadius="4" Padding="4">
        <Image x:Name="Preview" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
       </Border>
+     </DockPanel>
+    </Border>
+    <Border x:Name="GuideCard" Grid.Column="2" Grid.ColumnSpan="3" Style="{StaticResource Card}" Visibility="Collapsed">
+     <DockPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+       <TextBlock x:Name="GuideCount" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" VerticalAlignment="Center"/>
+       <TextBlock Text="Automatic LCDs 2 command guide" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock DockPanel.Dock="Top" Text="Find the SE1 command, then add its OCS function from the left. Partial entries explain which options differ." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+      <ScrollViewer x:Name="GuideScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+       <StackPanel x:Name="GuideEntries"/>
+      </ScrollViewer>
      </DockPanel>
     </Border>
    </Grid>

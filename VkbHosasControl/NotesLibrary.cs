@@ -20,9 +20,9 @@ public partial class MainWindow
         return NotesLibrary.Folder(id);
     }
 
-    private void CopyNotesForNewProfile()
+    private static void CopyNotesForNewProfile(Profile target)
     {
-        if (!Guid.TryParse(profile.Data["NotesId"]?.ToString(), out var old)) return;
+        if (!Guid.TryParse(target.Data["NotesId"]?.ToString(), out var old)) return;
         var id = Guid.NewGuid();
         var source = NotesLibrary.Folder(old);
         if (Directory.Exists(source))
@@ -35,7 +35,7 @@ public partial class MainWindow
                     File.Copy(path, Path.Combine(copy.FullName, name));
             }
         }
-        profile.Data["NotesId"] = id.ToString("N");
+        target.Data["NotesId"] = id.ToString("N");
     }
 }
 

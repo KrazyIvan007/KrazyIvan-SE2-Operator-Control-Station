@@ -52,6 +52,9 @@ internal sealed partial class MfdDisplayWindow
             Add(header,$"{Quantity(used)} / {Quantity(capacity)}  ·  Bulk cargo only",Muted,12);
         }
         else Add(header,"CARGO / ITEM INVENTORIES",Accent,14);
+        if (Bool(cargo,"Shared")==true)
+            Add(header,Bool(cargo,"Loading")==true ? "Loading accessible inventories… · Partial totals" :
+                "SE2 terminal inventories · Read only",Muted,12);
 
         var filters = new WrapPanel { Margin = new Thickness(0,2,0,4) };
         foreach (var kind in CargoKinds)
@@ -112,6 +115,13 @@ internal sealed partial class MfdDisplayWindow
         return StatePanel("Cargo",header,body);
     }
 
+    internal static string SpeedLimiterText(JsonElement? frame) => Member(frame,"SpeedLimitEnabled")?.ValueKind switch
+    {
+        JsonValueKind.True => "Speed Limiter: Enabled",
+        JsonValueKind.False => "Speed Limiter: Disabled",
+        _ => "Speed Limiter: Unavailable"
+    };
+
     private UIElement Systems(JsonElement snapshot)
     {
         var body = new StackPanel();
@@ -119,6 +129,7 @@ internal sealed partial class MfdDisplayWindow
         var details = Member(snapshot,"Details");
         var flight = Member(details,"Flight");
         Add(body,$"Ship mass  {(OptionalNumber(flight,"MassKg") is double mass ? units.Mass(mass) : "N/A")}",Ink);
+        Add(body,SpeedLimiterText(snapshot),Accent);
         Add(body,$"Local gravity  {Reading(OptionalNumber(flight,"GravityG"),"g","N2")}",Ink);
         Add(body,$"Estimated stopping distance  {(OptionalNumber(flight,"StopMeters") is double stopping ? units.Distance(stopping) : "N/A")}",Ink);
         var statusText = String(flight,"Status");
@@ -434,7 +445,7 @@ internal sealed partial class MfdDisplayWindow
         const string fixture = """
             {
               "GridId":"fixture-grid","Ship":"Fixture tug",
-              "Cargo":{"Used":20,"Capacity":80,"Ore":[{"Name":"Iron","Amount":4}],"Containers":[
+              "Cargo":{"Shared":true,"Used":20,"Capacity":80,"Ore":[{"Name":"Iron","Amount":4}],"Containers":[
                 {"Name":"Seat locker","Location":"2, 2, 3 / 1","Kind":"Personal","InTotals":false,"Used":1,"Capacity":2,"Items":[]},
                 {"Name":"Bulk cargo","Location":"1, 2, 3 / 1","Kind":"Cargo","InTotals":true,"Used":20,"Capacity":80,"Items":[{"Name":"Iron","Amount":4}]}
               ]},

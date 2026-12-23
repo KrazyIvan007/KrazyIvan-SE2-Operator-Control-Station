@@ -174,6 +174,54 @@ internal static class BindingImporter
             if (saved.Assignments(captured).Length!=2 || !saved.AxisReverse(captured,"Steering") ||
                 saved.ImportedInput(view,point)?.Key!="x")
                 throw new InvalidDataException("Imported axis settings did not survive the profile round trip.");
+            // Explicit recapture after Forget must restore both functions, including
+            // on older files which still have a ConfirmedImports marker.
+            saved.Forget(view,point);
+            foreach(var action in saved.Assignments(captured)) saved.Assign(captured,action,"Unassigned");
+            if (!saved.ConfirmImportedInput(view,point,captured,false) || saved.Assignments(captured).Length!=2)
+                throw new InvalidDataException("Re-detecting a forgotten imported axis left a blank assignment.");
+            saved.Learn(view,point,captured);
+            foreach(var action in saved.Assignments(captured)) saved.Assign(captured,action,"Unassigned");
+            if (saved.MatchMissingImports(view with {Alias="right"})!=1 || saved.Assignments(captured).Length!=2 ||
+                saved.MatchMissingImports(view with {Alias="right"})!=0)
+                throw new InvalidDataException("Repairing a blank import did not restore its actions exactly once.");
+            foreach (var scheme in new[]{star,ed})
+            {
+                var diagram=new View("left","Grip","",[],"left","left");
+                var template=Profile.Empty();
+                var rows=scheme.Inputs.Select(i=>("left",i)).ToArray();
+                var before=Profile.ImportControllers(template,template,rows);
+                var originalControls=new List<(Point point,InputId id)>();
+                foreach (var item in scheme.Inputs)
+                {
+                    var id=Profile.SourceControl("left",item) ?? throw new InvalidDataException("Unrecognized fixture control.");
+                    var callout=new Point(item.Key,item.Label,0,0,id.Kind);
+                    originalControls.Add((callout,id));
+                    template.Learn(diagram,callout,id);
+                    before.Learn(diagram,callout,id);
+                }
+                var after=Profile.ImportControllers(template,Profile.ForImport(template),rows);
+                var wrong=Profile.ImportControllers(template,template,scheme.Inputs.Select(i=>("right",i)));
+                if(wrong.ImportedPoints("right").Any(p=>wrong.Input(view,p)!=null))
+                    throw new InvalidDataException("Imported control crossed joystick slots.");
+                foreach(var generated in new[]{before,after})
+                {
+                    generated.Save(result);
+                    var read=Profile.Open(result);
+                    var importedView=diagram with {Name="Imported inputs"};
+                    foreach (var p in read.ImportedPoints("left"))
+                    {
+                        var source=read.ImportedInput(importedView,p)!;
+                        var (callout,id)=originalControls.Single(c=>c.point.Key==source.Key);
+                        if(read.Input(diagram,callout)!=id || read.Input(importedView,p)!=id ||
+                            source.Assignments.Any(a=>!read.Assignments(id,a.Press).Contains(a.Target) ||
+                                !Profile.Functions(id,id.Kind).Contains(GameActions.Display(id.Kind=="Axis" ? a.Target : GameActions.ButtonToken(a.Target)))))
+                            throw new InvalidDataException($"Imported {source.Summary} did not reach the action selector in both orders.");
+                    }
+                }
+                if (originalControls.Any(c=>template.Assignments(c.id).Length>0))
+                    throw new InvalidDataException("Import modified the current profile.");
+            }
         }
         finally { directory.Delete(recursive:true); }
     }

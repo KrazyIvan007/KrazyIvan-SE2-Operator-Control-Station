@@ -39,7 +39,7 @@ internal sealed partial class MfdDisplayWindow
         int spaceMeters = preferences.RangeFor(display,true);
         return new(limit,display.TopoDockingView && !display.TopoManualDocking,
             display.TopoManualDocking && display.ManualDockingActive,range,transparency,
-            orbit.Yaw,orbit.Tilt,camera.Yaw,camera.Pitch,camera.Zoom, Math.Clamp(display.AsteroidStyle,0,2),spaceMeters==100,spaceMeters);
+            orbit.Yaw,orbit.Tilt,camera.Yaw,camera.Pitch,camera.Zoom, Math.Clamp(display.AsteroidStyle,0,2),spaceMeters==100,spaceMeters,orbit.Zoom);
     }
 
     private sealed record StreamScreen(string Id, string Name, string? Page, string Block, int Slot)

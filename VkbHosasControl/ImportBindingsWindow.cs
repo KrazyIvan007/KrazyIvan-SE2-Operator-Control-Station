@@ -25,11 +25,16 @@ internal sealed class ImportBindingsWindow : Window
     private readonly Dictionary<ImportGame,string> folders=new();
     private ImportPreview? proposed;
     private readonly Profile draft;
+    private readonly Profile source;
+    private readonly CheckBox loadProfile=new() { Content="Load this profile after import", VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,14,0) };
+    private Profile? prepared;
+    public bool LoadAfterImport => loadProfile.IsChecked==true;
 
     public string? SavedPath { get; private set; }
 
     public ImportBindingsWindow(Profile template,string outputFolder,Func<Window,Profile,bool> editHardware)
     {
+        source=template;
         draft=Profile.ForImport(template);
         Title="Import Bindings from another game";
         Width=750;
@@ -54,15 +59,17 @@ internal sealed class ImportBindingsWindow : Window
             if(!editHardware(this,draft)) return;
             foreach(var selector in slots.Values)
                 if(selector.SelectedItem is SlotChoice current) UpdateSlotChoices(selector,current.Slot.Id);
+            MatchControls();
         };
         body.Children.Add(hardware);
         body.Children.Add(devices);
         body.Children.Add(preview);
         body.Children.Add(new TextBlock {
-            Text="Controls are matched as closely as possible. Use Detect input for each control in the imported profile before its SE2 assignment appears.",
+            Text="Check each device slot. OCS reuses detected controls and creates a separate profile. Load it and open OCS Keybindings → Imported inputs to detect any remaining controls.",
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,9,0,4) });
         body.Children.Add(status);
         var buttons=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,0) };
+        buttons.Children.Add(loadProfile);
         buttons.Children.Add(new Button { Content="Cancel",IsCancel=true,Margin=new Thickness(0,0,8,0) });
         buttons.Children.Add(save);
         body.Children.Add(buttons);
@@ -81,12 +88,10 @@ internal sealed class ImportBindingsWindow : Window
         scheme.SelectionChanged+=(_,_)=>LoadPreview();
         name.TextChanged+=(_,_)=>UpdateSave();
         save.Click+=(_,_)=>{
-            if (proposed==null) return;
+            if (prepared==null) return;
             try
             {
-                var profile=Profile.ForImport(draft);
-                foreach(var item in proposed.Inputs)
-                    if (slots[item.Device].SelectedItem is SlotChoice choice) profile.StageImport(choice.Slot.Id,item);
+                var profile=prepared;
                 var output=Path.Combine(outputFolder,name.Text.Trim()+".se2controls");
                 profile.Save(output,overwrite:false);
                 SavedPath=output;
@@ -128,6 +133,7 @@ internal sealed class ImportBindingsWindow : Window
     private void LoadPreview()
     {
         proposed=null;
+        prepared=null;
         devices.Children.Clear();
         slots.Clear();
         preview.ItemsSource=null;
@@ -136,7 +142,6 @@ internal sealed class ImportBindingsWindow : Window
         try
         {
             proposed=BindingImporter.Read(choice.Game,selected.Path);
-            preview.ItemsSource=proposed.Inputs.Select(item=>item.Summary).ToArray();
             name.Text=Path.GetFileNameWithoutExtension(selected.Path).Replace("layout_","",StringComparison.OrdinalIgnoreCase)
                 .Replace("_exported","",StringComparison.OrdinalIgnoreCase)+" to SE2";
             foreach(var device in proposed.Inputs.GroupBy(item=>item.Device))
@@ -151,15 +156,36 @@ internal sealed class ImportBindingsWindow : Window
                 if (device.Key.Contains("gamepad",StringComparison.OrdinalIgnoreCase)) suggested="gamepad";
                 UpdateSlotChoices(selector,suggested);
                 slots.Add(device.Key,selector);
+                selector.SelectionChanged+=(_,_)=>MatchControls();
                 AddField(devices,$"{device.Key} · SE2 hardware slot",selector);
             }
-            status.Text=proposed.Inputs.Length==0
-                ? "This scheme has no supported controller mappings."
-                : $"{proposed.Inputs.Length} controls matched. {proposed.Skipped} controller bindings had no supported match or shared an input. Use Hardware setup to identify any missing device.";
+            MatchControls();
         }
         catch (Exception error) when (error is XmlException or InvalidDataException or IOException or UnauthorizedAccessException)
         { status.Text=error.Message; }
         UpdateSave();
+    }
+
+    private void MatchControls()
+    {
+        if (proposed==null || proposed.Inputs.Any(item=>!slots.TryGetValue(item.Device,out var box) || box.SelectedItem is not SlotChoice)) return;
+        var rows=proposed.Inputs.Select(item=>(((SlotChoice)slots[item.Device].SelectedItem).Slot.Id,item)).ToArray();
+        prepared=Profile.ImportControllers(source,draft,rows);
+        var lines=new List<string>();
+        var ready=0;
+        foreach(var slot in rows.Select(r=>r.Id).Distinct())
+        {
+            var view=new View(slot,"Imported inputs","",[],slot);
+            foreach (var p in prepared.ImportedPoints(slot))
+            {
+                var id=prepared.Input(view,p);
+                if (id!=null) ready++;
+                lines.Add((id==null ? "Detect" : "Matched · "+id.Display)+"   |   "+prepared.ImportedInput(view,p)!.Summary);
+            }
+        }
+        preview.ItemsSource=lines;
+        status.Text=rows.Length==0 ? "This scheme has no supported controller mappings."
+            : $"{ready} matched automatically · {rows.Length-ready} to detect · {proposed.Skipped} skipped (unsupported or duplicate).";
     }
 
     private void UpdateSlotChoices(ComboBox selector,string selected)
@@ -175,7 +201,7 @@ internal sealed class ImportBindingsWindow : Window
     private void UpdateSave()
     {
         var value=name.Text.Trim();
-        save.IsEnabled=proposed?.Inputs.Length>0 && value.Length is >0 and <=100 &&
+        save.IsEnabled=prepared!=null && proposed?.Inputs.Length>0 && value.Length is >0 and <=100 &&
             value.IndexOfAny(Path.GetInvalidFileNameChars())<0 && !value.EndsWith('.') && value is not ("." or "..");
     }
 }

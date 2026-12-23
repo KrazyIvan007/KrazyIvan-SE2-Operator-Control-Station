@@ -98,8 +98,8 @@ public partial class MainWindow
                 var plugin = plugins[index];
                 bool exists = File.Exists(plugin.Path);
                 var row = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-                var remove = new Button { Content = "Remove", Margin = new Thickness(8, 0, 0, 0),
-                    ToolTip = "Remove this entry from both editions." };
+                var remove = new Button { Content = "Remove from List", Margin = new Thickness(8, 0, 0, 0),
+                    ToolTip = "Remove this entry from both editions. The DLL stays on disk." };
                 remove.Click += (_, _) => { plugins.RemoveAt(index); Store(); Refresh(); };
                 DockPanel.SetDock(remove, Dock.Right);
                 row.Children.Add(remove);

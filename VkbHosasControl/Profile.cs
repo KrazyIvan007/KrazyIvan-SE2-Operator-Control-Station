@@ -45,6 +45,7 @@ internal static class Views
         .. ScgViews.All,
         .. StecsViews.All,
         .. HardwareSchematics.All,
+        .. AzeronViews.All,
         new("TFRP","Pedals","TFRP",[
             new("Rudder","Rudder (sliding rails)",.48,.63,"Axis"),
             new("Left toe brake","Left toe brake",.39,.12,"Axis"),
@@ -112,14 +113,14 @@ internal sealed class ProfileLoadException(string path, Exception cause)
     internal string ProfilePath { get; } = path;
 }
 
-internal sealed class Profile
+internal sealed partial class Profile
 {
     public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "VkbHosas");
     public static string Active => Path.Combine(Root, "bindings.json");
     public static string Library => Path.Combine(Root, "profiles");
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
     private static readonly string[] AxisFunctions = ["Strafe","Forward","Lift","Pitch","Yaw","Roll","Steering"];
-    private static readonly string[] ButtonFunctions = ["Dampeners","Lights","ParkingBrake","Power","GridPowerOn","GridPowerOff","ExitSeat","Boost","Target",
+    private static readonly string[] ButtonFunctions = ["Dampeners","ToggleSpeedLimit","Lights","ParkingBrake","Power","GridPowerOn","GridPowerOff","ExitSeat","Boost","Target",
         "ThirdPersonZoomIn","ThirdPersonZoomOut"];
     public JsonObject Data { get; }
     private JsonObject Axes => (JsonObject)Data["Axes"]!;
@@ -218,9 +219,9 @@ internal sealed class Profile
 
     internal static Profile ForImport(Profile template)
     {
-        var profile=Blank();
-        if (template.Data["Hardware"] is JsonObject hardware) profile.Data["Hardware"]=hardware.DeepClone();
-        profile.Data["Devices"]=template.Devices.DeepClone();
+        var profile=Empty();
+        profile.CopyHardwareFrom(template);
+        profile.EnsureHardware(null);
         return profile;
     }
 
@@ -246,22 +247,22 @@ internal sealed class Profile
         var imported=ImportedInput(view,point);
         if(imported==null || imported.Assignments.Length==0) return true;
         var previous=Input(view,point);
-        var key=(view.Slot ?? view.Device)+":"+point.Key;
-        Data["ConfirmedImports"] ??= new JsonObject();
-        var confirmations=(JsonObject)Data["ConfirmedImports"]!;
-        var firstConfirmation=confirmations[key]==null;
-        if (previous!=input && imported.Assignments.Any(assignment=>
-            Assignments(input,assignment.Press).Any(existing=>!imported.Assignments.Any(item=>item.Target==existing))))
-            return false;
+        if (imported.Axis != (input.Kind=="Axis") ||
+            imported.Assignments.Any(a=>EditorAssignments(input,a.Press)
+                .Any(existing=>!imported.Assignments.Any(i=>i.Target==GameActions.Stored(existing) && i.Press==a.Press)))) return false;
+        // A full axis action can only belong to one physical axis. Don't silently
+        // steal another control's assignment while matching the diagram.
+        if (imported.Axis && imported.Assignments.Any(a=>Axes[a.Target]!=null &&
+            !Matches(Axes[a.Target],input) && (previous==null || !Matches(Axes[a.Target],previous)))) return false;
         foreach(var assignment in imported.Assignments)
         {
-            if(!firstConfirmation && (previous==null || !Assignments(previous,assignment.Press).Contains(assignment.Target))) continue;
             if(previous!=null && previous!=input && Assignments(previous,assignment.Press).Contains(assignment.Target))
                 Assign(previous,assignment.Target,"Unassigned",assignment.Press);
             Assign(input,null,assignment.Target,assignment.Press);
             if(input.Kind=="Axis") Tune(assignment.Target,reverse,.06,1);
         }
-        confirmations[key]=true;
+        Data["ConfirmedImports"] ??= new JsonObject();
+        Data["ConfirmedImports"]![HatKey(view,point)]=true;
         return true;
     }
 
@@ -379,8 +380,10 @@ internal sealed class Profile
 
     internal void CopyHardwareFrom(Profile source)
     {
-        Data["Hardware"] = source.Data["Hardware"]?.DeepClone();
+        if (source.Data["Hardware"] is JsonObject hardware) Data["Hardware"] = hardware.DeepClone();
         Data["Devices"] = source.Devices.DeepClone();
+        if (source.Data["CustomDevices"] is JsonObject layouts) Data["CustomDevices"] = layouts.DeepClone();
+        else Data.Remove("CustomDevices");
     }
 
     public string? DeviceSelector(string alias) => (string?)Devices[alias];
@@ -396,7 +399,9 @@ internal sealed class Profile
         "Any" => ["Unassigned","TobiiRecenter","TobiiToggle", .. ButtonFunctions, .. AxisFunctions],
             _ => ["Unassigned","TobiiRecenter","TobiiToggle", .. ButtonFunctions]
         };
-        return [..native.Select(GameActions.Display), ..GameActions.Available.Select(action => GameActions.Display(action.Token))];
+        var display=DisplayShortcut.Digital(input) ? DisplayShortcut.All
+            .Where(a=>a.Action!="OrbitDockingHat" || input!.Kind=="Hat").Select(a=>a.Label) : [];
+        return [..native.Select(GameActions.Display), ..display, ..GameActions.Choices((input?.Kind ?? kind)=="Axis")];
     }
 
     public InputId? Input(View view, Point point)
@@ -417,6 +422,30 @@ internal sealed class Profile
     private static string HatKey(View view,Point hat) => (view.Slot ?? view.Device)+":"+hat.Key;
 
     public bool IsHatOrbit(View view,Point hat) => Data["HatOrbits"]?[HatKey(view,hat)] != null;
+
+    internal bool CustomHat(View view,Point hat) => !IsHatOrbit(view,hat) &&
+        ((bool?)Data["CustomAnalogHats"]?[HatKey(view,hat)] ?? hat.Hat==HatLayout.AnalogClick);
+
+    internal void SetHatMode(View view,Point hat,bool custom,bool orbit)
+    {
+        if (orbit && Data["HatOrbitTuning"]?[HatKey(view,hat)]==null &&
+            (hat.Hat==HatLayout.AnalogClick || CustomHat(view,hat) &&
+                (Input(view,HatAxis(view,hat,"horizontal"))!=null || Input(view,HatAxis(view,hat,"vertical"))!=null)))
+            SaveOrbitTuning(view,hat,new OrbitTuning(Analog:true));
+        Data["CustomAnalogHats"] ??= new JsonObject();
+        Data["CustomAnalogHats"]![HatKey(view,hat)]=custom;
+        SetHatOrbit(view,hat,orbit);
+    }
+
+    // Both editors share the learned pair. Respect the older analog-X/Y locations
+    // and an explicit Forget, even if both sets of callouts exist in a profile.
+    internal Point HatAxis(View view,Point hat,string channel)
+    {
+        var camera=OrbitAxis(hat,channel);
+        var legacy=HatSlots.Part(hat,channel=="horizontal" ? "analog-X" : "analog-Y","Axis");
+        var key=HatKey(view,camera);
+        return Data["VisualControls"]?[key]!=null || Data["UnlearnedControls"]?[key]!=null ? camera : legacy;
+    }
 
     public OrbitTuning ReadOrbitTuning(View view, Point hat) =>
         Data["HatOrbitTuning"]?[HatKey(view,hat)]?.Deserialize<OrbitTuning>() ?? new();
@@ -454,7 +483,7 @@ internal sealed class Profile
         binding["Vertical"] = Axis("vertical");
         orbits[key] = binding;
 
-        JsonObject? Axis(string channel) => Input(view,OrbitAxis(hat,channel)) is { Kind: "Axis" } input
+        JsonObject? Axis(string channel) => Input(view,HatAxis(view,hat,channel)) is { Kind: "Axis" } input
             ? new JsonObject { ["Device"] = input.Device, ["Axis"] = input.Value, ["Deadzone"] = 0 }
             : null;
     }
@@ -487,6 +516,7 @@ internal sealed class Profile
         if (Data["UnlearnedControls"] is JsonObject cleared) cleared.Remove((view.Slot ?? view.Device) + ":" + point.Key);
         Data["VisualControls"] ??= new JsonObject();
         Data["VisualControls"]![(view.Slot ?? view.Device) + ":" + point.Key] = JsonSerializer.SerializeToNode(input);
+        MatchDetectedInput(view,input);
     }
 
     public void Forget(View view,Point point)
@@ -636,11 +666,24 @@ internal sealed class Profile
             && File.Exists(namedPath)) Patch(namedPath);
     }
 
-    public void Save(string path,bool overwrite = true)
+    internal Profile CopyForSaveAs()
+    {
+        var copy = new Profile(Data.DeepClone().AsObject());
+        copy.CaptureTrackingShortcut();
+        copy.Data["MfdRadarProfileId"] = Guid.NewGuid().ToString("N");
+        return copy;
+    }
+
+    private void CaptureTrackingShortcut()
     {
         if (Data["MfdRadarProfileId"] is JsonValue key && key.TryGetValue<string>(out var id) &&
             TrackingShortcut.Read(id,Tracking.Enabled) is bool tracking)
             Data["TrackingShortcutEnabled"] = tracking;
+    }
+
+    public void Save(string path,bool overwrite = true)
+    {
+        CaptureTrackingShortcut();
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try

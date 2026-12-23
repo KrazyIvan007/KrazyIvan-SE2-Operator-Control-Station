@@ -161,8 +161,8 @@ internal sealed class TobiiSetupWindow : Window
             Foreground=(Brush)Application.Current.FindResource("Accent") };
         body.Children.Add(status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
-        var live = new Button { Content="Apply tracking now",Margin=new Thickness(0,0,8,0) };
-        var done = new Button { Content="Use settings in this profile", Margin=new Thickness(0,0,8,0) };
+        var live = new Button { Content="Apply tracking now", ToolTip="Update the active game settings and keep this window open.",Margin=new Thickness(0,0,8,0) };
+        var done = new Button { Content="Keep as Draft", ToolTip="Close this window and keep edits in OCS until you save the profile.", Margin=new Thickness(0,0,8,0) };
         var save = new Button { Content=MainWindow.ProfileSaveLabel };
         save.Click += (_, _) => { if (ReadSettings()) { SaveProfile = true; DialogResult=true; } };
         bool ReadSettings()

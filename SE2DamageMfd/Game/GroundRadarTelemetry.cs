@@ -12,14 +12,16 @@ using SE2Core;
 
 namespace SE2DamageMfd.Game;
 
-internal sealed record GroundTarget(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id = null);
+internal sealed record GroundTarget(double X, double Y, double Elevation, string Kind, string Relation, string? Name, string? Id = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    float? OreFraction = null);
 internal sealed record GroundRadarReport(double? Altitude, int Size, double Range, double?[] Heights,
     GroundTarget[] Contacts, double ShipX = 0, double ShipY = 0, double Heading = 0, double Pitch = 0,
     double Roll = 0, double GroundElevation = 0, long PatchId = 0, GroundStaticShape[]? StaticGrids = null,
     GroundDockingReport? Docking = null, GroundStaticPoint[][]? SpaceVoxels = null, bool InSafeZone = false,
-    GroundFlight? Flight = null, GroundRock[]? Asteroids = null);
+    GroundFlight? Flight = null, GroundRock[]? Asteroids = null, Ocs.Lcd.TopoShip? ShipModel = null);
 
-internal sealed record GroundFlight(double PitchDegrees, double? BankDegrees, double? Speed, double? Altitude)
+internal sealed record GroundFlight(double PitchDegrees, double? BankDegrees, double? Speed, double? Altitude, double? GravityG = null)
 {
     // Seat-local axes are right, up and backward. Positive bank means right wing down.
     internal static GroundFlight? FromGravity(double x, double y, double z, double? speed, double? altitude)
@@ -31,12 +33,13 @@ internal sealed record GroundFlight(double PitchDegrees, double? BankDegrees, do
         return new(Math.Atan2(z, horizontal) * degrees,
             horizontal < strength * .0001 ? null : Math.Atan2(x, -y) * degrees,
             speed is { } s && double.IsFinite(s) && s >= 0 ? s : null,
-            altitude is { } a && double.IsFinite(a) && a >= 0 ? a : null);
+            altitude is { } a && double.IsFinite(a) && a >= 0 ? a : null, strength / 9.81);
     }
 }
 internal sealed record GroundDockingReport(int Range, GroundStaticShape[] Grids,
     GroundStaticPoint[][] ShipParts, GroundStaticPoint[] ShipBounds, GroundStaticPoint? ShipConnector,
-    GroundStaticPoint? TargetConnector, bool Automatic = true, GroundStaticPoint[][]? Voxels = null);
+    GroundStaticPoint? TargetConnector, bool Automatic = true, GroundStaticPoint[][]? Voxels = null,
+    GroundStaticPoint? RockOrigin = null, double RockRadius = 0, bool PartialHull = false);
 
 internal sealed class GroundRadarTelemetry
 {
@@ -59,13 +62,7 @@ internal sealed class GroundRadarTelemetry
     private readonly GroundVoxelScan spaceVoxels = new();
     private readonly GroundVoxelScan dockingVoxels = new();
     private CubeGridComponent? dockingShip;
-    private long nextShipScan;
-    private (Vector3D Min, Vector3D Max)[] shipBlocks = [];
-    private readonly List<(Vector3D Min, Vector3D Max)> pendingShipBlocks = [];
-    private Vector3D[][] shipFaces = [];
-    private readonly List<Vector3D[]> pendingShipFaces = [];
-    private int shipScanIndex;
-    private int shipScanCount = -1;
+    private GroundStaticGrids.Detail shipScan = new();
     private bool openingScanSeeded;
     private sealed record TerrainPatch(Vector3D Center, Vector3D Right, Vector3D Forward, double Elevation, double Range,
         double?[] Heights, long Id);
@@ -79,13 +76,7 @@ internal sealed class GroundRadarTelemetry
         asteroids.Reset();
         dockingVoxels.Reset();
         dockingShip = null;
-        shipBlocks = [];
-        pendingShipBlocks.Clear();
-        shipFaces = [];
-        pendingShipFaces.Clear();
-        shipScanIndex = 0;
-        shipScanCount = -1;
-        nextShipScan = 0;
+        shipScan = new();
     }
 
     private void ResetTerrain()
@@ -274,7 +265,59 @@ internal sealed class GroundRadarTelemetry
         return Empty() with { Range = range, SpaceVoxels = voxels, StaticGrids = stations, Asteroids=rocks, Contacts=ore.ToArray() };
     }
 
-    internal GroundDockingReport CaptureDocking(CubeBlockComponent seat, int range, LandingTelemetry.DockingPivots? active, bool automatic, double scanFraction)
+    private Vector3D[][]? modelParts;
+    private CubeBlockComponent? modelSeat;
+    private Ocs.Lcd.TopoShip? model;
+
+    internal Ocs.Lcd.TopoShip? CaptureShip(CubeBlockComponent seat, BlockOctreeComponent? storage, long now)
+    {
+        var grid=seat.Grid;
+        if (grid!=dockingShip)
+        {
+            dockingGrids.Reset();
+            dockingShip=grid;
+            dockingVoxels.Reset();
+            shipScan=new();
+            modelParts=null;
+            modelSeat=null;
+            model=null;
+        }
+        // Use the same grid space as the docking camera, including on a host
+        // where the simulation grid may be separate from the observed grid.
+        storage=grid.Entity.TryGet<BlockOctreeComponent>() ?? storage;
+        if (storage==null) return null;
+        var world=grid.Entity.Data.GetWorldTransform();
+        var view=seat.Entity.Data.GetWorldTransform();
+        shipScan.Advance(storage,world,view.Position,true,now,Stopwatch.GetTimestamp());
+        if (modelParts==shipScan.Parts && modelSeat==seat) return model;
+        if (shipScan.Parts.Length==0 || !grid.Entity.Data.TryGet<BoundingBoxData>(out var data)) return null;
+        var bounds=data.BoundingBox;
+        var size=(Vector3D)bounds.Max-(Vector3D)bounds.Min;
+        double span=Math.Max(size.X,Math.Max(size.Y,size.Z));
+        if (!(span>0 && double.IsFinite(span))) return null;
+        var inverse=Quaternion.Inverse(view.Orientation);
+        var boxes=new List<(System.Numerics.Vector3,System.Numerics.Vector3)>(shipScan.Parts.Length);
+        foreach (var part in shipScan.Parts)
+        {
+            if (part.Length==0) continue;
+            var low=new System.Numerics.Vector3(float.PositiveInfinity);
+            var high=new System.Numerics.Vector3(float.NegativeInfinity);
+            foreach (var local in part)
+            {
+                var v=Vector3D.Transform(Vector3D.Transform(local-(Vector3D)bounds.Center,world.Orientation),inverse)/span;
+                var p=new System.Numerics.Vector3((float)v.X,(float)-v.Z,(float)v.Y);
+                low=System.Numerics.Vector3.Min(low,p);
+                high=System.Numerics.Vector3.Max(high,p);
+            }
+            boxes.Add((low,high));
+        }
+        model=Ocs.Lcd.TopoShip.Build(boxes);
+        modelParts=shipScan.Parts;
+        modelSeat=seat;
+        return model;
+    }
+
+    internal GroundDockingReport CaptureDocking(CubeBlockComponent seat, int range, LandingTelemetry.DockingPivots? active, bool automatic, double scanFraction, GroundRadarReport map, bool manual)
     {
         var grid = seat.Grid;
         var transform = grid.Entity.Data.GetWorldTransform();
@@ -288,31 +331,35 @@ internal sealed class GroundRadarTelemetry
             return new(offset.X / range, -offset.Z / range, offset.Y);
         }
 
-        long now = Environment.TickCount64;
-        if (grid != dockingShip)
-        {
-            dockingGrids.Reset();
-            dockingShip = grid;
-            shipBlocks = [];
-            pendingShipBlocks.Clear();
-            shipFaces = [];
-            pendingShipFaces.Clear();
-            shipScanIndex = 0;
-            shipScanCount = -1;
-            nextShipScan = 0;
-        }
-        if (now >= nextShipScan) ScanShipHull(grid.Entity.TryGet<BlockOctreeComponent>(), transform, now);
-        var hull = GroundStaticGrids.Corners(transform, (Vector3D)bounds.Min, (Vector3D)bounds.Max).Select(Project).ToArray();
-        var geometry = shipBlocks.Select(box =>
-            GroundStaticGrids.Corners(transform, box.Min, box.Max).Select(Project).ToArray())
-            .Concat(shipFaces.Select(face => face.Select(point => Project(WorldTransform.Transform(point, transform))).ToArray())).ToArray();
         var scanOrigin = active?.Ship ?? view.Position;
-        var grids = dockingGrids.Capture(scanOrigin, center, range,
+        var hull = GroundStaticGrids.Corners(transform, (Vector3D)bounds.Min, (Vector3D)bounds.Max).Select(Project).ToArray();
+        var geometry = shipScan.Parts.Select(part => part.Select(point =>
+            Project(WorldTransform.Transform(point, transform))).ToArray()).ToArray();
+        // Manual flight can keep the close camera active between ports. Zooming out
+        // should reveal the surveyed space without changing the port trigger.
+        double survey = manual && map.Altitude == null ? Math.Max(range, map.Range) : range;
+        var grids = dockingGrids.Capture(scanOrigin, center, survey,
             GridHelper.GetGridId(grid.Data), Project, range, targetGrid: active?.TargetGrid);
-        var voxels = dockingVoxels.Capture(center, view.Orientation, range, Project, scanFraction);
+        // The space mesh is in seat coordinates. Docking uses the same axes
+        // but is centered on the hull. Send only the translation, never a
+        // second mesh. Keep the physics fallback for uncharted surfaces.
+        double radius = survey + (scanOrigin - view.Position).Length();
+        bool mapped = map.Asteroids?.Any(rock => !rock.Partial && InReach(rock.Points)) == true;
+        bool InReach(float[] points)
+        {
+            for (int i = 0; i+2 < points.Length; i+=3)
+            {
+                double x = points[i]*map.Range, y = points[i+1]*map.Range, h = points[i+2];
+                if (x*x + y*y + h*h <= radius*radius) return true;
+            }
+            return false;
+        }
+        if (mapped) dockingVoxels.Reset();
+        var voxels = mapped ? [] : dockingVoxels.Capture(center, view.Orientation, range, Project, scanFraction);
         return new(range, grids, geometry, hull,
             active is { } pivots ? Project(pivots.Ship) : null,
-            active is { } target ? Project(target.Target) : null, automatic, voxels);
+            active is { } target ? Project(target.Target) : null, automatic, voxels,
+            mapped ? Project(view.Position) : null, mapped ? radius : 0, shipScan.Partial);
     }
 
     internal static bool IsFullyInSafeZone(CubeGridComponent grid)
@@ -324,56 +371,5 @@ internal sealed class GroundRadarTelemetry
                 zone.IsInSafeZone(grid, SafeZoneComponent.ContainmentTest.Contains))
                 return true;
         return false;
-    }
-
-    private void ScanShipHull(BlockOctreeComponent? storage, WorldTransform transform, long now)
-    {
-        if (storage == null) return;
-        if (storage.CubeBlockCount > 16_384)
-        {
-            shipBlocks = [];
-            pendingShipBlocks.Clear();
-            shipFaces = [];
-            pendingShipFaces.Clear();
-            shipScanIndex = 0;
-            shipScanCount = -1;
-            nextShipScan = now + 800;
-            return;
-        }
-        var blocks = storage.GetAllCubeBlocks();
-        if (shipScanCount != storage.CubeBlockCount || shipScanIndex > blocks.Length)
-        {
-            pendingShipBlocks.Clear();
-            pendingShipFaces.Clear();
-            shipScanIndex = 0;
-            shipScanCount = storage.CubeBlockCount;
-        }
-        int end = Math.Min(blocks.Length, shipScanIndex + 384);
-        long started = Stopwatch.GetTimestamp();
-        var inverse = Quaternion.Inverse(transform.Orientation);
-        for (; shipScanIndex < end; shipScanIndex++)
-        {
-            if (blocks[shipScanIndex] is not { } block) continue;
-            var shape = Hooks.ReadRadarBlockFaces(block, 192 - pendingShipFaces.Count,
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds < 1);
-            if (shape.Length > 0)
-            {
-                pendingShipFaces.AddRange(shape.Select(face => face.Select(point =>
-                    Vector3D.Transform(point - transform.Position, inverse)).ToArray()));
-                continue;
-            }
-            var box = CubeGridCoords.GridToLocal(block.AABB);
-            pendingShipBlocks.Add(((Vector3D)box.Min, (Vector3D)box.Max));
-        }
-        if (shipScanIndex < blocks.Length) return;
-
-        // Keep showing the last complete scan while the next one is in progress.
-        var merged = DockingGeometry.Merge(pendingShipBlocks);
-        shipBlocks = merged.Length <= 2048 ? merged : [];
-        shipFaces = merged.Length <= 2048 ? pendingShipFaces.ToArray() : [];
-        pendingShipBlocks.Clear();
-        pendingShipFaces.Clear();
-        shipScanIndex = 0;
-        nextShipScan = now + 800;
     }
 }

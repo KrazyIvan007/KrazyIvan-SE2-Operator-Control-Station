@@ -96,6 +96,8 @@ internal sealed class MfdSetupWindow : Window
     };
 
     private void StopCapture() => Editor?.StopCapture();
+    internal void RefreshBindings() => Editor?.RenderRows();
+    internal void ShowTarget(int index) => Editor?.ShowTarget(index);
 
     internal void AddPage(string key, string title, Func<Action, FrameworkElement> build)
     {

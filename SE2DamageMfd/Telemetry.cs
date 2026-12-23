@@ -7,7 +7,11 @@ internal readonly record struct BlockSample(CellBox Box, float Health, string? N
 internal sealed record CargoItem(string Name, double Amount);
 internal sealed record ContainerReport(string Name, string Location, double Used, double Capacity, CargoItem[] Items, string Kind, bool InTotals);
 internal sealed record CargoReport(string Status, double Used, double Capacity, ContainerReport[] Containers,
-    string Unit = "kg", CargoItem[]? Ore = null);
+    string Unit = "kg", CargoItem[]? Ore = null)
+{
+    public bool Shared { get; init; }
+    public bool Loading { get; init; }
+}
 internal sealed record SystemStatus(string Name, string Detail, double? Percent);
 internal sealed record RadarContact(double X, double Y, double Z, string Relation, string Kind = "Grid", string? Name = null, double? LengthMeters = null, bool? Static = null, bool LockedTarget = false, bool HasSeatedPlayer = false, string[]? PlayerNames = null);
 internal sealed record WorldPosition(double X, double Y, double Z);
@@ -19,22 +23,38 @@ internal sealed record TargetReport(string? Name, double? LengthMeters, bool? St
 internal sealed record Frame(string Status, string Ship, int Blocks, int Damaged, int Missing,
     string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null, ControlPanelReport? ControlPanel = null, LandingReport? Landing = null)
 {
+    public int[]? HullCells { get; init; }
+    public bool? SpeedLimitEnabled { get; init; }
     public CargoManagerReport? CargoManager { get; init; }
     public string? GridManagementUnavailable { get; init; }
     public PlayerActivity? Player { get; init; }
+    public Guid? ToolbarSession { get; init; }
+    internal double? LcdSpeed { get; init; }
+    internal double? LcdAcceleration { get; init; }
+    internal LcdBlockReadings? LcdBlocks { get; init; }
     public PowerStorage? Power { get; init; }
+    public Ocs.Lcd.NoteBoard[]? NoteBoards { get; init; }
     public CockpitStreamReport? CockpitStreams { get; init; }
     public bool? SeatOccupied { get; init; }
 #if SE2_PLAYTEST
     public bool MultiplayerPlaytest => true;
+    public bool PlaytestDockingHost { get; init; }
+    public bool GuestFlight { get; init; }
+    public SE2Core.FlightMember[] FlightMembers { get; init; }=[];
 #else
     public bool MultiplayerPlaytest => false;
 #endif
 }
 
+internal sealed record PlayerVitals(double? Health,double? Oxygen,double? Hydrogen,double? Energy,bool? Jetpack,
+    bool? Light,double? AntennaMeters,string? Equipment,int? Ammo,int? Magazine,bool? Unlimited,bool? Reloading,double? Speed,bool? Radio,string? Dampeners,double? Gravity);
 internal sealed record PlayerActivity(string Identity, long Sample, string? Grid, bool? OnFoot,
     string? Sector, string? Planet, bool? InGravity, string? SaveName, string? WorldType, string? Mission,
-    bool? Alive, PlayerObjective[]? Objectives, WorldPosition? Position = null);
+    bool? Alive, PlayerObjective[]? Objectives, WorldPosition? Position = null)
+{
+    public PlayerVitals? Vitals { get; init; }
+    public double? AltitudeAgl { get; init; }
+}
 internal sealed record PlayerObjective(string Id, string State);
 internal sealed record PowerStorage(long Sample, ResourceStorage Battery, ResourceStorage Hydrogen, ResourceStorage Oxygen,
     GridElectricalPower? Electricity = null, GridPowerScope[]? Grids = null);
@@ -123,7 +143,24 @@ internal sealed class DamageTracker
         return new("", ship, blocks.Count, count, _missing.Count,
             damage.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key)
                 .Take(30).Select(pair => $"{pair.Value} x {pair.Key}").ToArray(),
-            top, side, thrust, cargo, radar, systems);
+            top, side, thrust, cargo, radar, systems) { HullCells = Hull(blocks, true) };
+    }
+
+    // The old two silhouettes cannot be inverted into a solid. Share one compact
+    // list of actual inclusive block bounds for both views, only on page demand.
+    internal int[] Hull(List<BlockSample> blocks, bool damage)
+    {
+        var cells = new int[7 * (blocks.Count + (damage ? _missing.Count : 0))];
+        int i = 0;
+        void Write(CellBox b, int state)
+        {
+            cells[i++] = b.X; cells[i++] = b.Y; cells[i++] = b.Z;
+            cells[i++] = b.MaxX; cells[i++] = b.MaxY; cells[i++] = b.MaxZ;
+            cells[i++] = state;
+        }
+        foreach (var block in blocks) Write(block.Box, damage && block.Health < .995f ? 2 : 1);
+        if (damage) foreach (var box in _missing.Keys) Write(box, 3);
+        return cells;
     }
 
     internal BoostReport? WithBoostSilhouette(List<BlockSample> blocks, BoostReport? boost) =>

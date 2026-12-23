@@ -1,0 +1,213 @@
+<Window x:Class="VkbHosasControl.GridLayoutWindow" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Grid Project Manager · Blueprint/Layout Editor" Width="1100" Height="795" MinWidth="895" MinHeight="620"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{StaticResource Shell}" Foreground="{StaticResource Text}">
+ <Window.Resources>
+  <!-- The native menu's icon gutter would sit behind the text-only command rows. -->
+  <ControlTemplate x:Key="LayoutMenu" TargetType="ContextMenu">
+   <Border Background="{StaticResource Panel}" BorderBrush="#49667F" BorderThickness="1"
+           Padding="3" CornerRadius="4" SnapsToDevicePixels="True">
+    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+   </Border>
+  </ControlTemplate>
+  <Style x:Key="LayoutCommand" TargetType="MenuItem">
+   <Setter Property="Foreground" Value="{StaticResource Text}"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="MenuItem">
+      <Border Padding="11,6" Background="{TemplateBinding Background}" CornerRadius="3">
+       <DockPanel MinWidth="180">
+        <TextBlock Text="{TemplateBinding InputGestureText}" DockPanel.Dock="Right" Margin="20,0,0,0"/>
+        <ContentPresenter ContentSource="Header"/>
+       </DockPanel>
+      </Border>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+   <Style.Triggers>
+    <Trigger Property="IsHighlighted" Value="True"><Setter Property="Background" Value="#2C5373"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False">
+     <Setter Property="Background" Value="Transparent"/>
+     <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+  <Style x:Key="Sub" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  <Style x:Key="Title" TargetType="TextBlock"><Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+  <Style x:Key="EditInput" TargetType="TextBox">
+   <Setter Property="Background" Value="#0B1927"/><Setter Property="Foreground" Value="{StaticResource Text}"/>
+   <Setter Property="CaretBrush" Value="White"/><Setter Property="BorderBrush" Value="#47647E"/>
+   <Setter Property="Padding" Value="5,4"/><Setter Property="VerticalContentAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="EditBox" TargetType="Border">
+   <Setter Property="Background" Value="#101E2F"/><Setter Property="Padding" Value="8"/>
+   <Setter Property="CornerRadius" Value="5"/><Setter Property="Margin" Value="0,0,0,10"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#365C75"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="19,14">
+  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="284"/></Grid.ColumnDefinitions>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Grid.ColumnSpan="2" Margin="0,0,0,14">
+  <DockPanel>
+   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+    <Button x:Name="RecentButton" Content="Recent Layouts" ToolTipService.ShowOnDisabled="True"
+            ToolTip="Recall one of the last 10 layouts applied or saved in this profile." Padding="12,8"
+            Click="RecentClick" VerticalAlignment="Center"/>
+    <Button x:Name="ResetLayout" Content="Reset Layout" ToolTip="Restore generated floors, roofs, walls, paths and equipment positions." Padding="12,8" Click="ResetClick" VerticalAlignment="Center" Margin="10,0"/>
+    <Button x:Name="RandomLayout" Content="Randomize Layout" ToolTip="Rearrange rooms and clear custom floors, roofs, walls, paths and placements." Padding="16,8" Click="RandomizeClick" VerticalAlignment="Center" Background="#19536A"/>
+   </StackPanel>
+   <StackPanel>
+    <TextBlock x:Name="Heading" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Accent}"/>
+    <StackPanel x:Name="NamePrompt" Orientation="Horizontal" Visibility="Collapsed">
+     <Label Content="Project name" Target="{Binding ElementName=ProjectName}" VerticalAlignment="Center"/>
+     <TextBox x:Name="ProjectName" Width="235" MaxLength="70" Padding="5,4"/>
+    </StackPanel>
+    <TextBlock x:Name="Dimensions" Style="{StaticResource Sub}" Margin="0,3,0,0"/></StackPanel>
+  </DockPanel>
+  <Border x:Name="RecentPanel" Visibility="Collapsed" Margin="0,9,0,0" Padding="10,8"
+          Background="{StaticResource Panel}" BorderBrush="#31506B" BorderThickness="1" CornerRadius="5">
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Content="Cancel" Click="CloseRecentClick" Margin="7,0,0,0"/>
+    <Button DockPanel.Dock="Right" x:Name="Recall" Content="Recall Layout" Click="RecallClick" Margin="10,0,0,0" Background="#19536A"
+            ToolTip="Open a draft in this editor. Undo returns to your previous layout."/>
+    <TextBlock DockPanel.Dock="Left" Text="Recent layouts" VerticalAlignment="Center" Margin="2,0,10,0"/>
+    <ComboBox x:Name="RecentList" DisplayMemberPath="Label" AutomationProperties.Name="Recent layouts in this profile"
+              ToolTip="{Binding SelectedItem.Label, RelativeSource={RelativeSource Self}}" MaxDropDownHeight="360"/>
+   </DockPanel>
+  </Border>
+  </StackPanel>
+  <Border Grid.Row="1" Background="#091725" CornerRadius="7" BorderThickness="1" BorderBrush="#31506B">
+   <Grid Margin="14">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <WrapPanel>
+      <Button x:Name="ItemsTool" Content="Equipment" Click="ToolClick" Padding="10,5" ToolTip="Move equipment, doors and windows"/>
+      <Button x:Name="PathTool" Content="Walking Path" Click="ToolClick" Padding="10,5" Margin="5,0" ToolTip="Drag the 1.5 m route to adjust its shape"/>
+      <Button x:Name="WallsTool" Content="Walls" Click="ToolClick" Padding="10,5" ToolTip="Draw or move walls on the existing deck"/>
+      <Button x:Name="FloorTool" Content="Floor" Click="ToolClick" Padding="10,5" Margin="5,0,0,0" ToolTip="Add or remove floor tiles within the footprint"/>
+      <Button x:Name="RoofTool" Content="Roof" Click="ToolClick" Padding="10,5" Margin="5,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+      <Button x:Name="RoomsTool" Content="Rooms" Click="ToolClick" Padding="10,5" Margin="5,0,0,0" ToolTip="Select a room to preview its removal"/>
+    </WrapPanel>
+    <Grid Grid.Row="1">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+     <StackPanel Margin="0,7,0,0">
+     <WrapPanel x:Name="SurfaceControls" Visibility="Collapsed" Margin="0,0,0,5">
+      <Button x:Name="PaintAdd" Content="Add" Click="BrushClick" Padding="12,4" ToolTip="Drag to fill a rectangle, or click for one tile"/>
+      <Button x:Name="PaintRemove" Content="Remove" Click="BrushClick" Padding="12,4" Margin="5,0,0,0" ToolTip="Drag to cut a rectangle, or click for one tile"/>
+      <CheckBox x:Name="AutoExterior" Content="Adjust exterior walls" Margin="14,0,0,0" IsChecked="True" VerticalAlignment="Center"
+                ToolTip="Follow the new floor edges and preserve interior partitions. Turning this off only trims walls without floor beneath them."/>
+      <Button x:Name="RebuildExterior" Content="Rebuild exterior" Click="RebuildExteriorClick" Padding="9,4" Margin="10,0,0,0"
+              ToolTip="Trace the current floor perimeter, including cutouts. Keep partitions and openings that still fit."/>
+      <Button x:Name="DeleteRoom" Content="Delete Room" Click="DeleteRoomClick" Background="#823A40" Padding="11,4" Margin="10,0,0,0"
+              ToolTip="Remove the highlighted floor, roof, equipment and unshared walls. Ctrl+Z restores the room."/>
+     </WrapPanel>
+     <DockPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+       <Button x:Name="RotateLeft" Content="↶ 90°" Click="RotateClick" Padding="9,5" ToolTip="Rotate left (Shift+R)"/>
+       <Button x:Name="RotateRight" Content="↷ 90°" Click="RotateClick" Margin="5,0" Padding="9,5" ToolTip="Rotate right (R)"/>
+       <Button x:Name="AutoPath" Content="Auto Route" Padding="9,5" Click="AutoPathClick" Margin="0,0,5,0" Visibility="Collapsed" ToolTip="Recalculate the walking route using the current walls"/>
+       <Button x:Name="Undo" Content="Undo" Click="UndoClick" Padding="10,5" ToolTip="Undo up to 20 layout edits (Ctrl+Z)"/>
+      </StackPanel>
+      <TextBlock x:Name="Selection" MinHeight="32" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#C4EAF6" Margin="0,0,8,0"/>
+     </DockPanel>
+      <TextBlock x:Name="StageNotice" TextWrapping="Wrap" FontSize="12" Margin="0,2,0,4"/>
+     </StackPanel>
+     <Canvas x:Name="Map" Grid.Row="1" ClipToBounds="True" Background="Transparent" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}"/>
+    </Grid>
+    <WrapPanel Grid.Row="2" HorizontalAlignment="Center">
+     <TextBlock Margin="8,3" Foreground="#7ED8EA" Text="━  1.5 m route"/>
+     <TextBlock Margin="8,3" Foreground="#F4F9FF" Text="▲  Front"/>
+     <TextBlock Margin="8,3" Foreground="#7DE8FF" Text="▰  Window"/>
+     <TextBlock Margin="8,3" Foreground="#FFD181" Text="▰  Personnel door"/>
+     <TextBlock Margin="8,3" Foreground="#FFA197" Text="▰  Gate"/>
+     <TextBlock Margin="8,3" Foreground="#7DF2B6" Text="●  Conveyor route"/>
+     <TextBlock Margin="8,3" Foreground="#93AFC9" Text="━  Light armor"/>
+     <TextBlock Margin="8,3" Foreground="#EDF4FF" Text="━  Heavy armor"/>
+    </WrapPanel>
+   </Grid>
+  </Border>
+  <Border Grid.Row="1" Grid.Column="1" Margin="12,0,0,0" Background="{StaticResource Panel}" CornerRadius="7" Padding="14">
+   <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="0,0,6,0">
+     <UniformGrid Columns="2" Margin="0,0,0,9">
+      <Button x:Name="AddEquipment" Content="Add Equipment" Background="#19536A" Padding="3,7" Margin="0,0,3,0"
+              Click="EquipmentClick" ToolTip="Search the block catalog and place a block on this layout."/>
+      <Button x:Name="EditFootprint" Content="Edit Footprint" Padding="3,7" Margin="3,0,0,0"
+              Click="FootprintClick" ToolTip="Change the size of the deck and the building height."/>
+     </UniformGrid>
+     <Border x:Name="EquipmentPanel" Visibility="Collapsed" Style="{StaticResource EditBox}">
+      <StackPanel>
+       <TextBlock Text="Find a block" FontWeight="SemiBold"/>
+       <TextBox x:Name="EquipmentSearch" AutomationProperties.Name="Search for equipment by name or group"
+                Style="{StaticResource EditInput}" Margin="0,5" MaxLength="90" TextChanged="FilterEquipment"/>
+       <ComboBox x:Name="EquipmentChoices" AutomationProperties.Name="Matching blocks" MaxDropDownHeight="330" Height="30"
+                 DisplayMemberPath="Label" ToolTip="{Binding SelectedItem.Label,RelativeSource={RelativeSource Self}}"
+                 SelectionChanged="EquipmentChanged"/>
+       <TextBlock x:Name="BlockHint" Style="{StaticResource Sub}" Margin="0,6"/>
+       <DockPanel>
+        <Button DockPanel.Dock="Right" Content="Cancel" Click="ClosePanelClick" Margin="6,0,0,0" Padding="8,5"/>
+        <Button x:Name="PlaceEquipment" Content="Place on Map" Padding="6,5" Background="#19536A" Click="PlacementClick"/>
+       </DockPanel>
+      </StackPanel>
+     </Border>
+     <Border x:Name="FootprintPanel" Visibility="Collapsed" Style="{StaticResource EditBox}">
+      <StackPanel>
+       <TextBlock Text="Dimensions in metres" FontWeight="SemiBold" Margin="0,0,0,6"/>
+       <UniformGrid Columns="3">
+        <StackPanel><TextBlock Text="Length" Style="{StaticResource Sub}"/><TextBox x:Name="DeckLength" Style="{StaticResource EditInput}" AutomationProperties.Name="Length in metres"/></StackPanel>
+        <StackPanel Margin="5,0"><TextBlock Text="Width" Style="{StaticResource Sub}"/><TextBox x:Name="DeckWidth" Style="{StaticResource EditInput}" AutomationProperties.Name="Width in metres"/></StackPanel>
+        <StackPanel><TextBlock Text="Height" Style="{StaticResource Sub}"/><TextBox x:Name="DeckHeight" Style="{StaticResource EditInput}" AutomationProperties.Name="Height in metres"/></StackPanel>
+       </UniformGrid>
+       <CheckBox x:Name="EncloseDeck" Content="Enclosed building" Margin="0,9,0,0" Click="EnclosureClick"/>
+       <StackPanel x:Name="RebuildPanel" Margin="0,7,0,0">
+        <CheckBox x:Name="Rebuild" Content="Rebuild rooms"/>
+        <TextBlock Text="Rebuilding resets floors, roofs, placements, walls and paths. Undo restores them." Margin="0,3,0,0" Style="{StaticResource Sub}"/>
+       </StackPanel>
+       <TextBlock x:Name="ResizeHint" TextWrapping="Wrap" Foreground="#FFD679" Margin="0,6,0,0"/>
+       <DockPanel Margin="0,3,0,0">
+        <Button DockPanel.Dock="Right" Content="Cancel" Click="ClosePanelClick" Margin="6,0,0,0" Padding="8,5"/>
+        <Button x:Name="ResizeDeck" Content="Update Size" Padding="6,5" Background="#19536A" Click="ResizeClick"/>
+       </DockPanel>
+      </StackPanel>
+     </Border>
+     <DockPanel>
+      <TextBlock x:Name="Variant" DockPanel.Dock="Right" Style="{StaticResource Sub}" VerticalAlignment="Center"/>
+      <TextBlock Style="{StaticResource Title}" Text="Building"/>
+     </DockPanel>
+     <ComboBox x:Name="Shape" Height="29" Margin="0,6,0,5" ToolTip="Changing the footprint shape rebuilds rooms and resets custom edits. Undo restores the previous layout."/>
+     <ComboBox x:Name="Roof" Height="29" ToolTip="Roof profile"/>
+     <CheckBox x:Name="EntranceLock" Content="Entrance airlock" Click="AirlockClick" Margin="0,8,0,0" ToolTipService.ShowOnDisabled="True"/>
+     <TextBlock Style="{StaticResource Title}" Text="Conveyor placement" Margin="0,12,0,0"/>
+     <ComboBox x:Name="Routing" Height="29" Margin="0,6,0,0" ToolTip="Select the height of the main conveyor runs">
+      <ComboBoxItem Content="Near ceiling"/><ComboBoxItem Content="Beneath floor"/>
+     </ComboBox>
+     <CheckBox x:Name="Pipes" Content="Show conveyor routes" IsChecked="True" Margin="0,8,0,4" ToolTip="Show or hide the overlay without changing the planned blocks."/>
+     <TextBlock x:Name="RouteInfo" Style="{StaticResource Sub}"/>
+     <TextBlock Style="{StaticResource Title}" Text="Building materials" Margin="0,12,0,0"/>
+     <TextBlock Style="{StaticResource Sub}" Text="Set all outside walls together or adjust individual sides below." Margin="0,4,0,7"/>
+     <StackPanel x:Name="Choices"/>
+     <CheckBox x:Name="ShowGlass" Content="Show glass roof" IsChecked="True" Visibility="Collapsed"
+        ToolTip="Show the roof panels above the floor plan. Light armor fills the frame." Margin="0,6,0,0"/>
+     <Separator Margin="0,12"/>
+     <TextBlock Style="{StaticResource Title}" Text="Layout summary"/>
+     <TextBlock x:Name="Counts" TextWrapping="Wrap" Margin="0,7"/>
+     <TextBlock x:Name="Warnings" Foreground="#FFD679" TextWrapping="Wrap"/>
+     <StackPanel x:Name="Legend" Margin="0,7,0,0"/>
+    </StackPanel>
+   </ScrollViewer>
+  </Border>
+  <Grid Grid.Row="2" Grid.ColumnSpan="2" Margin="0,13,0,0">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <TextBlock x:Name="Hint" Style="{StaticResource Sub}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+   <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button x:Name="Use" Content="Apply Layout" Padding="12,8" Click="UseClick"
+            ToolTip="Update the planner without saving to your profile."/>
+    <Button x:Name="SaveLayout" Content="Save Layout" Padding="14,8" Background="#19536A" Click="SaveLayoutClick" Margin="9,0,0,0"
+            ToolTip="Apply the layout and save the whole project to your active profile."/>
+    <Button x:Name="Copy" Style="{StaticResource ProjectCopyButton}" Click="CopyClick" Margin="9,0"/>
+    <Button Content="Close" IsCancel="True" Padding="14,8"/>
+   </StackPanel>
+  </Grid>
+ </Grid>
+</Window>

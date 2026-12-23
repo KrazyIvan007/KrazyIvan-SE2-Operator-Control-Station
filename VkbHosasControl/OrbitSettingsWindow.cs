@@ -21,7 +21,7 @@ public partial class MainWindow
         panel.Children.Add(source);
         panel.Children.Add(new TextBlock
         {
-            Text = "Use the default for an eight-way Windows POV. For an analog ministick, select Two analog axes, apply, then detect horizontal and vertical on the hat screen.",
+            Text = "For camera control with a ministick, choose Two analog axes and detect both axes on the hat screen. To assign other functions, select Custom analog axes on the hat screen instead.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,8,0,10)
         });
         var reverseX = Check("Reverse horizontal");

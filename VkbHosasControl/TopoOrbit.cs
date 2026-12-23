@@ -5,11 +5,12 @@ using WpfPoint = System.Windows.Point;
 namespace VkbHosasControl;
 
 // Offsets keep the factory planet and space projections unchanged in existing profiles.
-internal sealed record TopoOrbit(double Yaw = 0, double Tilt = 0)
+internal sealed record TopoOrbit(double Yaw = 0, double Tilt = 0, double Zoom = 1, ViewPan Pan = default)
 {
     internal static TopoOrbit Normalize(TopoOrbit? angle) =>
         angle != null && double.IsFinite(angle.Yaw) && double.IsFinite(angle.Tilt)
-            ? new(Math.IEEERemainder(angle.Yaw, Math.Tau), Math.Clamp(angle.Tilt, -2.4, .87)) : new();
+            ? new(Math.IEEERemainder(angle.Yaw, Math.Tau), Math.Clamp(angle.Tilt, -2.4, .87),
+                double.IsFinite(angle.Zoom) && angle.Zoom > 0 ? Math.Clamp(angle.Zoom, .25, 64) : 1, angle.Pan) : new();
 }
 
 internal sealed record ScanPlacement(double Left, double Top, double Width, double Height,
@@ -94,6 +95,7 @@ internal sealed partial class GroundRadarView
 
     internal void SetTopoOrbit(TopoOrbit? angle)
     {
+        if (angle==null || !IsMouseCaptured) { orbitPivot=null; mapFocus=null; }
         orbit = TopoOrbit.Normalize(angle);
         InvalidateVisual();
     }
@@ -105,17 +107,68 @@ internal sealed partial class GroundRadarView
         double min = space ? -Math.PI/2-SpaceTilt : .34-PlanetTilt;
         double max = Math.PI/2-(space ? SpaceTilt : PlanetTilt);
         double current = Math.Clamp(orbit.Tilt,min,max);
-        SetTopoOrbit(new(orbit.Yaw+yaw, Math.Clamp(current+tilt,min,max)));
+        var next=orbit with { Yaw = orbit.Yaw+yaw, Tilt = Math.Clamp(current+tilt,min,max) };
+        if (orbit.Pan!=default || mapFocus.HasValue || orbitPivot.HasValue)
+            next=KeepFocus(next);
+        if (!IsMouseCaptured) orbitPivot=null;
+        SetTopoOrbit(next);
     }
 
-    private void DrawShipMarker(DrawingContext drawing, WpfPoint ship, double depth, double bank)
+    private readonly Ocs.Lcd.TopoShip.View shipView = new();
+    private DrawingGroup? marker;
+    private static readonly Pen BowPen=Line("#FFFFFF",2);
+    private static readonly Pen PlayerHullEdge=Line("#05122A",3.5);
+
+    private void DrawShipMarker(DrawingContext drawing, WpfPoint ship, double tilt, FlightReadout? flight)
     {
-        // Point along the ship nose even when the camera has orbited off heading.
-        double x = -Math.Sin(orbit.Yaw), y = -Math.Cos(orbit.Yaw)*Math.CopySign(Math.Max(.16,Math.Abs(depth)),depth);
-        var nose = new Vector(x - y*bank, y + x*bank);
-        nose.Normalize();
-        var side = new Vector(-nose.Y,nose.X);
-        drawing.DrawGeometry(Brushes.Gold, ShipOutline, Triangle(ship+nose*10,
-            ship-side*7-nose*6,ship+side*7-nose*6));
+        const double radians=Math.PI/180;
+        if (shipView.Update(latest?.ShipModel,orbit.Yaw,tilt,
+            (flight?.PitchDegrees??0)*radians,(flight?.BankDegrees??0)*radians) || marker==null)
+        {
+            var icon=new DrawingGroup();
+            using (var dc=icon.Open())
+            {
+                static WpfPoint P(System.Numerics.Vector2 point)=>new(point.X*36,point.Y*36);
+                var colors=new Dictionary<int,Pen>();
+                var panels=new List<(Pen Ink, StreamGeometry Shape)>(shipView.Faces.Count);
+                foreach (var face in shipView.Faces)
+                {
+                    if (!colors.TryGetValue(face.Color,out var ink))
+                        colors.Add(face.Color,ink=Line($"#{face.Color:X6}",.65));
+                    var shape=new StreamGeometry();
+                    using (var path=shape.Open())
+                    {
+                        path.BeginFigure(P(face.A),true,true);
+                        path.LineTo(P(face.B),true,false);
+                        path.LineTo(P(face.C),true,false);
+                        path.LineTo(P(face.D),true,false);
+                    }
+                    shape.Freeze();
+                    dc.DrawGeometry(null,PlayerHullEdge,shape);
+                    panels.Add((ink,shape));
+                }
+                foreach (var (ink,shape) in panels) dc.DrawGeometry(ink.Brush,ink,shape);
+                var bow=new Vector(shipView.Bow.X,shipView.Bow.Y);
+                if (bow.Length>.12)
+                {
+                    bow.Normalize();
+                    var side=new Vector(-bow.Y,bow.X);
+                    var tip=new WpfPoint(bow.X*25,bow.Y*25);
+                    foreach (var pen in new[]{PlayerHullEdge,BowPen})
+                    {
+                        dc.DrawLine(pen,tip-bow*5-side*4,tip);
+                        dc.DrawLine(pen,tip-bow*5+side*4,tip);
+                    }
+                }
+            }
+            icon.Freeze();
+            marker=icon;
+        }
+        drawing.PushTransform(new TranslateTransform(ship.X,ship.Y));
+        double size=Ocs.Lcd.TopoShip.MarkerScale(orbit.Zoom);
+        drawing.PushTransform(new ScaleTransform(size,size));
+        drawing.DrawDrawing(marker);
+        drawing.Pop();
+        drawing.Pop();
     }
 }

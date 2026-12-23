@@ -21,6 +21,8 @@ internal sealed class MfdDisplayRadar : DockPanel
     private readonly TextBlock range = Label("",Accent,13);
     private readonly TextBlock counts = Label("",Muted,11);
     private readonly TextBlock coordinates = Label("",Ink,12);
+    private readonly TextBlock shipSpeed = Label("",Ink,12);
+    private readonly TextBlock speedLimiter = Label("",Accent,12);
     private readonly TextBlock location = Label("",Ink,11);
     private readonly Button zoomIn;
     private readonly Button zoomOut;
@@ -134,9 +136,18 @@ internal sealed class MfdDisplayRadar : DockPanel
 
         coordinates.Margin = new Thickness(8,4,4,5);
         var footer = new Grid();
+        footer.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        footer.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(3,GridUnitType.Star) });
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(2,GridUnitType.Star) });
         footer.Children.Add(coordinates);
+        var speedLine=new WrapPanel { Margin=new Thickness(8,0,4,2) };
+        shipSpeed.Margin=new Thickness(0,0,16,4);
+        speedLine.Children.Add(shipSpeed);
+        speedLine.Children.Add(speedLimiter);
+        Grid.SetRow(speedLine,1);
+        Grid.SetColumnSpan(speedLine,2);
+        footer.Children.Add(speedLine);
         var right = new StackPanel { Margin=new Thickness(4,4,8,5) };
         location.TextAlignment = TextAlignment.Right;
         right.Children.Add(location);
@@ -200,7 +211,8 @@ internal sealed class MfdDisplayRadar : DockPanel
         coordinates.Text += "\nAbove Ground Level: " + (altitude is double height ? Distance(height) :
             gravity == false ? "(none)" : "Unavailable");
         double? speed = OptionalNumber(radar,"SpeedMetersPerSecond");
-        coordinates.Text += "\nShip speed   " + (speed is double v && double.IsFinite(v) && v>=0 ? $"{v:0.0} m/s" : "— m/s");
+        shipSpeed.Text = "Ship speed   " + (speed is double v && double.IsFinite(v) && v>=0 ? $"{v:0.0} m/s" : "— m/s");
+        speedLimiter.Text = SpeedLimiterText(frame);
         location.Text = $"System: {Location(radar,"System")}\nSector: {Location(radar,"Sector")}\nPlanet: {Location(radar,"Planet",Bool(radar,"PlanetKnown")==true)}";
         FilterContacts();
     }
@@ -253,6 +265,27 @@ internal sealed class MfdDisplayRadar : DockPanel
             ]}}
             """);
         var radar = new MfdDisplayRadar(_ => { }, 5000);
+        var camera = radar.surface.Camera;
+        var original = RadarRenderChecks.Render(radar.surface);
+        camera.Drag(new(30,-25),true);
+        var shifted = RadarRenderChecks.Render(radar.surface);
+        if (camera.Yaw != 0 || camera.Tilt != 0 || camera.Offset != new Vector(30,-25) ||
+            original.SequenceEqual(shifted)) throw new System.IO.InvalidDataException("Radar pan failed.");
+        camera.Drag(new(40,20),false);
+        camera.Wheel(120);
+        if (camera.Yaw == 0 || camera.Tilt == 0 || camera.Zoom <= 1 || radar.surface.Range != 5000)
+            throw new System.IO.InvalidDataException("Radar rotation and zoom must preserve range.");
+        camera.Reset();
+        var anchor=new WpfPoint(337,157);
+        camera.Wheel(600,anchor);
+        camera.Drag(new(53,23),false);
+        double sn=Math.Sin(camera.Yaw),cs=Math.Cos(camera.Yaw);
+        var origin=new WpfPoint(240,360*.54);
+        var planar=anchor-origin;
+        double vx=planar.X,vy=planar.Y/Math.Sin(camera.Pitch(0));
+        var projected=origin+camera.Offset+new Vector(vx*cs-vy*sn,(vx*sn+vy*cs)*Math.Sin(camera.Pitch(camera.Tilt)))*camera.Zoom;
+        if ((projected-anchor).Length>.01) throw new System.IO.InvalidDataException("Radar focus drifted.");
+        camera.Reset();
         radar.Update(frame.RootElement);
         if (radar.counts.Text != "2 grids · 1 ore" ||
             !radar.surface.Contacts.Any(contact => contact.IsOre && contact.Z > 0))
@@ -265,7 +298,7 @@ internal sealed class MfdDisplayRadar : DockPanel
             throw new System.IO.InvalidDataException("Radar range did not filter both contact types.");
 
         using var targets = JsonDocument.Parse("""
-            {"Radar":{"Range":5000,"System":"Sol","SpeedMetersPerSecond":49.83,"Sector":"Orbit","PlanetKnown":true,"InGravity":false,"Contacts":[
+            {"SpeedLimitEnabled":true,"Radar":{"Range":5000,"System":"Sol","SpeedMetersPerSecond":49.83,"Sector":"Orbit","PlanetKnown":true,"InGravity":false,"Contacts":[
               {"X":0.01,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true,"Name":"Locked ship","LengthMeters":90,"Static":false,
                "HasSeatedPlayer":true,"PlayerNames":["Crewmate"]},
               {"X":0.03,"Y":0,"Z":0,"Relation":"Hostile","LockedTarget":true},
@@ -278,7 +311,8 @@ internal sealed class MfdDisplayRadar : DockPanel
         if (radar.surface.Contacts.Length != 3 || radar.surface.Contacts[0].MarkerColor != "LockedPlayer" ||
             radar.surface.Contacts[0].Caption != "Locked ship · Large-Sh · Crewmate" ||
             radar.surface.Contacts[1].MarkerColor != "Locked" || radar.contacts[2].MarkerColor != "Player" ||
-            !radar.coordinates.Text.Contains($"{49.83:0.0} m/s",StringComparison.Ordinal) ||
+            !radar.shipSpeed.Text.Contains($"{49.83:0.0} m/s",StringComparison.Ordinal) ||
+            radar.speedLimiter.Text!="Speed Limiter: Enabled" ||
                 !radar.location.Text.Contains("Planet: None",StringComparison.Ordinal) ||
             !radar.coordinates.Text.Contains("Above Ground Level: (none)",StringComparison.Ordinal))
             throw new System.IO.InvalidDataException("Radar target overrides, player marker styles, or location captions were incorrect.");
@@ -291,6 +325,11 @@ internal sealed class MfdDisplayRadar : DockPanel
             """);
         var olderProfile = new MfdDisplayRadar(_ => { }, 20000, visible: 0);
         olderProfile.Update(longRange.RootElement);
+        if (olderProfile.speedLimiter.Text!="Speed Limiter: Unavailable")
+            throw new System.IO.InvalidDataException("An unknown speed limiter state was reported as a confirmed setting.");
+        using var disabled=JsonDocument.Parse("""{"SpeedLimitEnabled":false,"Radar":{"Range":20000}}""");
+        radar.Update(disabled.RootElement);
+        if(radar.speedLimiter.Text!="Speed Limiter: Disabled") throw new System.IO.InvalidDataException("Speed limiter failed to update.");
         if (olderProfile.surface.Contacts is not [var hostile] || hostile.Kind != RadarContactKinds.Hostile ||
             Math.Abs(hostile.DistanceSquared - 19_000d * 19_000) > 1)
             throw new System.IO.InvalidDataException("Hostiles inside 20 km must remain visible with contact filters off.");
@@ -431,6 +470,9 @@ internal sealed class MfdDisplayRadar : DockPanel
         private readonly Stopwatch elapsed=Stopwatch.StartNew();
         private readonly Dictionary<string,(Brush Brush,Pen Stalk,Pen Outline)> markerPens = new(StringComparer.Ordinal);
 
+        internal readonly MfdPlotCamera Camera;
+        internal RadarSurface() => Camera = new(this, InvalidateVisual);
+
         internal int Range { get; set; }=5000;
         internal Contact[] Contacts { get; set; }=[];
         internal RadarContactKinds DetailKinds { get; set; }
@@ -446,18 +488,28 @@ internal sealed class MfdDisplayRadar : DockPanel
             var bounds=new Rect(0,0,width,height);
             drawing.PushClip(new RectangleGeometry(bounds));
             drawing.DrawRectangle(Surface,null,bounds);
-            var center=new WpfPoint(width/2,height*.54);
-            double rx=Math.Min(width*.45,height*1.08);
-            double ry=Math.Min(height*.27,rx*.45);
+            var center=new WpfPoint(width/2,height*.54)+Camera.Offset;
+            double baseRadius=Math.Min(width*.45,height*1.08);
+            double baseDepth=Math.Min(height*.27,baseRadius*.45);
+            double pitch=Camera.Pitch(Camera.Tilt);
+            double rx=baseRadius*Camera.Zoom, ry=rx*Math.Sin(pitch);
+            double heightScale=baseDepth*1.7*Camera.Zoom*Math.Cos(pitch)/
+                Math.Sqrt(1-Math.Pow(baseDepth/baseRadius,2));
+            double sn=Math.Sin(Camera.Yaw), cs=Math.Cos(Camera.Yaw);
+            WpfPoint Project(double x,double y) =>
+                new(center.X+(x*cs-y*sn)*rx,center.Y+(x*sn+y*cs)*ry);
             drawing.DrawEllipse(Plane,FarRing,center,rx,ry);
             for (int ring=1;ring<4;ring++)
                 drawing.DrawEllipse(null,Ring,center,rx*ring/4,ry*ring/4);
-            drawing.DrawLine(Grid,new WpfPoint(center.X-rx,center.Y),new WpfPoint(center.X+rx,center.Y));
-            drawing.DrawLine(Grid,new WpfPoint(center.X,center.Y-ry),new WpfPoint(center.X,center.Y+ry));
+            drawing.DrawLine(Grid,Project(-1,0),Project(1,0));
+            drawing.DrawLine(Grid,Project(0,-1),Project(0,1));
 
             double sweepAngle=elapsed.Elapsed.TotalSeconds*Math.Tau/6;
-            drawing.DrawLine(Sweep,center,new WpfPoint(center.X+Math.Cos(sweepAngle)*rx,center.Y+Math.Sin(sweepAngle)*ry));
+            drawing.DrawLine(Sweep,center,Project(Math.Cos(sweepAngle),Math.Sin(sweepAngle)));
+            double bearing = Math.Atan2(sn*rx,cs*ry)*180/Math.PI;
+            drawing.PushTransform(new RotateTransform(bearing,center.X,center.Y));
             DrawTriangle(drawing,center,6,null,Ownship);
+            drawing.Pop();
 
             var colors = ReadPalette?.Invoke();
             var markers = new List<(Contact Contact,WpfPoint Position,Brush Brush)>();
@@ -465,17 +517,21 @@ internal sealed class MfdDisplayRadar : DockPanel
             {
                 var planarDistance = Math.Sqrt(contact.X * contact.X + contact.Y * contact.Y);
                 var scale = contact.Layer == null ? Range : Math.Max(Range, planarDistance);
-                var point = new WpfPoint(center.X+contact.X/scale*rx,center.Y+contact.Y/scale*ry);
+                var point = Project(contact.X/scale,contact.Y/scale);
                 var style = GetMarkerPens(colors,contact.MarkerColor);
-                double lift = Math.Clamp((contact.Z ?? 0)/scale, -1, 1)*ry*1.7;
-                if (Math.Abs(lift)>0.000001) lift = Math.CopySign(Math.Max(12,Math.Abs(lift)),lift);
-                double markerY = contact.IsOre ? OreMarkerY(point.Y, lift, height) : Math.Clamp(point.Y - lift, 9, height - 9);
+                double lift = Math.Clamp((contact.Z ?? 0)/scale, -1, 1)*heightScale;
+                if (Math.Abs(lift)>0.000001) lift = Math.CopySign(Math.Max(12*Math.Min(1,Math.Cos(pitch)*2),Math.Abs(lift)),lift);
+                // At a deliberate crop, let markers leave the viewport with
+                // their stalks instead of collecting along the moving edge.
+                double markerY = Camera.Zoom > 1 || Camera.Pan != default ? point.Y - lift :
+                    contact.IsOre ? OreMarkerY(point.Y, lift, height) : Math.Clamp(point.Y - lift, 9, height - 9);
                 var marker = new WpfPoint(point.X, markerY);
                 if (lift!=0)
                 {
                     drawing.DrawEllipse(style.Brush,null,point,2,2);
                     drawing.DrawLine(style.Stalk,point,marker);
                 }
+                if (!bounds.Contains(marker)) continue;
                 if (contact.Layer == "Radio")
                 {
                     drawing.DrawRectangle(style.Brush, null, new Rect(marker.X - 7, marker.Y - 7, 14, 14));

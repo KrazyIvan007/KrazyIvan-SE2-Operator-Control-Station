@@ -13,12 +13,17 @@ namespace VkbHosasControl;
 
 internal sealed record MfdButton(string Device, int Number,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    int? PovAngle = null)
+    int? PovAngle = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Axis = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    int Direction = 0)
 {
     internal const int AnyPovDirection = -1;
 
     internal bool IsDown(VkbDevices.Device device)
     {
+        if (Axis!=null) return device.AxisPressed(Axis,Direction);
         if (PovAngle is not { } angle) return device.Pressed(Number);
         int direction = ReadPov(device);
         return direction >= 0 && (angle == AnyPovDirection || direction == angle);
@@ -31,10 +36,10 @@ internal sealed record MfdButton(string Device, int Number,
             ? hats[Number - 1] : -1;
     }
 
-    internal InputId Input => new(Device, PovAngle.HasValue ? "Hat" : "Button",
+    internal InputId Input => Axis!=null ? new(Device,"AxisDirection",Axis,Direction) : new(Device, PovAngle.HasValue ? "Hat" : "Button",
         Number.ToString(CultureInfo.InvariantCulture), PovAngle ?? 0);
 
-    internal string ControlName => PovAngle is not { } angle ? $"Button {Number}" :
+    internal string ControlName => Axis!=null ? Input.Display : PovAngle is not { } angle ? $"Button {Number}" :
         $"Hat {Number} · {angle switch { AnyPovDirection => "Whole hat", 0 => "Up", 9000 => "Right", 18000 => "Down", 27000 => "Left", _ => $"{angle / 100d:0.##}°" }}";
 }
 
@@ -42,7 +47,7 @@ internal sealed record MfdBinding(int Display, string Action, int[] Keys, MfdBut
 {
     public string Press { get; init; } = "Single";
     internal string GestureId => PressCatalog.Chord(Keys, Buttons.Select(b =>
-        PressCatalog.Control(b.Device,b.Number,b.PovAngle)));
+        b.Axis!=null ? PressCatalog.AxisId(b.Device,b.Axis,b.Direction) : PressCatalog.Control(b.Device,b.Number,b.PovAngle)));
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Alternate { get; init; }
     internal const int Shared = -1;
@@ -67,7 +72,7 @@ internal sealed record MfdBinding(int Display, string Action, int[] Keys, MfdBut
     internal static readonly (string Id, string Label)[] Actions =
     [
         (ToggleFlight, "Toggle Flight MFDs"), (ToggleFps, "Toggle FPS Radar"),
-        (CancelFlight, "Cancel Autopilot"), (StopFlight, "Stop Flight"),
+        (CancelFlight, "Take Control"), (StopFlight, "Cancel Autopilot"),
         ("ShowHide", "Show / hide"), ("NextPage", "Next page"), ("PreviousPage", "Previous page"),
         ("NextCockpitPage", "Next Cockpit Page"), ("PreviousCockpitPage", "Previous Cockpit Page"),
         ("AlwaysOnTop", "Toggle always on top"), ("ZoomIn", "Radar zoom in"), ("ZoomOut", "Radar zoom out"),
@@ -183,13 +188,14 @@ public partial class MainWindow
     private readonly BoostShortcutSignal boostSignal = new();
     private bool hasBoostShortcuts;
     private uint mfdForegroundPid;
-    private bool mfdForegroundIsGame;
-    private nint mfdForegroundWindow;
 
     private void InitializeMfdBindings()
     {
         var button = new Button { Content = "MFD bindings", Margin = new Thickness(0, 12, 0, 0) };
         button.Click += (_, _) => OpenMfdBindings();
+        relatedShortcuts.Foreground=(System.Windows.Media.Brush)FindResource("Muted");
+        relatedShortcuts.Visibility=Visibility.Collapsed;
+        Inspector.Children.Add(relatedShortcuts);
         Inspector.Children.Add(button);
         InitializeHardwareShortcuts();
         mfdBindingTimer.Tick += (_, _) => PollMfdBindings();
@@ -235,7 +241,7 @@ public partial class MainWindow
                 pressCatalog = PressCatalog.Read(System.Text.Json.JsonSerializer.SerializeToElement(new
                 {
                     Buttons = profile.Data["Buttons"], KeyboardBindings = profile.Data["KeyboardBindings"],
-                    MfdBindings = node, HardwareShortcuts = profile.Data["HardwareShortcuts"]
+                    MfdBindings = node, HardwareShortcuts = profile.Data["HardwareShortcuts"], HatOrbits = profile.Data["HatOrbits"]
                 }));
                 shortcutProfile = null;
                 mfdBindingProfile = profile;
@@ -243,9 +249,10 @@ public partial class MainWindow
                 mfdActiveBindings = profile.ReadMfdBindings().Where(binding => binding.ValidTarget
                     && MfdBinding.Actions.Any(action => action.Id == binding.Action)
                     && binding.Keys != null && binding.Buttons != null && binding.Keys.Length + binding.Buttons.Length > 0)
+                    .Concat(DesktopTriggers())
                     .Select(binding => (binding, new MfdBindingEdge(), new ButtonGesture(), pressCatalog[binding.GestureId],
                         pressCatalog.UsesBoost(binding.Keys, binding.Buttons.Select(b =>
-                            new PressCatalog.Button(b.Device, b.Number, b.PovAngle))))).ToArray();
+                            new PressCatalog.Button(b.Device, b.Number, b.PovAngle, b.Axis, b.Direction))))).ToArray();
                 RefreshHardwareShortcutCache();
                 hasBoostShortcuts = mfdActiveBindings.Any(item => item.UsesBoost) || hardwareShortcuts.Any(item => item.UsesBoost);
             }
@@ -262,7 +269,7 @@ public partial class MainWindow
                 bool? down = null;
                 var modifiersMatch = true;
                 if (active && !(reserveBoost && usesBoost) &&
-                    (binding.Buttons.Length == 0 || binding.Buttons.All(button => controllers!.ContainsKey(button.Device))))
+                    (binding.Buttons.Length == 0 || binding.Buttons.All(button => controllers!.ContainsKey(button.Device) && !pressCatalog.IsOrbitAxis(button.Device,button.Axis))))
                 {
                     down = (binding.Keys.Length == 0 || MfdKeyDown(binding.Keys[^1])) &&
                            binding.Buttons.All(button => button.IsDown(controllers![button.Device]));
@@ -276,7 +283,8 @@ public partial class MainWindow
                     : !triggered || !gesture.Started) continue;
                 // Both slots can fire in the same poll. Toggling twice would cancel the command.
                 if (!(fired ??= []).Add((binding.Display, binding.Action))) continue;
-                if (binding.Action == "OrbitDockingHat")
+                if (desktopActions.TryGetValue(binding.Action,out var sequence)) desktopRun.Start(sequence,now);
+                else if (binding.Action == "OrbitDockingHat")
                 {
                     if (binding.Buttons is [var hat] && hat.PovAngle == MfdButton.AnyPovDirection &&
                         hat.ReadPov(controllers![hat.Device]) is >= 0 and var angle)
@@ -284,6 +292,7 @@ public partial class MainWindow
                 }
                 else MfdCommand(binding.Display, binding.Action);
             }
+            RunDesktopStep(active,now);
         }
         catch (Exception ex)
         {
@@ -292,6 +301,7 @@ public partial class MainWindow
                 gesture.Update(null, 0, modes);
                 edge.Update(null, false);
             }
+            desktopRun.Cancel();
             PollHardwareShortcuts(false, null);
             SetStatus("Shortcut input: " + ex.Message);
         }
@@ -299,31 +309,9 @@ public partial class MainWindow
 
     internal static bool MfdKeyDown(int key) => (MfdGetAsyncKeyState(key) & 0x8000) != 0;
 
-    private bool MfdGameHasFocus()
-    {
-        var window = MfdGetForegroundWindow();
-        if (window == mfdForegroundWindow) return mfdForegroundIsGame;
-        mfdForegroundWindow = window;
-        _ = MfdGetWindowThreadProcessId(window, out var pid);
-        if (pid == mfdForegroundPid) return mfdForegroundIsGame;
-        mfdForegroundPid = pid;
-        mfdForegroundIsGame = false;
-        if (pid == 0) return false;
-        try
-        {
-            using var process = Process.GetProcessById((int)pid);
-            mfdForegroundIsGame = process.ProcessName.Equals("SpaceEngineers2", StringComparison.OrdinalIgnoreCase);
-        }
-        catch (ArgumentException) { }
-        return mfdForegroundIsGame;
-    }
+    private bool MfdGameHasFocus() => GameFocus.IsSE2(out mfdForegroundPid);
 
     [DllImport("user32.dll", EntryPoint = "GetAsyncKeyState")]
     private static extern short MfdGetAsyncKeyState(int key);
 
-    [DllImport("user32.dll", EntryPoint = "GetForegroundWindow")]
-    private static extern nint MfdGetForegroundWindow();
-
-    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
-    private static extern uint MfdGetWindowThreadProcessId(nint window, out uint pid);
 }

@@ -35,12 +35,14 @@ internal sealed partial class MfdDisplayWindow
         boostEnabled!.IsChecked = boostPreferences?.Enabled == true;
 
         var boost = Member(snapshot, "Boost");
-        string key = "Boost|" + (boost?.GetRawText() ?? "") + "|" + (boostPreferences?.Enabled == true);
+        string key = "Boost|" + (boost?.GetRawText() ?? "") + "|" + (boostPreferences?.Enabled == true) + "|" +
+            String(snapshot,"GridId") + "|" + Member(snapshot,"HullCells")?.GetRawText();
         if (lastPageKey == key) return;
         lastPageKey = key;
 
         var body = boostBody!;
-        body.Children.Clear();
+        bool solid = Bool(boost,"GroupFound") == true && (boostViews ??= new HullViews()).Update(snapshot,boost);
+        KeepViews(body,solid ? boostViews : null);
         if (boost is not { ValueKind: JsonValueKind.Object })
         {
             Add(body, "Sit in a ship cockpit to see reserve thruster telemetry.", Muted);
@@ -55,11 +57,15 @@ internal sealed partial class MfdDisplayWindow
         var active = Bool(boost, "Active") == true;
         var status = active ? "Boost active" :
             boostPreferences?.Enabled == true ? "Reserve thrusters standing by" : "Reserve boost disabled";
-        Add(body, status, active ? BoostOrange : Muted, 12);
+        body.Children.Insert(0,Label(status,active ? BoostOrange : Muted,12));
 
         var top = Member(boost, "Top");
         var side = Member(boost, "Side");
-        if (Items(top).Any() || Items(side).Any())
+        if (solid)
+        {
+            if (boostViews!.Parent == null) body.Children.Add(boostViews);
+        }
+        else if (Items(top).Any() || Items(side).Any())
         {
             var silhouettes = new UniformGrid { Rows = 1, Margin = new Thickness(0, 2, 0, 6) };
             silhouettes.Children.Add(Silhouette("TOP VIEW", top, BoostCellColor));

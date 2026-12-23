@@ -5,27 +5,28 @@
  WindowStartupLocation="CenterOwner" Background="{StaticResource Shell}" Foreground="{StaticResource Text}">
  <DockPanel Margin="20">
   <StackPanel x:Name="Toolbar" DockPanel.Dock="Top">
-   <TextBlock x:Name="Heading" Text="SE2 Native Keybinds" FontSize="25" Foreground="{StaticResource Accent}"/>
+   <TextBlock x:Name="Heading" Text="SE2 Keybinds" FontSize="25" Foreground="{StaticResource Accent}"/>
    <TextBlock Margin="0,7,0,12" Foreground="{StaticResource Muted}"
-    TextWrapping="Wrap" Text="Edit SE2 keyboard and mouse buttons here. Use OCS Keybindings for peripherals. Red rows flag bindings that overlap in a game context."/>
+    TextWrapping="Wrap" Text="Search native controls and your OCS profile together. Select a teal OCS action to edit it in OCS. Save to SE2 applies only native changes."/>
    <WrapPanel Margin="0,0,0,12">
     <TextBlock Text="Control section" VerticalAlignment="Center" Margin="0,0,8,0"/>
     <ComboBox x:Name="Sections" Width="200" SelectionChanged="FilterChanged"/>
     <TextBlock Text="Search" VerticalAlignment="Center" Margin="16,0,8,0"/>
     <TextBox x:Name="Search" Width="220" Padding="5" VerticalContentAlignment="Center" TextChanged="FilterChanged"
              ToolTip="Search a label, key, or common term. Try Run for Sprint or Dock for Park / Connect."/>
+    <Button Content="Check for Duplicate Keybinds" Click="DuplicatesClick" Margin="12,0,0,0"/>
    </WrapPanel>
   </StackPanel>
   <StackPanel x:Name="Footer" DockPanel.Dock="Bottom" Margin="0,10,0,0">
    <TextBlock x:Name="Source" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
    <WrapPanel Margin="0,6,0,6">
+    <Button x:Name="OpenOcs" Content="Edit in OCS" Click="OpenOcsClick" Visibility="Collapsed" Margin="0,0,8,5" Background="#19536A"/>
     <Button x:Name="EditPrimary" Content="Change Primary" Click="EditClick" Tag="0" IsEnabled="False" Margin="0,0,8,5"/>
-    <Button x:Name="EditSecondary" Content="Change Secondary" Click="EditClick" Tag="1" IsEnabled="False" Margin="0,0,8,5"/>
-    <Button x:Name="ResetAction" Content="Reset Selected to Default" Click="ResetClick" IsEnabled="False" Margin="0,0,8,5"/>
-    <Button Content="Reset ALL to Default" Click="ResetAllClick" Margin="0,0,8,5"/>
-    <Button Content="Check for Duplicate Keybinds" Click="DuplicatesClick" Margin="0,0,8,5"/>
+    <Button x:Name="EditSecondary" Content="Change Secondary" ToolTip="Set the alternate SE2 input for the selected action." Click="EditClick" Tag="1" IsEnabled="False" Margin="0,0,8,5"/>
+    <Button x:Name="ResetAction" Content="Reset Selected Keybind" Click="ResetClick" IsEnabled="False" Margin="0,0,8,5"/>
+    <Button Content="Reset All SE2 Keybinds" ToolTip="Restore all native SE2 bindings to their defaults." Background="#482D3D" Click="ResetAllClick" Margin="0,0,8,5"/>
     <StackPanel Orientation="Horizontal" Margin="0,0,8,5">
-     <Button x:Name="SaveNative" Content="Save" Click="SaveClick" IsEnabled="False" Background="#554A9B70"/>
+     <Button x:Name="SaveNative" Content="Save to SE2" Click="SaveClick" ToolTip="Apply native keyboard and mouse assignments to SE2. While playing, some changes wait until exit." IsEnabled="False" Background="#19536A"/>
      <TextBlock x:Name="SaveStatus" Margin="8,0,0,0" VerticalAlignment="Center"
       AutomationProperties.LiveSetting="Polite"/>
     </StackPanel>
@@ -42,6 +43,11 @@
     RowBackground="{StaticResource Panel}" AlternatingRowBackground="#203042"
     BorderBrush="{StaticResource Line}" HorizontalGridLinesBrush="{StaticResource Line}" GridLinesVisibility="Horizontal">
    <DataGrid.Resources>
+    <Style TargetType="TextBlock" x:Key="InputDescription">
+     <Setter Property="TextWrapping" Value="Wrap"/>
+     <Setter Property="VerticalAlignment" Value="Center"/>
+     <Setter Property="Margin" Value="5,4"/>
+    </Style>
     <Style TargetType="DataGridColumnHeader">
      <Setter Property="Background" Value="#283F52"/>
      <Setter Property="Foreground" Value="{StaticResource Text}"/>
@@ -54,6 +60,10 @@
    <DataGrid.RowStyle>
     <Style TargetType="DataGridRow">
      <Style.Triggers>
+      <DataTrigger Binding="{Binding InputKind}" Value="OCS">
+       <Setter Property="Foreground" Value="#91E8DB"/>
+       <Setter Property="ToolTip" Value="Saved in your OCS profile. Select this row and choose Edit in OCS."/>
+      </DataTrigger>
       <DataTrigger Binding="{Binding HasDuplicate}" Value="True">
        <Setter Property="Background" Value="#743040"/>
        <Setter Property="Foreground" Value="#FFF2F4"/>
@@ -63,10 +73,10 @@
    </DataGrid.RowStyle>
    <DataGrid.Columns>
     <DataGridTextColumn Header="Section" Binding="{Binding Section}" Width="145"/>
-    <DataGridTextColumn Header="In-game label" Binding="{Binding Action}" Width="260"/>
-    <DataGridTextColumn Header="Primary" Binding="{Binding Primary}" Width="135"/>
-    <DataGridTextColumn Header="Secondary" Binding="{Binding Secondary}" Width="135"/>
-    <DataGridTextColumn Header="Stick assignment name" Binding="{Binding Assignment}" Width="420"/>
+    <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="235" ElementStyle="{StaticResource InputDescription}"/>
+    <DataGridTextColumn Header="Primary" Binding="{Binding Primary}" Width="197" ElementStyle="{StaticResource InputDescription}"/>
+    <DataGridTextColumn Header="Alternate" Binding="{Binding Secondary}" Width="197" ElementStyle="{StaticResource InputDescription}"/>
+    <DataGridTextColumn Header="OCS assignment name" Binding="{Binding Assignment}" Width="315" ElementStyle="{StaticResource InputDescription}"/>
    </DataGrid.Columns>
   </DataGrid>
  </DockPanel>

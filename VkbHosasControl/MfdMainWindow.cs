@@ -50,10 +50,21 @@ public partial class MainWindow
             if (!Environment.GetCommandLineArgs().Contains("--check")) mfd.SeatDetected += SwitchMfdSeat;
             Closed += (_, _) => mfd.Dispose();
         }
+        // Controls can fire Changed while the next profile is being populated.
+        // Do not serialize the previous seat or empty defaults over that profile.
+        restoringMfds = true;
+        try { LoadMfdProfile(mfd); }
+        finally { restoringMfds = false; }
+    }
+
+    private void LoadMfdProfile(MfdCoordinator mfd)
+    {
         mfdProfile = profile;
         mfd.Navigation.RadarProfile = Guid.TryParseExact(ReadLayoutString("MfdRadarProfileId"), "N", out var radarId)
             ? radarId.ToString("N") : Guid.NewGuid().ToString("N");
         mfd.Navigation.SaveRadarProfile = SaveRadarProfile;
+        mfd.NotebookFolder = () => Guid.TryParse(profile.Data["NotesId"]?.ToString(),out var id) && id!=Guid.Empty
+            ? NotesLibrary.Folder(id) : null;
         if (profile.Data["TobiiSetup"] != null && !Environment.GetCommandLineArgs().Contains("--check"))
         {
             try { SaveRadarProfile(); }
@@ -61,10 +72,7 @@ public partial class MainWindow
             { SetStatus("Could not save the profile ID for tracking shortcuts. " + error.Message); }
         }
         mfdLayoutPending = false;
-        GridManagementView? gridView = null;
-        try { gridView = profile.Data["GridManagementView"]?.Deserialize<GridManagementView>(); }
-        catch (JsonException) { }
-        mfd.RestoreGridView(gridView);
+        mfd.RestoreGridView(ReadGridManagement(profile));
         Dictionary<string,string>? colors = null;
         try { colors = profile.Data["MfdRadarPalette"]?.Deserialize<Dictionary<string,string>>(); }
         catch (JsonException) { }
@@ -80,16 +88,30 @@ public partial class MainWindow
         mfd.SetDockingShipTransparency(ReadRate("MfdDockingShipTransparency", GroundRadarView.DefaultShipTransparency, 0, 100));
         mfd.SetDockingViewRange(ReadRate("MfdDockingViewRange", MfdDisplayWindow.DefaultDockingViewRange, 20, 5000), save: false);
         mfd.RestoreFpsRadarRange(ReadRate("FpsRadarRange", FpsSettings.DefaultRange, 10, 100));
+        mfd.RestoreFpsTransparency(profile.Data["FpsGridTransparency"] is JsonValue value && value.TryGetValue<int>(out var percent)
+            ? Math.Clamp(percent,0,100) : null);
         try { mfd.RestoreFpsCamera(profile.Data["FpsRadarCamera"]?.Deserialize<FpsCamera>()); }
         catch (JsonException) { mfd.RestoreFpsCamera(null); }
         mfd.AutopilotSpaceClearance = ReadRate("MfdAutopilotSpaceClearance", 500, 50, 2000);
+        mfd.AutopilotPilotDistance = profile.Data["MfdAutopilotPilotDistance"] is JsonValue separation &&
+            separation.TryGetValue<double>(out var metres) && metres is >= 1 and <= 2000 ? metres : 200;
         mfd.AutopilotSurfaceClearance = ReadRate("MfdAutopilotSurfaceClearance", 75, 25, 500);
         mfd.AutopilotEscapeSeconds = ReadRate("MfdAutopilotEscapeSeconds", 30, 5, 180);
         mfd.AutopilotMaxSpeed = ReadRate("MfdAutopilotMaxSpeed", 100, 5, 300);
         mfd.AutopilotFaceTravel = profile.Data["MfdAutopilotFaceTravel"] is not JsonValue face ||
             !face.TryGetValue<bool>(out var follow) || follow;
-        try { mfd.AlertsByGrid = profile.Data["MfdFlightAlerts"]?.Deserialize<Dictionary<string, FlightAlerts>>() ?? new(); }
-        catch (JsonException) { mfd.AlertsByGrid = new(); }
+        mfd.AlertsByGrid=ReadFlightAlerts(profile);
+        // A copied profile can have its event choices but no local playback cache.
+        if (!Environment.GetCommandLineArgs().Contains("--check"))
+        {
+            try
+            {
+                var root = Ocs.Audio.AudioLibrary.DirectoryFor(mfd.Navigation.RadarProfile);
+                var files = mfd.AlertsByGrid.Values.SelectMany(x => x?.Sounds?.Files() ?? []);
+                BuiltInAudio.Restore(root,files);
+            }
+            catch (Exception ex) { SetStatus("Could not restore built-in crew audio. " + ex.Message); }
+        }
         Dictionary<string, HashSet<string>>? frequencies = null;
         try { frequencies = profile.Data["MfdRadioFrequencies"]?.Deserialize<Dictionary<string, HashSet<string>>>(); }
         catch (JsonException) { }
@@ -100,8 +122,7 @@ public partial class MainWindow
         mfd.Navigation.GpsSectors = gpsSectors ?? new(StringComparer.Ordinal);
         try { mfd.Navigation.GpsHomes = profile.Data["MfdGpsHomes"]?.Deserialize<Dictionary<string, GpsDestination>>() ?? new(); }
         catch (JsonException) { mfd.Navigation.GpsHomes = new(); }
-        try { mfd.LandingSettingsByGrid = profile.Data["MfdLandingByGrid"]?.Deserialize<Dictionary<string, LandingSettings>>() ?? new(StringComparer.Ordinal); }
-        catch (JsonException) { mfd.LandingSettingsByGrid = new(StringComparer.Ordinal); }
+        mfd.LandingSettingsByGrid = ReadLandingSettings(profile);
         mfd.LandingGrid = null;
         try { mfd.HiddenFlightGrids = profile.Data["MfdHiddenFlightGrids"]?.Deserialize<HashSet<string>>() ?? new(); }
         catch (JsonException) { mfd.HiddenFlightGrids = new(); }
@@ -111,6 +132,76 @@ public partial class MainWindow
         currentMfdSeatName = ReadLayoutString("MfdLastSeatName") ?? "";
         RestoreMfds();
         mfdSetup?.Close();
+    }
+
+    private static GridManagementView ReadGridManagement(Profile source)
+    {
+        // Presentation preferences are disposable. A bad filter, cargo row or
+        // future view schema must not take the connector directory down with it.
+        var viewNode = source.Data["GridManagementView"] as JsonObject;
+        GridManagementView view;
+        try { view = viewNode?.Deserialize<GridManagementView>() ?? new(); }
+        catch (JsonException) { view = new(); }
+        var node = source.Data["DockingDirectory"] as JsonObject ?? viewNode?["Docking"] as JsonObject;
+        if (node == null) return view;
+        var directory = new DockingDirectory();
+        if (node["Receivers"] is JsonObject receivers)
+            foreach (var (address,alias) in receivers)
+                if (alias is JsonValue value && value.TryGetValue<string>(out var label) && !string.IsNullOrWhiteSpace(label))
+                    directory.Receivers[address]=label;
+        if (node["Routes"] is JsonObject routes)
+            foreach (var (grid,list) in routes)
+                if (list is JsonArray rows)
+                    foreach (var row in rows)
+                    {
+                        DockRoute? route;
+                        try { route=row?.Deserialize<DockRoute>(); }
+                        catch (JsonException) { continue; }
+                        if (route?.Pair is not {Ship.Length:>0,Station.Length:>0} pair || route.Id==Guid.Empty ||
+                            string.IsNullOrWhiteSpace(route.Name) || grid!=DockingDirectory.Address(grid,pair.Ship.Split('/')[0]) ||
+                            pair.Twist is double angle && !(Math.Abs(angle)<=Math.PI)) continue;
+                        if (!directory.Routes.TryGetValue(grid,out var saved)) directory.Routes[grid]=saved=[];
+                        if (saved.All(d=>d.Id!=route.Id)) saved.Add(route);
+                    }
+        view.Docking=directory;
+        return view;
+    }
+
+    private static Dictionary<string,FlightAlerts> ReadFlightAlerts(Profile source)
+    {
+        var result=new Dictionary<string,FlightAlerts>(StringComparer.Ordinal);
+        if(source.Data["MfdFlightAlerts"] is JsonObject entries)
+            foreach(var (grid,item) in entries)
+            {
+                try { if(item?.Deserialize<FlightAlerts>() is { } saved) result[grid]=saved; }
+                catch(JsonException) { /* Corruption in one ship must not reset another ship. */ }
+            }
+        return result;
+    }
+
+    private static Dictionary<string,LandingSettings> ReadLandingSettings(Profile source)
+    {
+        var result = new Dictionary<string,LandingSettings>(StringComparer.Ordinal);
+        if (source.Data["MfdLandingByGrid"] is JsonObject settings)
+            foreach (var (grid,row) in settings)
+            {
+                try { if (row?.Deserialize<LandingSettings>() is { } entry) result[grid]=entry; }
+                catch (JsonException) { /* Only this grid's data is incompatible. */ }
+            }
+        return result;
+    }
+
+    private static bool CaptureGridPreferences(Profile source,GridManagementView view,
+        Dictionary<string,LandingSettings> byGrid)
+    {
+        var directory=JsonSerializer.SerializeToNode(view.Docking);
+        var landing=JsonSerializer.SerializeToNode(byGrid);
+        bool edited=!JsonNode.DeepEquals(source.Data["DockingDirectory"],directory) ||
+                    !JsonNode.DeepEquals(source.Data["MfdLandingByGrid"],landing);
+        source.Data["DockingDirectory"]=directory;
+        source.Data["MfdLandingByGrid"]=landing;
+        source.Data["GridManagementView"]=JsonSerializer.SerializeToNode(view);
+        return edited;
     }
 
     // Tracking shortcuts and LCD assignments use the same stable local profile ID.
@@ -157,6 +248,7 @@ public partial class MainWindow
     private void RestoreMfds()
     {
         var settings = ReadMfdLayout(profile, currentMfdSeat);
+        bool prior=restoringMfds;
         restoringMfds = true;
         try
         {
@@ -165,12 +257,12 @@ public partial class MainWindow
             if (grid != null) mfd.LandingGrid = grid;
             mfd.Restore(settings, grid);
         }
-        finally { restoringMfds = false; }
+        finally { restoringMfds = prior; }
     }
 
     private void CaptureMfdSettings()
     {
-        if (mfd == null || restoringMfds) return;
+        if (mfd == null || restoringMfds || !ReferenceEquals(mfdProfile,profile)) return;
         WriteMfdLayout(profile, currentMfdSeat, currentMfdSeatName, mfd.Settings);
         profile.Data["MfdRadarPalette"] = JsonSerializer.SerializeToNode(mfd.Palette);
         profile.Data["MfdRadarDiscoveryRate"] = mfd.RadarDiscoveryRate;
@@ -182,23 +274,32 @@ public partial class MainWindow
         profile.Data["MfdDockingShipTransparency"] = mfd.DockingShipTransparency;
         profile.Data["MfdDockingViewRange"] = mfd.DockingViewRange;
         profile.Data["FpsRadarRange"] = mfd.FpsRadarRange;
+        profile.Data["FpsGridTransparency"] = mfd.FpsGridTransparency;
         profile.Data["FpsRadarCamera"] = JsonSerializer.SerializeToNode(mfd.SavedFpsCamera);
         profile.Data["MfdDisableWhenUnseated"] = mfd.DisableWhenUnseated;
         profile.Data["MfdHiddenFlightGrids"] = JsonSerializer.SerializeToNode(mfd.HiddenFlightGrids);
         profile.Data["MfdAutopilotSpaceClearance"] = mfd.AutopilotSpaceClearance;
+        profile.Data["MfdAutopilotPilotDistance"] = mfd.AutopilotPilotDistance;
         profile.Data["MfdAutopilotSurfaceClearance"] = mfd.AutopilotSurfaceClearance;
         profile.Data["MfdAutopilotEscapeSeconds"] = mfd.AutopilotEscapeSeconds;
         profile.Data["MfdAutopilotMaxSpeed"] = mfd.AutopilotMaxSpeed;
         profile.Data["MfdAutopilotFaceTravel"] = mfd.AutopilotFaceTravel;
-        profile.Data["MfdFlightAlerts"] = JsonSerializer.SerializeToNode(mfd.AlertsByGrid);
+        var crew=JsonSerializer.SerializeToNode(mfd.AlertsByGrid);
+        bool alertsEdited=!JsonNode.DeepEquals(profile.Data["MfdFlightAlerts"],crew);
+        if(alertsEdited) profile.Data["MfdFlightAlerts"]=crew;
         profile.Data["MfdRadioFrequencies"] = JsonSerializer.SerializeToNode(mfd.Navigation.Frequencies);
         profile.Data["MfdGpsSectors"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsSectors);
         profile.Data["MfdGpsHomes"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsHomes);
-        profile.Data["MfdLandingByGrid"] = JsonSerializer.SerializeToNode(mfd.LandingSettingsByGrid);
-        profile.Data["GridManagementView"] = JsonSerializer.SerializeToNode(mfd.GridView);
+        bool gridEdited=CaptureGridPreferences(profile,mfd.GridView,mfd.LandingSettingsByGrid);
         profile.Data["EnableBoostThrusters"] = mfd.BoostPreferences.Enabled;
         profile.Data.Remove("BoostSpaceBrake");
         mfdLayoutPending = true;
+        // Do not let continuous map/geometry updates postpone a safety setting.
+        if ((gridEdited || alertsEdited) && !Environment.GetCommandLineArgs().Contains("--check"))
+        {
+            FlushMfdLayout();
+            if (!mfdLayoutPending) return;
+        }
         if (mfdSaveTimer == null)
         {
             mfdSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
@@ -250,7 +351,7 @@ public partial class MainWindow
             throw new InvalidDataException("The legacy MFD layout did not restore.");
         source.Data["MfdDefaultDisplays"] = JsonSerializer.SerializeToNode(new MfdDisplaySettings[]
         {
-            new() { Page = "Radar", Enabled = true, DockingCamera = new(.5, -.3, 2),
+            new() { Page = "Radar", Enabled = true, TopoManualDocking = true, ManualDockingActive = true, DockingCamera = new(.5, -.3, 2),
                 Monitor = new("Second display", 80, 25), Maximized = true, Left = 2000, Top = 25 }
         });
         var path = Path.GetTempFileName();
@@ -265,6 +366,7 @@ public partial class MainWindow
                 gunner is not { Page: "Combat", Enabled: false, RadarDetails: RadarContactKinds.Hostile } ||
                 !gunner.ExpandedRows.Contains("combat-row") || empty is not { Page: "Radar", Enabled: true } ||
                 empty.DockingCamera != new DockingCameraView(.5, -.3, 2) || pilot.DockingCamera != null ||
+                !empty.ManualDockingActive || pilot.ManualDockingActive ||
                 empty.Monitor != new WindowDisplayLocation("Second display", 80, 25) || !empty.Maximized ||
                 empty.Left != 2000 || empty.Top != 25 || pilot.Maximized ||
                 (string?)reopened.Data["MfdLastSeat"] != "world/7/0,0,1")
@@ -272,14 +374,14 @@ public partial class MainWindow
             if (StreamRate(reopened, "MfdTopoRadarRate") != MfdStreamRate.DefaultHz)
                 throw new InvalidDataException("Existing profile missing the Topo Radar default.");
             var placement = new ScanPlacement(125, 45, 720, 540, true, new("Second display", 125, 45));
-            var views = new TopoViewSettings { InspectorPlacement = placement, InspectorStyle = 2 };
+            var views = new TopoViewSettings { InspectorPlacement = placement, InspectorStyle = 3 };
             var legacy = new MfdDisplaySettings { GroundRadarRangeMeters=3000, TopoSpaceCloseUp=true };
             if (views.RangeFor(legacy,true)!=100 || views.RangeFor(legacy,false)!=3000)
                 throw new InvalidDataException("Could not read the previous Topo ranges.");
             views.SetRange(true,5000);
             views.SetRange(false,500);
-            var first = new TopoOrbit(.6,-.24);
-            var second = new TopoOrbit(-1.2,.3);
+            var first = new TopoOrbit(.6,-.24,3);
+            var second = new TopoOrbit(-1.2,.3,.5);
             views.Save("world/7", first, true);
             views.Save("world/8", views.ForGrid("world/8"), false);
             views.Save("world/7", second, true);
@@ -287,7 +389,45 @@ public partial class MainWindow
             source.Data["MfdSideTabWidths"] = JsonSerializer.SerializeToNode(new Dictionary<string, double>
                 { ["world/7/1"] = 80, ["world/7/2"] = 85, ["world/8/1"] = 96 });
             source.Data["MfdHiddenFlightGrids"] = JsonSerializer.SerializeToNode(new[] { "world/7" });
+            source.Data["FpsGridTransparency"]=65;
             SaveLayout(source, path);
+            var view=new GridManagementView();
+            var pair=new PortAssignment("7/1,2,3","8/0,5,0",1.42);
+            var route=new DockRoute(Guid.NewGuid(),"Dock",pair,"Parking","Base");
+            view.Docking.Receivers["world/"+pair.Station]="Port";
+            view.Docking.Routes["world/7"]=[route];
+            var landing=new Dictionary<string,LandingSettings> {
+                ["world/7"]=new(){ThrustLimitEnabled=true,NamedOnly=true,ThrustLimitPercent=8},
+                ["other/7"]=new(){ThrustLimitEnabled=false,NamedOnly=false} };
+            source.Data["GridManagementView"]=JsonSerializer.SerializeToNode(view);
+            source.Data["GridManagementView"]!["Tab"]="obsolete";
+            if (!ReadGridManagement(source).Docking.Enabled("world/7",route))
+                throw new InvalidDataException("Legacy dock migration failed");
+            CaptureGridPreferences(source,view,landing);
+            source.Data["GridManagementView"]=null;
+            source.Data["MfdLandingByGrid"]!["bad"]=new JsonObject {["Range"]="broken"};
+            var alert=new FlightAlerts(Started:"7,44,22",Docked:"7,45,24",Sounds:new("launch.mp3",null,null,null,null,Docked:"dock.mp3"));
+            source.Data["MfdFlightAlerts"]=JsonSerializer.SerializeToNode(new Dictionary<string,FlightAlerts> {
+                ["world/7"]=alert, ["other/7"]=new(Arrival:"1,2,3") });
+            source.Data["MfdFlightAlerts"]!["invalid"]=new JsonObject { ["Started"]=false };
+            SaveLayout(source,path);
+            var restored=Profile.Open(path);
+            var crew=ReadFlightAlerts(restored);
+            if(crew.Count!=2 || crew["world/7"]!=alert || crew["other/7"].Arrival!="1,2,3" ||
+                ReadFlightAlerts(Profile.Blank()).Count!=0) throw new InvalidDataException("Crew alert isolation failed");
+            var ports=ReadGridManagement(restored).Docking;
+            var options=ReadLandingSettings(restored);
+            if (!ports.Enabled("world/7",route) || ports.Enabled("other/7",route) ||
+                options["world/7"] is not {ThrustLimitEnabled:true,NamedOnly:true,ThrustLimitPercent:8} ||
+                options["other/7"].NamedOnly || ReadLandingSettings(Profile.Blank()).Count!=0)
+                throw new InvalidDataException("Docking position or grid-specific Landing Assist lost on reload");
+            view.Docking.Receivers.Clear();
+            CaptureGridPreferences(source,view,landing);
+            SaveLayout(source,path);
+            if (ReadGridManagement(Profile.Open(path)).Docking.Enabled("world/7",route))
+                throw new InvalidDataException("Disabled receiver became enabled on reload");
+            if ((int?)Profile.Open(path).Data["FpsGridTransparency"]!=65 || Profile.Blank().Data["FpsGridTransparency"]!=null)
+                throw new InvalidDataException("FPS transparency did not persist independently per profile.");
             var widths = Profile.Open(path).Data["MfdSideTabWidths"]?.Deserialize<Dictionary<string, double>>();
             if (widths == null || widths["world/7/1"] != 80 || widths["world/7/2"] != 85 ||
                 widths["world/8/1"] != 96 || Profile.Blank().Data["MfdSideTabWidths"] != null)
@@ -296,9 +436,9 @@ public partial class MainWindow
             if (hidden == null || !hidden.SetEquals(["world/7"]) || Profile.Blank().Data["MfdHiddenFlightGrids"] != null)
                 throw new InvalidDataException("Flight display visibility did not stay with the profile and grid.");
             var angles = Profile.Open(path).Data["MfdTopoViews"]?.Deserialize<TopoViewSettings>();
-            if (angles?.InspectorPlacement != placement || angles.InspectorStyle != 2 ||
+            if (angles?.InspectorPlacement != placement || angles.InspectorStyle != 3 ||
                 new TopoViewSettings() is not { InspectorPlacement:null, InspectorStyle:null })
-                throw new InvalidDataException("Inspect Scan lost its profile-wide placement or style.");
+                throw new InvalidDataException("Detail Scan lost its profile-wide placement or style.");
             if (angles?.RangeFor(new MfdDisplaySettings(),true)!=5000 || angles.RangeFor(legacy,false)!=500 ||
                 new TopoViewSettings().RangeFor(legacy,true)!=100)
                 throw new InvalidDataException("The profile lost its independent space or gravity detection range.");
@@ -341,13 +481,14 @@ public partial class MainWindow
             "MfdDisplays", "MfdDefaultDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName",
             "MfdRadarPalette", "MfdRadarDiscoveryRate", "MfdRadarTrackingRate", "MfdTopoRadarRate", "MfdTopoViews", "MfdSideTabWidths",
             "MfdDefaultLandingRate", "MfdDisableWhenUnseated", "MfdLockedSeats", "MfdHiddenFlightGrids",
-            "MfdAutopilotSpaceClearance", "MfdAutopilotSurfaceClearance", "MfdAutopilotEscapeSeconds", "MfdAutopilotMaxSpeed",
+            "MfdAutopilotSpaceClearance", "MfdAutopilotSurfaceClearance", "MfdAutopilotPilotDistance", "MfdAutopilotEscapeSeconds", "MfdAutopilotMaxSpeed",
             "MfdAutopilotFaceTravel",
-            "MfdRadioFrequencies", "MfdGpsSectors", "MfdGpsHomes", "MfdLandingByGrid", "MfdFlightAlerts", "GridManagementView", "EnableBoostThrusters",
-            "MfdDockingShipTransparency", "MfdDockingViewRange", "FpsRadarRange", "FpsRadarCamera"
+            "MfdRadioFrequencies", "MfdGpsSectors", "MfdGpsHomes", "MfdLandingByGrid", "MfdFlightAlerts", "GridManagementView", "DockingDirectory", "EnableBoostThrusters",
+            "MfdDockingShipTransparency", "MfdDockingViewRange", "FpsRadarRange", "FpsRadarCamera", "FpsGridTransparency"
         ];
         var saved = File.Exists(path) ? Profile.Open(path) : Profile.Empty();
-        foreach (string field in fields) saved.Data[field] = source.Data[field]?.DeepClone();
+        foreach (string field in fields) if (source.Data.ContainsKey(field) || field is not ("DockingDirectory" or "MfdLandingByGrid" or "MfdFlightAlerts" or "GridManagementView"))
+            saved.Data[field] = source.Data[field]?.DeepClone();
         saved.Save(path);
     }
 
@@ -394,6 +535,8 @@ public partial class MainWindow
         void ShortcutsChanged()
         {
             Change("MFD shortcuts updated.");
+            RefreshInspector();
+            Render();
             setup.MarkBindingsChanged();
         }
         FrameworkElement WithShortcuts(string pageKey, FrameworkElement page)
@@ -463,14 +606,7 @@ public partial class MainWindow
             seatControls.Children.Add(seatLock);
         }
         seatControls.Children.Add(disableWhenUnseated);
-        var bezelStyles = new (MfdBezelStyle Style, string Name)[]
-        {
-            (MfdBezelStyle.FlightDeck, "Flight Deck"),
-            (MfdBezelStyle.Industrial, "Industrial"),
-            (MfdBezelStyle.Avionics, "Avionics"),
-            (MfdBezelStyle.Explorer, "Explorer"),
-            (MfdBezelStyle.RetroTerminal, "Retro Terminal")
-        };
+        var bezelStyles = MfdBezel.Styles;
         var positions = new (MfdPageButtonPosition Position, string Name)[]
         {
             (MfdPageButtonPosition.Top, "Top"),
@@ -550,7 +686,7 @@ public partial class MainWindow
             mfdSetup = null;
         };
         Section("On-Foot Display");
-        var fps = new Button { Content = "Open FPS MFD", HorizontalAlignment = HorizontalAlignment.Left };
+        var fps = new Button { Content = "Show FPS MFD", HorizontalAlignment = HorizontalAlignment.Left };
         fps.Click += (_, _) => coordinator.ShowFpsMfd(this);
         layout.Children.Add(fps);
         Section("Seat Layouts");

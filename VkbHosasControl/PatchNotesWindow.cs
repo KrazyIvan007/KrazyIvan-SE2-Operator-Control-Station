@@ -12,6 +12,8 @@ internal sealed class PatchNotesWindow : Window
     private TextBlock? heading;
     public static string NotesPath => Path.Combine(AppContext.BaseDirectory, "PATCH NOTES.md");
 
+    internal Size DefaultSize { get; }
+
     public PatchNotesWindow()
     {
         Title = "Patch Notes | KrazyIvan's SE2 Controls";
@@ -26,6 +28,8 @@ internal sealed class PatchNotesWindow : Window
 
         Content = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var lines = File.Exists(NotesPath) ? File.ReadLines(NotesPath) : ["# Patch Notes", "PATCH NOTES.md is missing from the app folder."];
+        var gold = new SolidColorBrush(Color.FromRgb(255, 214, 128));
+        gold.Freeze();
         foreach (var line in lines)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -33,14 +37,22 @@ internal sealed class PatchNotesWindow : Window
             if (line.StartsWith("### ", StringComparison.Ordinal))
             {
                 text.Text = line[4..];
-                text.FontSize = 16;
-                text.FontWeight = FontWeights.SemiBold;
-                text.Margin = new Thickness(0, 12, 0, 4);
+                text.FontSize = 21;
+                text.FontWeight = FontWeights.Bold;
+                text.Foreground = gold;
+                text.Margin = new Thickness(0);
+                body.Children.Add(new Border
+                {
+                    Background = (Brush)Application.Current.FindResource("Panel"),
+                    BorderBrush = gold, BorderThickness = new Thickness(3, 0, 0, 0),
+                    Margin = new Thickness(0, 18, 0, 7), Padding = new Thickness(11, 6, 9, 7), Child = text
+                });
+                continue;
             }
             else if (line.StartsWith("## ", StringComparison.Ordinal))
             {
                 text.Text = line[3..];
-                text.FontSize = 19;
+                text.FontSize = 24;
                 text.FontWeight = FontWeights.SemiBold;
                 text.Foreground = (Brush)Application.Current.FindResource("Accent");
                 text.Margin = new Thickness(0, 19, 0, 6);
@@ -56,6 +68,7 @@ internal sealed class PatchNotesWindow : Window
             else
             {
                 var bullet = line.StartsWith("- ", StringComparison.Ordinal);
+                if (bullet) text.Margin = new Thickness(0, 5, 0, 5);
                 var content = bullet ? line[2..] : line;
                 var end = content.StartsWith("**", StringComparison.Ordinal)
                     ? content.IndexOf("**", 2, StringComparison.Ordinal) : -1;
@@ -74,12 +87,13 @@ internal sealed class PatchNotesWindow : Window
             body.Children.Add(text);
         }
         ApplyTextSize();
+        DefaultSize = new Size(Width, Height);
     }
 
     internal void ApplyTextSize()
     {
         AppTextSize.Scale(body);
         if (heading != null) heading.FontSize = 34 / AppTextSize.Factor;
-        AppTextSize.Grow(this,680 + 290 * (AppTextSize.Factor - 1),570 + 200 * (AppTextSize.Factor - 1));
+        AppTextSize.Grow(this, 680 + 290 * (AppTextSize.Factor - 1), 570 + 200 * (AppTextSize.Factor - 1));
     }
 }

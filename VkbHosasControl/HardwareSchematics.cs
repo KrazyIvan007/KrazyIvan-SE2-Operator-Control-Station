@@ -141,6 +141,7 @@ internal static class HardwareSchematics
                         select $"Encoder {i} · {input}");
     public static DrawingImage Draw(View view)
     {
+        if (AzeronViews.IsKeypad(view)) return AzeronViews.Towers(view);
         var graphic=new DrawingGroup();
         using (var dc=graphic.Open())
         {

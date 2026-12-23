@@ -36,6 +36,7 @@ internal sealed partial class MfdDisplayWindow
                 minimumSideWidth = Math.Max(minimumSideWidth, width);
             }
         }
+        horizontalButtons.MinWidth=Pages.Length*Math.Max(MinHorizontalTabWidth,minimumSideWidth+2);
         AddDivider(leftDivider, Dock.Left);
         AddDivider(rightDivider, Dock.Right);
         pageLayout.SizeChanged += (_, e) => { if (e.WidthChanged) FitSideButtons(); };

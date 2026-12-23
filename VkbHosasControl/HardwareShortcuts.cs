@@ -84,6 +84,7 @@ public partial class MainWindow
             if (keys != null) saved.Add(new(input, press, keys));
             profile.Data["HardwareShortcuts"] = JsonSerializer.SerializeToNode(saved);
             Change("Hardware keyboard shortcuts updated.");
+            RefreshRelatedShortcuts();
             ShowRows();
         }
         dialog.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler((_, e) =>
@@ -276,6 +277,8 @@ internal sealed class KeyboardOutput
     private readonly Queue<int[]> pending = new();
     private int[] heldByApp = [];
     private long releaseAt;
+    internal bool Idle => pending.Count==0 && heldByApp.Length==0;
+    internal bool Failed { get; private set; }
 
     internal void Enqueue(int[] keys)
     {
@@ -284,6 +287,7 @@ internal sealed class KeyboardOutput
 
     internal void Update(bool active, long now, Func<int, bool> physicallyHeld)
     {
+        Failed=false;
         if (!active)
         {
             Cancel();
@@ -296,10 +300,11 @@ internal sealed class KeyboardOutput
             return;
         }
         if (!pending.TryDequeue(out var keys)) return;
-        if (physicallyHeld(keys[^1]) || MfdBinding.Modifiers.Any(key => physicallyHeld(key) && !keys.Contains(key))) return;
+        if (physicallyHeld(keys[^1]) || MfdBinding.Modifiers.Any(key => physicallyHeld(key) && !keys.Contains(key))) { Failed=true; return; }
         var own = keys.Distinct().Where(key => !physicallyHeld(key)).ToArray();
         if (own.Length == 0) return;
         heldByApp = own.Take((int)Send(own.Select(key => EventFor(key, false)).ToArray())).ToArray();
+        if (heldByApp.Length!=own.Length) { Failed=true; Release(); return; }
         releaseAt = now + 65;
     }
 

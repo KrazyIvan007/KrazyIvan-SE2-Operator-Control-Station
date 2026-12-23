@@ -18,7 +18,7 @@ internal sealed record BoostConflict(InputId Input, string Action)
     {
         "Unassigned" or "Boost" => false,
         _ when action.StartsWith("game:", StringComparison.Ordinal) =>
-            Guid.TryParse(action.AsSpan(5), out var id) && GameActions.FlightActions.Contains(id),
+            SE2VkbHosas.NativeButton.Parse(action, out var id, out _) && GameActions.FlightActions.Contains(id),
         _ => true // OCS movement, ship systems, camera and tracking commands
     };
 
@@ -55,6 +55,7 @@ internal sealed record BoostConflict(InputId Input, string Action)
 
     internal static BoostConflict? ForEdit(Profile profile, InputId input, string press, string? previous, string action)
     {
+        if (previous!=null) previous=GameActions.Stored(previous);
         if (!Digital(input) || action == "Unassigned" || action == previous) return null;
         if (action != "Boost")
             return Seated(action) && Reserved(profile, input) ? new(input, GameActions.Display(action)) : null;

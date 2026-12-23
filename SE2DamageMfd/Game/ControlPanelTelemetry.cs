@@ -16,12 +16,14 @@ using SE2Core;
 namespace SE2DamageMfd.Game;
 
 internal sealed record ControlPanelItem(string Id, string Name, string Type, string? IconPath,
-    bool? Enabled, string? Mode, int X, int Z, BlockSetting[] Settings, ControlPanelToolbarSlot[] Toolbars);
+    bool? Enabled, string? Mode, int X, int Z, BlockSetting[] Settings, ControlPanelToolbarSlot[] Toolbars,
+    string? AudioKey = null, string? AudioFile = null, string? AudioProfile = null, string? AudioError = null,
+        Ocs.Audio.AudioBlockState? AudioState = null, int Y = 0);
 internal sealed record ControlPanelGroup(string Id, string Name, string[] ItemIds, string? ParentId);
-internal sealed record ControlPanelFootprint(int MinX, int MinZ, int MaxX, int MaxZ);
+internal sealed record ControlPanelFootprint(int MinX, int MinZ, int MaxX, int MaxZ, int MinY, int MaxY);
 internal sealed record ControlPanelReport(string GridId, string SeatId, ControlPanelItem[] Items,
     ControlPanelGroup[] Groups, string? LastCommandId, string? LastCommandError, ControlPanelFootprint[] Footprint,
-    ControlPanelToolbarAction[] ToolbarActions, string? RemoteToken = null);
+    ControlPanelToolbarAction[] ToolbarActions, string? RemoteToken = null, GridMotionReport? Motion = null);
 
 internal static class ControlPanelTelemetry
 {
@@ -71,6 +73,8 @@ internal static class ControlPanelTelemetry
 
             var equipment = new Dictionary<string, FunctionalBlockComponent>(StringComparer.Ordinal);
             var footprint = new HashSet<ControlPanelFootprint>();
+            bool local = access == null && remoteToken == null && recheck == null &&
+                seatId.StartsWith(gridId + "/", StringComparison.Ordinal) && !seatId.Contains('|');
             var seatedTransform = serverGrid.Entity.Data.GetWorldTransform();
             Vector3D Project(CubeGridComponent grid, Vector3D cell)
             {
@@ -82,6 +86,10 @@ internal static class ControlPanelTelemetry
             foreach (var grid in assembly)
             {
             if (grid.Entity.TryGet<BlockOctreeComponent>() is not { } blocks) continue;
+            var origin = Project(grid, Vector3D.Zero);
+            var dx = Project(grid, Vector3D.UnitX) - origin;
+            var dy = Project(grid, Vector3D.UnitY) - origin;
+            var dz = Project(grid, Vector3D.UnitZ) - origin;
             foreach (var block in blocks.GetAllCubeBlocks())
             {
                 if (block == null) continue;
@@ -89,12 +97,21 @@ internal static class ControlPanelTelemetry
                     !access.AllowsBlock(block)) continue;
                 var box = block.AABB;
                 if (ReferenceEquals(grid, serverGrid))
-                    footprint.Add(new(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z));
+                    footprint.Add(new(box.Min.X, box.Min.Z, box.Max.X, box.Max.Z, box.Min.Y, box.Max.Y));
                 else
                 {
-                    var cell = Project(grid, (Vector3D)block.GetFirstOccupiedCell());
-                    int x = (int)Math.Round(cell.X), z = (int)Math.Round(cell.Z);
-                    footprint.Add(new(x, z, x, z));
+                    // Enclose the rotated subgrid block in the seated grid's frame.
+                    var min = (Vector3D)box.Min;
+                    var max = (Vector3D)box.Max;
+                    var center = Project(grid, (min + max) * .5);
+                    var half = (max - min) * .5;
+                    double Extent(double x, double y, double z) =>
+                        Math.Abs(x) * half.X + Math.Abs(y) * half.Y + Math.Abs(z) * half.Z;
+                    var span = new Vector3D(Extent(dx.X, dy.X, dz.X), Extent(dx.Y, dy.Y, dz.Y), Extent(dx.Z, dy.Z, dz.Z));
+                    var lo = center - span;
+                    var hi = center + span;
+                    footprint.Add(new((int)Math.Round(lo.X), (int)Math.Round(lo.Z), (int)Math.Round(hi.X),
+                        (int)Math.Round(hi.Z), (int)Math.Round(lo.Y), (int)Math.Round(hi.Y)));
                 }
                 if (block.Entity.TryGet<FunctionalBlockComponent>() is not { } functional)
                     continue;
@@ -136,10 +153,20 @@ internal static class ControlPanelTelemetry
                 {
                     try
                     {
-                        var targetGrid = CommandGrid(command, equipment, groupsByGrid, serverGrid);
-                        commandError = groupsByGrid.TryGetValue(targetGrid, out var groups)
-                            ? Apply(command, equipment, groups, targetGrid)
-                            : "Grid groups are unavailable.";
+                        if (command.Action == "SetGridMotion")
+                        {
+                            commandError = local
+                                ? GridMotionControl.Apply(serverGrid, seatId,
+                                    command.Expected, command.Value, command.TargetId, age)
+                                : "Remote grid conversion is unavailable.";
+                        }
+                        else
+                        {
+                            var targetGrid = CommandGrid(command, equipment, groupsByGrid, serverGrid);
+                            commandError = groupsByGrid.TryGetValue(targetGrid, out var groups)
+                                ? Apply(command, equipment, groups, targetGrid)
+                                : "Grid groups are unavailable.";
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -158,10 +185,13 @@ internal static class ControlPanelTelemetry
                 string name = string.IsNullOrWhiteSpace(block.DisplayName.RawText) ? type : block.DisplayName.EvaluateText();
                 var cubeBlock = block.Entity.Get<CubeBlockComponent>();
                 var position = Project(cubeBlock.Grid, (Vector3D)cubeBlock.GetFirstOccupiedCell());
+                string? audioKey = access == null ? LocalAudio.Key(cubeBlock) : null;
                 items.Add(new(itemId, name, type, Icons.GetValue(definition, ReadIcon).Path,
                     block.Entity.TryGet<PowerableBlockComponent>()?.Enabled,
                     block.Entity.TryGet<ResourceContainerComponent>()?.Mode.ToString(), (int)Math.Round(position.X),
-                    (int)Math.Round(position.Z), ControlPanelSettings.Capture(block), ControlPanelToolbars.Capture(block)));
+                    (int)Math.Round(position.Z), ControlPanelSettings.Capture(block), ControlPanelToolbars.Capture(block),
+                    audioKey, LocalAudio.FileFor(audioKey), audioKey == null ? null : LocalAudio.Profile, LocalAudio.ErrorFor(audioKey),
+                    audioKey == null ? null : LocalAudio.State(cubeBlock), (int)Math.Round(position.Y)));
             }
 
             if (access != null && (items.Count == 0 || recheck?.Invoke() != true)) return null;
@@ -170,7 +200,8 @@ internal static class ControlPanelTelemetry
             _captureError = null;
             var receipt = _lastReceipt is { } handled && handled.GridId == gridId && handled.SeatId == seatId ? handled : null;
             return _report = new(gridId, seatId, items.ToArray(), groupRows.ToArray(), receipt?.Id, receipt?.Error,
-                footprint.ToArray(), ControlPanelToolbars.AvailableActions, remoteToken);
+                footprint.ToArray(), ControlPanelToolbars.AvailableActions, remoteToken,
+                local ? GridMotionControl.Read(serverGrid, seatId) : null);
         }
         catch (Exception ex)
         {
@@ -278,7 +309,7 @@ internal static class ControlPanelTelemetry
             return ControlPanelToolbars.Apply(owner, command.Name, command.Expected, command.Value, item, group, grid);
         }
 
-        if (command.Action is "SetEnabled" or "SetMode" or "SetSetting" or "RenameItems" or "ApplyLocalLcdImage")
+        if (command.Action is "SetEnabled" or "SetMode" or "SetSetting" or "RenameItems" or "ApplyLocalLcdImage" or "AssignAudio")
         {
             if (command.ItemIds is not { Length: > 0 } idsToSet)
                 return "Select equipment to change.";
@@ -292,8 +323,20 @@ internal static class ControlPanelTelemetry
                 foreach (var block in blocks) block.DisplayName = blockName;
                 return null;
             }
+            if (command.Action == "AssignAudio")
+            {
+                if (command.RemoteToken != null || blocks.Length != 1 || command.Value == null)
+                    return "Choose one local sound block.";
+                return LocalAudio.Assign(blocks[0], command.Expected, command.Value);
+            }
             if (command.Action == "SetSetting")
+            {
+                if (command.Name == "sound-playback" && command.Expected?.StartsWith("audio:", StringComparison.Ordinal) == true &&
+                    (blocks.Length != 1 || blocks[0].Entity.TryGet<CubeBlockComponent>() is not { } speaker ||
+                     LocalAudio.FileFor(LocalAudio.Key(speaker)) is not { } file || command.Expected != "audio:" + file))
+                    return "The assigned audio changed. Refresh the Audio Panel and try again.";
                 return ControlPanelSettings.Apply(blocks, command.Name, command.Value, command.Expected);
+            }
             if (command.Action == "ApplyLocalLcdImage")
                 return NativeLcdImages.Apply(blocks, command.Name, command.Value);
 

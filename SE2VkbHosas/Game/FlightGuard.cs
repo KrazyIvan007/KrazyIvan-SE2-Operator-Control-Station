@@ -30,6 +30,9 @@ internal static class FlightGuard
     internal static bool CanRotate => walkingTurn?.On == true;
     private static Feature attack = null!;
     internal static bool CanGlide => guidance?.On == true;
+    private static Feature gravityCoast=null!;
+    internal static bool CanFall => CanGlide && gravityCoast?.On==true;
+    [ThreadStatic] private static bool falling;
 #if SE2_PLAYTEST
     internal static bool CanWalk => false;
 #else
@@ -42,7 +45,7 @@ internal static class FlightGuard
     }
     internal static Watch? Monitored;
     private sealed record Order(DEntity Grid, EntityData<ActiveThrustData> Scene, Vector3 Axes, long At,
-        Vector3 Rate, Vector3D Position, Vector3D CruiseVelocity, bool Seated);
+        Vector3 Rate, Vector3D Position, Vector3D CruiseVelocity, bool Seated, bool Fall=false, bool Drift=false);
     private static Order? order;
     [ThreadStatic] private static Order? scope;
     [ThreadStatic] private static Vector3D target;
@@ -58,15 +61,18 @@ internal static class FlightGuard
     internal static void Begin() { Clear(); Interlocked.Exchange(ref lastApplied, Environment.TickCount64); }
     internal static bool Alive => Environment.TickCount64 - Interlocked.Read(ref lastApplied) < 1000;
     internal static void Move(CubeGridComponent grid, Vector3 axes, Vector3 rate = default,
-        Vector3D cruiseVelocity = default) =>
+        Vector3D cruiseVelocity = default,bool drift=false) =>
         Volatile.Write(ref order, new(grid.Entity.DEntity, grid.Data, axes, Environment.TickCount64,
-            rate, rate == default ? default : grid.Data.GetWorldTransform().Position, cruiseVelocity, false));
+            rate, rate == default ? default : grid.Data.GetWorldTransform().Position, cruiseVelocity, false,Drift:drift));
 
     // A seated pilot always uses normal cockpit input. This order can only
     // release idle-axis braking, never supply thrust or rotation.
-    internal static void Glide(CubeGridComponent grid, Vector3D cruiseVelocity) =>
+    internal static void Glide(CubeGridComponent grid, Vector3D cruiseVelocity, bool drift=false) =>
         Volatile.Write(ref order, new(grid.Entity.DEntity, grid.Data, default, Environment.TickCount64,
-            default, default, cruiseVelocity, true));
+            default, default, cruiseVelocity, true, Drift:drift));
+    internal static void Fall(CubeGridComponent grid,Vector3D velocity) =>
+        Volatile.Write(ref order,new(grid.Entity.DEntity,grid.Data,default,Environment.TickCount64,
+            default,default,velocity,true,true));
 
     internal static void EndGlide()
     {
@@ -83,6 +89,8 @@ internal static class FlightGuard
             f.Prefix(typeof(ThrustComponent), "ComputeInputThrust", typeof(FlightGuard), nameof(Input));
             f.Postfix(typeof(ThrustComponent), "ComputeInertiaDampening", typeof(FlightGuard), nameof(Dampen));
         });
+        gravityCoast = Feature.Define("Autopilot clear descent", f =>
+            f.Postfix(typeof(ThrustComponent), "ComputeGravityDampening", typeof(FlightGuard), nameof(GravityBrake)));
 #if !SE2_PLAYTEST
         walkingTurn = Feature.Define("Autopilot aboard ship leveling", f =>
             f.Prefix(typeof(GridGyroscopesComponent), "ComputeTorqueAngular", typeof(FlightGuard), nameof(Turn)));
@@ -107,10 +115,11 @@ internal static class FlightGuard
         Optional<RelativeDampeningData> __8, EntityData<ActiveThrustData> __10)
     {
         scope = null;
+        falling = false;
         if (Volatile.Read(ref order) is not { } command || command.Grid != __0) return;
         if (!command.Scene.Equals(__10)) return;
         if (command.Rate != default) Volatile.Write(ref verifiedTurn, null);
-        if (!__7.HasValue || __8.HasValue || __5.Movement.LengthSquared() > (command.Seated ? .12f * .12f : .000001f) ||
+        if (!__7.HasValue || __8.HasValue || __5.Movement.LengthSquared() > (command.Seated && !command.Fall && !command.Drift ? .12f * .12f : .000001f) ||
             !FlightPlan.Fresh(Environment.TickCount64 - command.At)) return;
         target = command.CruiseVelocity == default ? default :
             Vector3D.Transform(command.CruiseVelocity, Quaternion.Inverse(__3.Orientation));
@@ -144,13 +153,28 @@ internal static class FlightGuard
         Interlocked.Exchange(ref lastApplied, Environment.TickCount64);
     }
 
+    private static void GravityBrake(ref Vector3 __result)
+    {
+        if (falling && scope is { Fall:true } command && ReferenceEquals(command,Volatile.Read(ref order)) &&
+            FlightPlan.Fresh(Environment.TickCount64-command.At)) __result=default;
+    }
+
     private static void Dampen(Vector3 __1, ref Vector3 __result)
     {
         if (scope is not { } command || !ReferenceEquals(command, Volatile.Read(ref order))) return;
+        if (command.Fall)
+        {
+            // This is only the first idle brake in this grid's thrust job.
+            // Ignore stale speed samples, including after an impact.
+            falling=(new Vector3D(__1)-target).LengthSquared()<1;
+            if (falling) __result=default;
+            return;
+        }
         if (target != default)
         {
             var original = __result;
-            __result = FlightGuidance.CruiseDamping(original, target, __1);
+            __result = command.Drift ? (FlightGuidance.AtCruise(target,new Vector3D(__1)) ? default : original) :
+                FlightGuidance.CruiseDamping(original, target, __1);
             if (__result != original) Interlocked.Increment(ref glides);
             target = default;
         }
@@ -183,33 +207,55 @@ internal sealed partial class GpsFlight
 
     private static bool Live(Entity entity) => entity.Scene?.IsEntityAlive(entity.DEntity) == true;
     private bool SameShip(CubeBlockComponent seat) =>
-        Sessions.Client is { } client && Sessions.Server is { } server && simulationGrid is { } grid &&
+        Sessions.Client is { } client && simulationGrid is { } grid &&
         Live(seat.Entity) && Live(seat.Grid.Entity) && Live(grid.Entity) &&
-        seat.Entity.Scene == client.Scene && grid.Entity.Scene == server.Scene &&
+        seat.Entity.Scene == client.Scene && (Sessions.Server is { } server
+            ? grid.Entity.Scene==server.Scene : grid==seat.Grid && GuestPilot(seat)) &&
         GridHelper.GetGridId(grid.Data) == GridHelper.GetGridId(seat.Grid.Data) && SeatKey(seat) == seatId;
+
+    private bool SeatedPilotLost(CubeBlockComponent seat)
+    {
+        // Some controllers do not expose a character while seated. The
+        // cockpit deactivation hook still disarms their flight on departure.
+        if (pilot == null) return false;
+        if (!Live(pilot) || pilot.TryGet<CharacterLifeComponent>()?.IsAlive == false) return true;
+        if (pilot.TryGet<SeatableComponent>()?.CurrentSeat is not { } occupied) return !Aboard(seat);
+        return occupied.Entity != seat.Entity && occupied.Parent != seat.Entity;
+    }
 
     private bool Aboard(CubeBlockComponent seat)
     {
         if (pilot == null || !Live(pilot) || LocalCharacter() != pilot ||
             pilot.TryGet<CharacterLifeComponent>()?.IsAlive == false ||
             seat.Grid.Entity.TryGet<BlockOctreeComponent>() is not { } storage) return false;
-        if (pilot.TryGet<SeatableComponent>()?.CurrentSeat is { } occupied)
-            return occupied.Entity == seat.Entity || occupied.Parent == seat.Entity;
+        // Seat occupancy may lag an ejection. It can veto continuation, but
+        // it cannot replace the actual distance check when walking.
+        if (pilot.TryGet<SeatableComponent>()?.CurrentSeat is { } occupied &&
+            occupied.Entity != seat.Entity && occupied.Parent != seat.Entity) return false;
         var transform = seat.Grid.Data.GetWorldTransform();
         var local = Vector3D.Transform(pilot.Data.GetWorldTransform().Position - transform.Position,
             Quaternion.Inverse(transform.Orientation));
         if (!double.IsFinite(local.LengthSquared())) return false;
         // Require an actual nearby block of this ship, not its bounding box.
-        var radius = new Vector3(2.5f);
-        using var blocks = Keen.VRage.Library.Memory.Buffer.Inline4<CubeBlockComponent>("OCS pilot proximity");
-        storage.GetCubeBlocks(CubeGridCoords.LocalToGrid(new BoundingBox((Vector3)local - radius, (Vector3)local + radius)), blocks);
-        foreach (var block in blocks)
+        double reach = FlightPlan.PilotDistance(preferences.AutopilotPilotDistance);
+        // Most checks are next to the deck. Avoid collecting the whole grid
+        // every tick on a capital ship, especially with a large user radius.
+        if (reach > 5 && Nearby(5)) return true;
+        return Nearby(reach);
+
+        bool Nearby(double distance)
         {
-            var box = CubeGridCoords.GridToLocal(block.AABB);
-            var closest = Vector3D.Min(Vector3D.Max(local, (Vector3D)box.Min), (Vector3D)box.Max);
-            if (FlightPlan.InReach((local - closest).LengthSquared())) return true;
+            var radius = new Vector3((float)distance + .01f);
+            using var blocks = Keen.VRage.Library.Memory.Buffer.Inline4<CubeBlockComponent>("OCS pilot proximity");
+            storage.GetCubeBlocks(CubeGridCoords.LocalToGrid(new BoundingBox((Vector3)local - radius, (Vector3)local + radius)), blocks);
+            foreach (var block in blocks)
+            {
+                var box = CubeGridCoords.GridToLocal(block.AABB);
+                var closest = Vector3D.Min(Vector3D.Max(local, (Vector3D)box.Min), (Vector3D)box.Max);
+                if (FlightPlan.InReach((local - closest).LengthSquared(), distance)) return true;
+            }
+            return false;
         }
-        return false;
     }
 
     internal void Reseat(CubeBlockComponent? seat)
@@ -228,20 +274,21 @@ internal sealed partial class GpsFlight
         try
         {
             if (!SameShip(seat)) { Abort("Original ship unavailable"); return; }
-            if (!DampenersOn(seat) || !FlightGuard.CanWalk)
+            if (!DampenersOn(seat) || (Flying && !FlightGuard.CanWalk))
             {
                 Abort("Walking control lost · Check dampeners");
                 return;
             }
-            if (Flying && (!Aboard(seat) || !FlightGuard.Alive))
+            if (Flying)
             {
-                FlightGuard.Clear();
-                Hold(seat, Environment.TickCount64, () => { }, FlightGuard.Alive
-                    ? "Pilot separated · Braking" : "Thrust response lost · Braking", allowRecovery: false);
+                bool aboard = Aboard(seat);
+                if (!aboard || !FlightGuard.Alive)
+                    Hold(seat, Environment.TickCount64, () => { }, !aboard
+                        ? "Pilot separated · Braking" : "Thrust response lost · Braking", allowRecovery: false);
             }
             var direction = Update(seat, false, false, () => { });
             if (Flying && direction is { } axes && simulationGrid != null)
-                FlightGuard.Move(simulationGrid, (Vector3)axes, walkRate, cruiseVelocity);
+                FlightGuard.Move(simulationGrid, (Vector3)axes, walkRate, cruiseVelocity, driftOrder);
             else if (braking && recover && walkRate != default && simulationGrid != null)
                 FlightGuard.Move(simulationGrid, Vector3.Zero, walkRate);
             else FlightGuard.Clear();
@@ -271,6 +318,12 @@ internal sealed partial class GpsFlight
         FlightGuard.Clear();
         Volatile.Write(ref FlightGuard.Monitored, null);
         flight = null;
+#if SE2_PLAYTEST
+        meeting=null;
+#endif
+        dock = null;
+        departure=null;
+        dockGap = dockOffset = null;
         walkingSeat = null;
         pilot = null;
         destination = waypoint = null;
@@ -284,7 +337,7 @@ internal sealed partial class GpsFlight
         if (faultSent) return;
         faultSent = true;
         arrivalPending = false;
-        Play(flight?.Interrupted);
+        Play(flight?.Interrupted, flight?.Sounds?.Interrupted);
     }
 
     private void WatchHits(long now)
@@ -292,10 +345,66 @@ internal sealed partial class GpsFlight
         if (Volatile.Read(ref FlightGuard.Monitored) is not { } watch ||
             Interlocked.Exchange(ref watch.Incoming, 0) == 0 || now < nextHitAlert) return;
         nextHitAlert = now + 15000;
-        Play(flight?.Attack);
+        Play(flight?.Attack, flight?.Sounds?.Attack);
     }
 
-    private void Play(string? id)
+    private static Func<CubeBlockComponent,bool,bool>? LocalSpeaker =>
+        AppDomain.CurrentDomain.GetData("KrazyIvan.SE2OCS.Audio.1") as Func<CubeBlockComponent,bool,bool>;
+
+    private static Func<CubeBlockComponent,string,Func<bool>?,bool>? LocalCue =>
+        AppDomain.CurrentDomain.GetData("KrazyIvan.SE2OCS.CrewCue.1") as Func<CubeBlockComponent,string,Func<bool>?,bool>;
+
+    private static Func<CubeBlockComponent,bool>? LocalPlaying =>
+        AppDomain.CurrentDomain.GetData("KrazyIvan.SE2OCS.AudioPlaying.1") as Func<CubeBlockComponent,bool>;
+
+    private readonly Ocs.Flight.CrewAnnouncements announcements = new();
+    private volatile bool announcing;
+    private long nextAudioCheck;
+
+    // Poll even after an arrival or interruption has reset the flight.
+    internal void PollAnnouncements()
+    {
+        long now = Environment.TickCount64;
+        if (!announcing || now < nextAudioCheck) return;
+        nextAudioCheck = now + 60;
+        Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(AdvanceAnnouncements);
+    }
+
+    private void AdvanceAnnouncements()
+    {
+        try { announcements.Tick(Environment.TickCount64); }
+        catch (Exception ex) { Log.Write($"Autopilot sound skipped: {ex.Message}"); }
+        announcing = announcements.Pending;
+    }
+
+    private Command ResolveAlerts(Command source)
+    {
+#if !SE2_PLAYTEST
+        if(source.Fallback is { } voices && LocalCue!=null)
+        {
+            string? Resolve(string? id,string? choice,string? fallback)
+            {
+                if(choice!=null || id==null || fallback==null || !soundBlocks.TryGetValue(id,out var block) ||
+                    block.Entity.TryGet<SoundBlockServerComponent>() is not { Looping:false } speaker ||
+                    speaker.Sounds.Count>0 || LocalSpeaker?.Invoke(block,false)==true) return choice;
+                return fallback;
+            }
+            var clips=source.Sounds;
+            return source with { Sounds=new(
+                Resolve(source.Arrival,clips?.Arrival,voices.Arrival),
+                Resolve(source.Interrupted,clips?.Interrupted,voices.Interrupted),
+                Resolve(source.Attack,clips?.Attack,voices.Attack),
+                Resolve(source.Hostile,clips?.Hostile,voices.Hostile),
+                Resolve(source.Started,clips?.Started,voices.Started),
+                Resolve(source.Routing,clips?.Routing,voices.Routing),
+                Resolve(source.Rejoined,clips?.Rejoined,voices.Rejoined),
+                Resolve(source.Docked,clips?.Docked,voices.Docked)) };
+        }
+#endif
+        return source;
+    }
+
+    private void Play(string? id, string? file, Ocs.Flight.DetourCue detour = Ocs.Flight.DetourCue.None)
     {
         if (string.IsNullOrEmpty(id)) return;
         if (!soundBlocks.TryGetValue(id, out var block) || simulationGrid is not { } grid)
@@ -303,23 +412,35 @@ internal sealed partial class GpsFlight
             notice = "Assigned sound block missing";
             return;
         }
-        // Resolve from this flight's verified grid, never a name match or another
-        // player's current seat. A missing or busy speaker must not affect braking.
+        var mission = flight;
+        bool Present() => Sessions.Server?.Scene == grid.Entity.Scene &&
+            Live(grid.Entity) && Live(block.Entity) && block.Grid == grid;
+        bool Valid() => Present() && MayUse(block) && block is FunctionalBlockComponent { Working: true } &&
+            block.Entity.TryGet<SoundBlockServerComponent>() is { Looping: false } &&
+            (detour == Ocs.Flight.DetourCue.None || (ReferenceEquals(mission,flight) && Flying &&
+                contacts.Count == 0 && obstacleAlerts.Current(detour)));
+        bool Playing() => Present() && (block.Entity.TryGet<SoundBlockServerComponent>()?.IsPlaying == true ||
+            LocalPlaying?.Invoke(block) == true);
+        bool Start()
+        {
+            bool played = Trigger();
+            if (played && detour != Ocs.Flight.DetourCue.None) obstacleAlerts.Played(Environment.TickCount64);
+            Log.Write($"Autopilot audio: block={id}, cue={detour}, started={played}.");
+            return played;
+        }
+        bool Trigger()
+        {
+            if (file != null) return LocalCue?.Invoke(block,file,null) == true;
+            if (LocalSpeaker?.Invoke(block,true) == true) return true;
+            var speaker = block.Entity.TryGet<SoundBlockServerComponent>();
+            if (speaker == null || speaker.Sounds.Count == 0) return false;
+            speaker.RequestPlay();
+            return true;
+        }
         Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
         {
-            try
-            {
-                if (Sessions.Server?.Scene != grid.Entity.Scene || !Live(grid.Entity) || !Live(block.Entity) ||
-                    block.Grid != grid || !MayUse(block) || block is not FunctionalBlockComponent { Working: true } ||
-                    block.Entity.TryGet<SoundBlockServerComponent>() is not { } speaker ||
-                    speaker.IsPlaying || speaker.Looping || speaker.Sounds.Count == 0)
-                {
-                    Log.Write($"Autopilot sound {id} unavailable or busy.");
-                    return;
-                }
-                speaker.RequestPlay();
-            }
-            catch (Exception ex) { Log.Write($"Autopilot sound skipped: {ex.Message}"); }
+            announcements.Add(Valid,Playing,Start);
+            AdvanceAnnouncements();
         });
     }
 }

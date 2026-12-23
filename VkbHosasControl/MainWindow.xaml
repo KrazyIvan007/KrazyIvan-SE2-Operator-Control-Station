@@ -5,8 +5,8 @@
  <Window.Resources>
   <Style x:Key="DashboardNav" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="HorizontalContentAlignment" Value="Center"/>
-   <Setter Property="Padding" Value="12,9"/>
-   <Setter Property="Margin" Value="0,0,0,6"/>
+   <Setter Property="Padding" Value="7,6"/>
+   <Setter Property="Margin" Value="0,0,0,3"/>
    <Setter Property="MinHeight" Value="38"/>
   </Style>
   <Style x:Key="SidebarHeading" TargetType="TextBlock">
@@ -67,6 +67,7 @@
     <Button Style="{StaticResource DashboardNav}" Click="ControlPanelClick"><TextBlock Text="Grid Management" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="PlayerManagementClick"><TextBlock Text="Player Management" TextWrapping="Wrap"/></Button>
     <Button Style="{StaticResource DashboardNav}" Click="MfdClick"><TextBlock Text="MFD Setup and Options" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="ProjectClick"><TextBlock Text="Grid Project Manager" TextWrapping="Wrap"/></Button>
     </StackPanel>
     <Separator Grid.Row="3" VerticalAlignment="Center" Margin="14,0"/>
     <StackPanel x:Name="DashboardSidebarSetup" Grid.Row="4" Margin="14,0">
@@ -207,7 +208,7 @@
       </DockPanel>
       <TextBlock x:Name="DisplaySummary" TextWrapping="Wrap" Foreground="#B6CFE2" Margin="0,5,0,10"/>
       <DockPanel x:Name="FlightStrip" Visibility="Collapsed" Margin="0,0,0,10">
-       <Button DockPanel.Dock="Right" Content="STOP FLIGHT" Click="StopFlightClick" Padding="9,5" Margin="8,0,0,0"/>
+       <Button DockPanel.Dock="Right" Content="CANCEL AUTOPILOT" ToolTip="Brake to a stop before handing control back." Click="StopFlightClick" Padding="9,5" Margin="8,0,0,0"/>
        <TextBlock x:Name="FlightSummary" TextWrapping="Wrap" Foreground="#8CE4FF" VerticalAlignment="Center"/>
       </DockPanel>
       <DockPanel>
@@ -240,10 +241,7 @@
      <WrapPanel>
       <StackPanel Orientation="Horizontal" Margin="0,0,22,0">
        <TextBlock Text="Engineer" VerticalAlignment="Center" Margin="0,0,9,0"/>
-       <ComboBox x:Name="EngineerChoice" Width="102" AutomationProperties.Name="Home screen engineer">
-        <ComboBoxItem Content="Male"/>
-        <ComboBoxItem Content="Female"/>
-       </ComboBox>
+       <ComboBox x:Name="EngineerChoice" Width="155" SelectedValuePath="Tag" AutomationProperties.Name="Home screen engineer"/>
       </StackPanel>
       <CheckBox x:Name="DisableHomeMotion" Content="Disable Home Screen Animations" Margin="0,5,24,5" VerticalAlignment="Center"/>
       <CheckBox x:Name="MuteMusic" Content="Mute Music" Margin="0,5,20,5" VerticalAlignment="Center"/>
@@ -275,7 +273,7 @@
     <ListBox x:Name="ProfileLibraryList" MinHeight="100" MaxHeight="280" Background="#102337" Foreground="White" SelectionChanged="ProfileLibrarySelectionChanged"
        BorderBrush="#597D9D" AutomationProperties.Name="Saved profiles" Margin="0,0,0,8"/>
     <WrapPanel Margin="0,0,0,16">
-     <Button x:Name="LoadSelectedProfileButton" Click="LoadSelectedProfileClick" Margin="0,0,8,4" IsEnabled="False">Load Selected</Button>
+     <Button x:Name="LoadSelectedProfileButton" Click="LoadSelectedProfileClick" Margin="0,0,8,4" IsEnabled="False">Load Selected Profile</Button>
      <Button Click="ProfileManagerClick" Margin="0,0,8,4">Profile Manager</Button>
      <Button Click="AboutProfilesClick" Margin="0,0,8,4">About Profiles</Button>
      <Button Click="ImportBindingsClick" Margin="0,0,8,4">Import Bindings</Button>
@@ -299,12 +297,12 @@
    <Button Click="ProfilesClick" Margin="0,0,6,0">Profiles</Button>
    <Button Click="MfdBindingsClick" Margin="0,0,6,0">MFD Bindings</Button>
    <Button Click="ReviewBindingsClick" Margin="0,0,6,0">Review Bindings</Button>
+          <Button Click="OpenKeybindWizard" Background="#15546E" Margin="0,0,6,0">Custom Keybind Wizard</Button>
   </WrapPanel>
   <WrapPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,8">
    <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
    <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
    <Button Click="HardwareClick" Margin="0,0,8,6" VerticalAlignment="Center">Hardware Setup</Button>
-   <Button Click="CustomHardwareClick" Margin="0,0,8,6" VerticalAlignment="Center">Add Custom Hardware…</Button>
    <Button Click="ImportBindingsClick" Margin="0,0,8,6" VerticalAlignment="Center">Import Bindings…</Button>
    <Button Click="TobiiClick" Margin="0,0,8,6" VerticalAlignment="Center">Head Tracking</Button>
     <ToggleButton x:Name="InputTestToggle" MinHeight="46"
@@ -390,7 +388,7 @@
       <ComboBox x:Name="CurrentBinding" SelectionChanged="CurrentBindingChanged" Margin="0,8,0,0"/>
       <Button x:Name="ClearBinding" Click="ClearClick" IsEnabled="False" Margin="0,5,0,0">Remove selected binding</Button>
       <StackPanel x:Name="AxisOptions" Visibility="Collapsed" Margin="0,12,0,0">
-       <CheckBox x:Name="Invert" Content="Invert axis" Foreground="{DynamicResource Text}"/>
+       <CheckBox x:Name="Invert" Content="Reverse axis" Foreground="{DynamicResource Text}"/>
        <TextBlock Text="Deadzone (0–0.95)" Margin="0,7,0,3"/><TextBox x:Name="Deadzone"/>
        <TextBlock Text="Response curve (0.2–5)" Margin="0,7,0,3"/><TextBox x:Name="Curve"/>
        <Button Click="TuneClick" Margin="0,6,0,0">Apply axis tuning</Button>
@@ -409,10 +407,12 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
    <WrapPanel x:Name="FooterActions" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+    <Button Click="OpenDiscordClick" Padding="8,3" Margin="12,2,0,2"
+     ToolTip="Open the SE2OCS Discord invite in your browser" Content="Discord"/>
     <Button Click="OpenPatreonClick" Padding="8,3" Margin="12,2,0,2"
      ToolTip="Support OCS development on Patreon" Content="Donate to Development"/>
     <Button x:Name="ReleaseStatusButton" Click="CheckUpdatesClick" Padding="8,3" Margin="12,2,0,2"
-     ToolTip="Open the SE2 Controls releases page in your web browser">Check GitHub for updates</Button>
+     ToolTip="Compare versions and install the latest OCS release">Check for Updates</Button>
     <Button Click="OpenWebsiteClick" Padding="8,3" Margin="12,2,0,2"
      ToolTip="Open the SE2OCS website in your browser">SE2OCS.dev</Button>
     <Button Click="AboutClick" Padding="8,3" Margin="12,2,0,2">About</Button>

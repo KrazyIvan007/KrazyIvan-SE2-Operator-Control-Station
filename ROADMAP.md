@@ -4,25 +4,21 @@
 
 These tools have yet to be built.
 
-### Grid Project Manager
-
-Save templates and estimates for ore, parts and power. Link a grid to track progress, adjust forecasts and compare with the original.
-
 ### 3D Mesh Flight View
 
 Toggle between normal flight and a live 3D mesh of your surroundings, like night vision.
 
+### In-game engineers
+
+Explore an optional SE2 mod for Android and Alien characters with native proportions and animations.
+
 ### Automated Mining
 
-Automate mining on stations and ships.
+Automate mining on stations and ships. Send a ship to survey without mining. Review asteroid locations and ore deposits in its Ship Log. Choose which finds to add to GPS.
 
 ### Production quotas
 
 Set stock targets by container or grid. Assemble shortages and optionally dismantle surplus.
-
-### Custom keybind wizard
-
-Chain actions on one button. Add delays, check conflicts and stop invalid sequences.
 
 ### Blueprints
 
@@ -40,29 +36,33 @@ Find leaks when SE2 exposes room sealing data.
 
 These build on tools already in OCS.
 
+### Grid Project Manager
+
+Compare builds to plans, revise forecasts and check new SE2 blocks for recovery-only restrictions.
+
 ### Autopilot
 
-Improve fuel and power forecasts using flight data. Explore automatic landing, docking and permissions for walking aboard in multiplayer.
+Test more docking approaches and improve fuel forecasts. Explore automatic landing and docking for multiplayer guests with server authorization.
 
-### LCD Images, OCS-LCDs and LCD Videos
+### LCDs and Audio Panel
 
-Edit images already on a panel and add live readings. Explore sharing pictures, video and synchronized audio with other players, including those without OCS.
+Plan linked panels, image editing and shared audio and video. Jump charge, vents, oxygen farms and block custom data need SE2 support.
 
 ### Force feedback and vibration
 
-Build on hardware test pulses with effects for atmospheric entry and exit, shaking, impacts, explosions and damage to the occupied grid.
+Add effects for atmospheric transitions, impacts, explosions and grid damage.
 
 ### Player progress
 
-Extend Session History and the Exploration Journal with mission history and progress by sector and system as SE2 makes the data available.
+Add mission history and track progress by sector and system as SE2 adds data.
 
 ### Multiplayer collaboration
 
-Extend the Play Test’s Faction Manager to native multiplayer. Explore dedicated hosting, note recovery, editing roles and shared grid settings.
+Verify host grid conversions on a second client. Explore guest requests, dedicated hosting and native faction tools.
 
 ### Cockpit displays
 
-Explore more graphical MFDs, opt-in Radar viewing for authorized observers and handing a screen to the next pilot while preserving the original contents.
+Add more MFDs, opt-in observer access to Radar and pilot handoffs that preserve the original display.
 
 ## Disabled preview
 

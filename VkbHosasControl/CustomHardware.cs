@@ -97,17 +97,18 @@ public partial class MainWindow
         public string Name => $"{Device.Info.ProductName.Trim()} · {Device.Info.InstanceGuid.ToString("N")[..8]}";
     }
 
-    private void CustomHardwareClick(object sender, RoutedEventArgs e) => Try(() =>
+    private (Slot Slot, bool SaveProfile)? ShowCustomHardware(Window owner, Profile draft, int initialSlot, bool allowProfileSave)
     {
+        (Slot Slot, bool SaveProfile)? result = null;
         var body = new StackPanel { Margin = new Thickness(22) };
         var dialog = new Window
         {
-            Owner = this, Title = "Add Custom Hardware", Width = 560, SizeToContent = SizeToContent.Height,
+            Owner = owner, Title = "Add Custom Hardware", Width = 560, SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Background, Foreground = Foreground
         };
         dialog.Content = body;
         body.Children.Add(new TextBlock { Text = "Choose a slot and the connected Windows controller.", TextWrapping = TextWrapping.Wrap });
-        var slots = new ComboBox { ItemsSource = Catalog.Slots, DisplayMemberPath = "Label", SelectedIndex = Math.Clamp(Device.SelectedIndex, 0, Catalog.Slots.Length - 1),
+        var slots = new ComboBox { ItemsSource = Catalog.Slots, DisplayMemberPath = "Label", SelectedIndex = initialSlot,
             Margin = new Thickness(0, 10, 0, 8) };
         var devices = new ComboBox { DisplayMemberPath = "Name", Margin = new Thickness(0, 0, 0, 8) };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 5) };
@@ -129,7 +130,7 @@ public partial class MainWindow
         void Update()
         {
             edit.IsEnabled = import.IsEnabled = devices.SelectedItem is CustomDetected;
-            export.IsEnabled = slots.SelectedItem is Slot slot && CustomHardwareDevice.Read(profile, slot) is not null;
+            export.IsEnabled = slots.SelectedItem is Slot slot && CustomHardwareDevice.Read(draft, slot) is not null;
             status.Text = devices.Items.Count == 0 ? "Connect a controller, then scan again." :
                 "Use the detected Windows inputs as a starting point. A photo and callouts are optional.";
         }
@@ -156,40 +157,37 @@ public partial class MainWindow
         void InDialog(Action action)
         {
             try { action(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
                 ArgumentException or InvalidOperationException or NotSupportedException or SharpDX.SharpDXException)
             {
                 status.Text = ex.Message;
             }
         }
-        void Accept(Slot slot, CustomDetected device, CustomHardwareDevice layout)
+        void Accept(Slot slot, CustomDetected device, CustomHardwareDevice layout, bool saveProfile = false)
         {
             if (!CustomHardwareDevice.Valid(layout)) throw new InvalidDataException("The custom device has invalid or duplicate inputs.");
             if (Catalog.Slots.Any(other => other.Id != slot.Id &&
-                Guid.TryParse(profile.DeviceSelector(other.Id), out var selected) && selected == device.Device.Info.InstanceGuid))
+                Guid.TryParse(draft.DeviceSelector(other.Id), out var selected) && selected == device.Device.Info.InstanceGuid))
                 throw new InvalidDataException("This Windows device is already paired with another slot. Unpair it there before moving it.");
             layout = layout with { Inputs = layout.Inputs.Select(row => row with { Input = row.Input with { Device = "" } }).ToArray() };
-            layout.Store(profile,slot);
-            profile.SetHardware(slot,slot.Type,CustomHardwareDevice.Brand,layout.Name,device.Device.Info.InstanceGuid.ToString("D"));
-            int index = Array.IndexOf(Catalog.Slots, slot);
-            Device.SelectedIndex = index;
-            RefreshViews();
-            Change("Custom hardware added to this profile.");
+            layout.Store(draft, slot);
+            draft.SetHardware(slot, draft.HardwareFor(slot).Type, CustomHardwareDevice.Brand, layout.Name,
+                device.Device.Info.InstanceGuid.ToString("D"));
+            result = (slot, saveProfile);
             dialog.DialogResult = true;
         }
         edit.Click += (_, _) => InDialog(() =>
         {
             if (slots.SelectedItem is not Slot slot || devices.SelectedItem is not CustomDetected device) return;
-            var saved = CustomHardwareDevice.Read(profile,slot);
+            var saved = CustomHardwareDevice.Read(draft,slot);
             var detected = DetectCustomInputs(device.Device).Select(row => saved?.Inputs.FirstOrDefault(prior =>
                 prior.Input.Kind == row.Input.Kind && prior.Input.Value == row.Input.Value) ?? row).ToArray();
             if (detected.Length == 0) throw new InvalidDataException("Windows reported no supported inputs for this device.");
             var wizard = new CustomHardwareWizard(saved?.Name ?? device.Device.Info.ProductName.Trim(), detected,
-                saved?.Image() as BitmapSource, device.Device.Info.InstanceGuid) { Owner = dialog };
+                saved?.Image() as BitmapSource, device.Device.Info.InstanceGuid, allowProfileSave) { Owner = dialog };
             if (wizard.ShowDialog() != true) return;
             string? photo = wizard.PhotoRemoved ? null : wizard.PhotoPath is { Length: > 0 } path ? CustomHardwareDevice.EncodePhoto(path) : saved?.Photo;
-            Accept(slot,device,new CustomHardwareDevice(wizard.ModelName.Trim(),photo,wizard.Inputs.ToArray()));
-            if (wizard.SaveProfile) SaveChangesToProfile(this);
+            Accept(slot,device,new CustomHardwareDevice(wizard.ModelName.Trim(),photo,wizard.Inputs.ToArray()),wizard.SaveProfile);
         });
         import.Click += (_, _) => InDialog(() =>
         {
@@ -207,15 +205,15 @@ public partial class MainWindow
         });
         export.Click += (_, _) => InDialog(() =>
         {
-            if (slots.SelectedItem is not Slot slot || CustomHardwareDevice.Read(profile,slot) is not { } layout) return;
+            if (slots.SelectedItem is not Slot slot || CustomHardwareDevice.Read(draft,slot) is not { } layout) return;
             var picker = new SaveFileDialog { Filter = "SE2 device layout (*.se2device)|*.se2device", FileName = "Custom device", DefaultExt = ".se2device" };
             if (picker.ShowDialog(dialog) != true) return;
             File.WriteAllText(picker.FileName,JsonSerializer.Serialize(layout,new JsonSerializerOptions { WriteIndented = true }));
             status.Text = "Layout exported. It includes the optional photo and input labels and positions.";
         });
         Update();
-        dialog.ShowDialog();
-    });
+        return dialog.ShowDialog() == true ? result : null;
+    }
 
     private static CustomHardwareWizard.InputRow[] DetectCustomInputs(SE2VkbHosas.VkbDevices.Device device)
     {
@@ -250,15 +248,27 @@ public partial class MainWindow
             [new(new("", "Axis", "X"), "Steering axis", .4, .6), new(new("", "Button", "1"), "Lights"),
              new(new("", "Hat", "1"), "POV")]);
         if (!CustomHardwareDevice.Valid(definition)) throw new InvalidDataException("The sample custom layout was rejected.");
-        definition.Store(profile,slot);
-        profile.SetHardware(slot,slot.Type,CustomHardwareDevice.Brand,definition.Name,"test device");
+        var draft = Profile.ForImport(profile);
+        definition.Store(draft,slot);
+        draft.SetHardware(slot,slot.Type,CustomHardwareDevice.Brand,definition.Name,"test device");
+        if (CustomHardwareDevice.Read(profile,slot) != null || profile.DeviceSelector(slot.Id) == "test device")
+            throw new InvalidDataException("The custom hardware draft changed the profile before Save.");
+        profile.CopyHardwareFrom(draft);
+        var imported = Profile.ForImport(profile);
+        if (CustomHardwareDevice.Read(imported,slot)?.Name != definition.Name)
+            throw new InvalidDataException("The import draft lost the custom layout.");
+        (definition with { Name = "Edited layout" }).Store(imported,slot);
+        if (CustomHardwareDevice.Read(imported,slot)?.Name != "Edited layout" ||
+            CustomHardwareDevice.Read(profile,slot)?.Name != definition.Name)
+            throw new InvalidDataException("Custom hardware layouts leaked between profiles.");
         var path = Path.GetTempFileName();
         try
         {
             profile.Save(path);
             var reloaded = Profile.Open(path);
             var restored = CustomHardwareDevice.Read(reloaded,slot);
-            if (restored?.Points(slot.Id,true) is not [ { X: .4, Y: .6, Label: "Steering axis" } ] ||
+            if (restored?.Name != definition.Name || reloaded.HardwareFor(slot).Model != definition.Name ||
+                restored.Points(slot.Id,true) is not [ { X: .4, Y: .6, Label: "Steering axis" } ] ||
                 restored.Points(slot.Id,false) is not [_, { Known.Kind: "Button" }, { Hat: HatLayout.EightWay }] ||
                 reloaded.DeviceSelector(slot.Id) != "test device")
                 throw new InvalidDataException("The custom layout or device pairing was lost on save.");

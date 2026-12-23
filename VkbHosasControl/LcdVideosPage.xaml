@@ -56,7 +56,7 @@
       <StackPanel DockPanel.Dock="Bottom" Margin="0,7,0,0">
        <DockPanel>
         <TextBlock x:Name="Time" DockPanel.Dock="Right" Text="00:00 / 00:00" Margin="8,0,0,0" VerticalAlignment="Center"/>
-        <Slider x:Name="Seek" ValueChanged="Scrub" IsMoveToPointEnabled="True"/>
+        <Slider x:Name="Seek" AutomationProperties.Name="Video position" ValueChanged="Scrub" IsMoveToPointEnabled="True"/>
        </DockPanel>
        <WrapPanel Margin="0,6,0,8">
         <Button x:Name="Play" Click="TogglePlay" Content="Play" MinWidth="66"/>
@@ -73,7 +73,7 @@
        </WrapPanel>
        <DockPanel><TextBlock Text="Start cue" VerticalAlignment="Center" Margin="0,0,8,0"/><ComboBox x:Name="Sound" DisplayMemberPath="Name"/></DockPanel>
        <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,6,0,6" Foreground="{StaticResource Muted}" Text="Loops up to 4 seconds from the playhead. Choose 24 fps for smooth motion. The optional sound block plays its own cue once."/>
-       <Button x:Name="Apply" Content="Apply loop to LCD" Click="ApplyClip" Background="#175977"/>
+       <Button x:Name="Apply" Content="Apply Loop to LCD" Click="ApplyClip" Background="#175977"/>
       </StackPanel>
       <Grid Background="#08111C" MinHeight="76"><Image x:Name="Preview" Stretch="Uniform"/><TextBlock x:Name="Placeholder" Text="Select a video to preview" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{StaticResource Muted}"/></Grid>
      </DockPanel>

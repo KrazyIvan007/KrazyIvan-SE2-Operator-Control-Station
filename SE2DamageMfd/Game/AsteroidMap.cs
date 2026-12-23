@@ -47,7 +47,7 @@ internal sealed class AsteroidMap
 {
     // Copy at most one small density field per update. The worker handles
     // only managed samples. Never pass game storage to a background thread.
-    private sealed record Deposit(Vector3D Position, string Name);
+    private sealed record Deposit(Vector3D Position, string Name, float OreFraction);
     private sealed record Mesh(AsteroidSurface[] Levels, Deposit[] Hints, long Updated);
     private string?[]? oreNames;
     private readonly Dictionary<DEntity,Mesh> cache = new();
@@ -153,7 +153,7 @@ internal sealed class AsteroidMap
             {
                 if (!InRange(hint.Position)) continue;
                 var at=project(hint.Position);
-                targets.Add(new(at.X,at.Y,at.Elevation,"Ore","Sample",hint.Name,$"rock/{result.Count}"));
+                targets.Add(new(at.X,at.Y,at.Elevation,"Ore","Sample",hint.Name,$"rock/{result.Count}",hint.OreFraction));
             }
             // Anchor the marker on the approach side of the highest-detail
             // surface, independent of the displayed LOD or later pilot motion.
@@ -202,7 +202,7 @@ internal sealed class AsteroidMap
                 for (int i=0;i<levelMesh.Points.Length;i++)
                     levelMesh.Points[i]=World(levelMesh.Points[i]);
             var hints=materials==null ? [] : AsteroidSurface.FindDeposits(samples,materials,cells,names)
-                .Select(d=>new Deposit(World(d.Position),d.Name)).ToArray();
+                .Select(d=>new Deposit(World(d.Position),d.Name,d.OreFraction)).ToArray();
             return new Mesh(levels,hints,now);
         });
     }
@@ -233,7 +233,7 @@ internal sealed class AsteroidMap
         return [];
     }
 
-    private static byte[] Sample(LoadedAsteroid rock, Vector3I cells, int level,byte[]? materials)
+    internal static byte[] Sample(LoadedAsteroid rock, Vector3I cells, int level,byte[]? materials)
     {
         var flags=materials==null ? StorageDataTypeFlags.Content : StorageDataTypeFlags.ContentAndMaterial;
         using var buffer = StorageData.Create(cells, flags, "OCS asteroid relief");

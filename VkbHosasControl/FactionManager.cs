@@ -51,6 +51,13 @@ internal sealed partial class MfdCoordinator
     {
         if (factionPage==null || personalNotes==null || Environment.TickCount64<nextNotebookCheck) return;
         nextNotebookCheck=Environment.TickCount64+700;
+        var view=CurrentFaction(world);
+        personalNotes.UpdateRecipients(view);
+        factionPage.UpdateShared(view);
+    }
+
+    private FactionView? CurrentFaction(string world)
+    {
         FactionView? view=null;
         if (connectedTelemetryProcess is int pid && Guid.TryParse(world,out var save) && save!=Guid.Empty)
         {
@@ -66,8 +73,7 @@ internal sealed partial class MfdCoordinator
             }
             catch(Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
         }
-        personalNotes.UpdateRecipients(view);
-        factionPage.UpdateShared(view);
+        return view;
     }
 }
 

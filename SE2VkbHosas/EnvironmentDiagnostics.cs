@@ -6,6 +6,7 @@ internal static class EnvironmentDiagnostics
 {
     internal static void Write(Action<string> log)
     {
+        if (!OperatingSystem.IsWindows()) return;
         try
         {
             using var os = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");

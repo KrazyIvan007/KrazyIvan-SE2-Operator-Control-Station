@@ -95,6 +95,8 @@ internal static class Catalog
         new("Simucube","ActivePedal","Pedals",""),
         new("MOZA","mBooster Active Pedal","Pedals",""),
         new("MOZA","SR-P Lite Pedals","Pedals","MozaLite"),
+        new("Azeron","Cyborg I (1)","Keypad","AzeronCyborg1"),
+        new("Azeron","Cyborg II (2)","Keypad","AzeronCyborg2"),
         new("Elgato","Stream Deck (keyboard hotkeys)","Panel","keyboard"),
         new("Generic","Xbox / PC controller","Game controller","XboxPC"),
         new("Generic","Windows DirectInput controller","Game controller","DirectInput"),
@@ -106,6 +108,6 @@ internal static class Catalog
         new("Sony","DualShock 4","Game controller","DS4"),
         new("Sony","DualSense","Game controller","DualSense")
     ];
-    public static readonly string[] Types = ["Stick","Throttle","Pedals","Steering wheel","Panel","Game controller"];
+    public static readonly string[] Types = ["Stick","Throttle","Pedals","Steering wheel","Panel","Game controller","Keypad"];
 }
 

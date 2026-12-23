@@ -12,8 +12,8 @@ internal sealed partial class GridControlPanelWindow
     private sealed record RemoteChoice(string Id, string Name);
     private sealed record RemoteSnapshot(int ProcessId, long Sample, string? SeatId, RemoteChoice[] Choices, Report? Panel, string? Status = null);
     private readonly TabControl managementTabs;
-    private const int RemoteTabIndex = 3;
-    private bool OnRemotePage => managementTabs.SelectedIndex == RemoteTabIndex;
+    private const int RemotePageId = 3;
+    private bool OnRemotePage => gridPagesById[RemotePageId].IsSelected;
     private readonly StackPanel remoteHeader = new() { Visibility = Visibility.Collapsed };
     private readonly ComboBox remotePicker = new() { MaxDropDownHeight = 320, MinHeight = 32 };
     private readonly TextBlock remoteHint = new() { TextWrapping = TextWrapping.Wrap, Foreground = Muted, Margin = new Thickness(0, 6, 0, 8) };
@@ -56,13 +56,15 @@ internal sealed partial class GridControlPanelWindow
             {
                 w.managementTabs.SelectedIndex = tab;
                 w.UpdateLayout();
-                if (!((TabItem)w.managementTabs.Items[RemoteTabIndex]).IsVisible || w.RemotePanelVisible || w.remoteTimer.IsEnabled)
+                if (!w.gridPagesById[RemotePageId].IsVisible || w.RemotePanelVisible || w.remoteTimer.IsEnabled)
                     throw new InvalidDataException("Remote navigation or telemetry demand failed.");
             }
             if (!RemoteGridFeature.Available)
             {
-                var tab = (TabItem)w.managementTabs.Items[RemoteTabIndex];
-                w.RestoreView(new GridManagementView { Tab = RemoteTabIndex });
+                var tab = w.gridPagesById[RemotePageId];
+                if (w.managementTabs.Items[w.managementTabs.Items.Count - 1] != tab)
+                    throw new InvalidDataException("Disabled remote access should follow all available grid tools.");
+                w.RestoreView(new GridManagementView { Tab = RemotePageId });
                 if (tab.IsEnabled || tab.Header is not StackPanel label ||
                     !label.Children.OfType<TextBlock>().Any(t => t.Text == "(Coming Soon)" && t.Foreground == Brushes.Yellow) ||
                     w.managementTabs.SelectedIndex != 0 || w.RemotePanelVisible || w.remoteTimer.IsEnabled ||
@@ -70,7 +72,7 @@ internal sealed partial class GridControlPanelWindow
                     throw new InvalidDataException("Remote placeholder or saved tab fallback failed.");
                 return;
             }
-            w.managementTabs.SelectedIndex = RemoteTabIndex;
+            w.managementTabs.SelectedItem = w.gridPagesById[RemotePageId];
             w.UpdateLayout();
             if (!w.remotePicker.IsVisible || !w.remoteTimer.IsEnabled || w.report != null)
                 throw new InvalidDataException("Remote page did not open with an empty Control Panel.");

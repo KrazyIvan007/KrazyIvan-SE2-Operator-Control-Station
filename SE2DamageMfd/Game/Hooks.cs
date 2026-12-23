@@ -80,10 +80,6 @@ internal static partial class Hooks
         bool FpsRadarHideSeated = true, bool RemotePanelVisible = false,
         string? RemoteGridId = null, string? RemoteSeatId = null, int GroundRadarHz = 20,
         string? RadarContext = null, Ocs.Lcd.LcdRadarView[]? LcdRadars = null, string? RadarProfile = null);
-#if SE2_PLAYTEST
-    private sealed class ClientWorld { internal readonly Guid Id = Guid.NewGuid(); }
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ClientWorld> ClientWorlds = new();
-#endif
     private static string? _radarProfile;
     private static readonly MotionOptions Inactive = new(0, 0, 0, 0, Pages: []);
     private static MotionOptions _rates = Inactive;
@@ -187,6 +183,7 @@ internal static partial class Hooks
         });
         DeclareFpsHitIndicator();
         NativeLcdImages.Declare();
+        LocalAudio.Declare();
     }
 
     private static void Enter(CockpitInputHandlerComponent __instance) => Volatile.Write(ref _pilot, __instance);
@@ -209,7 +206,12 @@ internal static partial class Hooks
     public static void Tick() => _main?.Run(() =>
     {
         long now = Environment.TickCount64;
+#if !SE2_PLAYTEST
+        LocalAudio.Tick(now);
+        ProjectProjection.Tick(now,Telemetry);
+#endif
         MediaFeed.Poll(now, NativeLcdImages.RefreshImages);
+        PlayerToolbars.Tick(Telemetry, now);
         if (!OptionsFeed.Poll(now, ReadOptions))
         {
             _holdingDisplay = false;
@@ -446,6 +448,7 @@ internal static partial class Hooks
                 TopoContacts().Concat(_groundSignals), GridHelper.GetGridId(seat.Grid.Data), scanFraction);
             sample = sample with
             {
+                ShipModel = GroundRadar.CaptureShip(seat, storage, now),
                 InSafeZone = GroundRadarTelemetry.IsFullyInSafeZone(seat.Grid),
                 Flight = ReadGroundFlight(seat.Grid, storage, transform.Orientation,
                     sample.Altitude ?? _radarMotion?.Report.AltitudeAgl)
@@ -478,9 +481,10 @@ internal static partial class Hooks
                 bool automatic = pair?.InRange(recentlyInRange ? exitRange : range) == true;
                 if (automatic)
                     _lastDockingInRange = now;
-                if (automatic || lcdManual || _rates.GroundRadar && _rates.GroundRadarManualDocking)
+                bool manual = lcdManual || _rates.GroundRadar && _rates.GroundRadarManualDocking;
+                if (automatic || manual)
                 {
-                    sample = sample with { Docking = GroundRadar.CaptureDocking(seat, range, automatic ? pair : null, automatic, scanFraction) };
+                    sample = sample with { Docking = GroundRadar.CaptureDocking(seat, range, automatic ? pair : null, automatic, scanFraction, sample, manual) };
                 }
             }
             _lastTopo = sample;
@@ -631,10 +635,13 @@ internal static partial class Hooks
         var worldId = save?.PersistentID ?? Guid.Empty;
 #if SE2_PLAYTEST
         // Never reuse a missing world identifier across unrelated servers.
-        if (worldId == Guid.Empty && Sessions.Client is { } clientSession)
-            worldId = ClientWorlds.GetValue(clientSession, static _ => new()).Id;
+        worldId=Sessions.WorldKey(worldId);
 #endif
         long phaseStarted = Stopwatch.GetTimestamp();
+        try { GridMotionControl.Maintain(worldId,occupiedSeat==null ? -1 : GridHelper.GetGridId(occupiedSeat.Grid.Data)); }
+        catch (Exception error) { Log.Write($"Grid motion preferences unavailable: {error.Message}"); }
+        LocalAudio.Session(worldId, _radarProfile);
+        ProjectRecipes.ReadOnce(worldId,Telemetry);
         try { CargoManager.Tick(worldId); }
         catch (Exception error) { Log.Write($"Cargo sorting: {error.Message}"); }
         timing.Cargo = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
@@ -651,13 +658,25 @@ internal static partial class Hooks
         phaseStarted = Stopwatch.GetTimestamp();
         var gridFrame = grid == null ? Tracker.Empty("Enter a cockpit") :
             ReadGrid(grid, cockpit!, worldId, ReferenceEquals(cockpit, occupiedSeat), pages);
+#if SE2_PLAYTEST
+        bool guestInventory = Sessions.Server == null && (pages?.Contains("Cargo")==true || pages?.Contains("Mining")==true);
+        if (GuestCargo.Poll(guestInventory ? occupiedSeat : null) is { } shared)
+            gridFrame = gridFrame with { Cargo=shared };
+#endif
         timing.Grid = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         phaseStarted = Stopwatch.GetTimestamp();
         Frame frame = gridFrame with
         {
             SeatOccupied = occupiedSeat != null,
+#if SE2_PLAYTEST
+            PlaytestDockingHost = occupiedSeat != null && PlaytestDocking.IsHost(),
+            GuestFlight = Sessions.Server==null,
+            FlightMembers = occupiedSeat!=null && pages?.Contains("Autopilot")==true
+                ? PlaytestRendezvous.List(occupiedSeat) : [],
+#endif
             WorldId = worldId == Guid.Empty ? null : worldId.ToString("N"),
             Player = player,
+            ToolbarSession = PlayerToolbars.Token,
             Gps = GpsTelemetry.Capture(worldId, Telemetry, TryRadarPose(cockpit?.Entity,out var cockpitPose) ? cockpitPose : null)
         };
         if (occupiedSeat != null && (_rates.GroundRadar || pages?.Contains("LCD Radar") == true))
@@ -674,6 +693,9 @@ internal static partial class Hooks
             try { frame = frame with { CockpitStreams = CockpitStreams.Update(frame, occupiedSeat, _landingSource?.Storage, Telemetry, _radarProfile) }; }
             catch (Exception error) { LogCockpitError(error); }
         }
+        // Linked native notes keep updating even if the player is on foot or on another grid.
+        try { frame = frame with { NoteBoards = CockpitStreams.RefreshNotes(frame, _radarProfile) }; }
+        catch (Exception error) { LogCockpitError(error); }
         timing.Cockpit = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         if (Interlocked.Exchange(ref _publishing, 1) != 0)
             return;
@@ -774,7 +796,8 @@ internal static partial class Hooks
             seat != null ? false : character != null ? true : null, sector ?? radar?.Sector,
             location.Planet ?? radar?.Planet, location.InGravity ?? radar?.InGravity, saveName, save?.WorldType, missionStatus,
             character?.TryGet<CharacterLifeComponent>()?.IsAlive, objectives,
-            position is { } pointPosition ? new WorldPosition(pointPosition.X, pointPosition.Y, pointPosition.Z) : null);
+            position is { } pointPosition ? new WorldPosition(pointPosition.X, pointPosition.Y, pointPosition.Z) : null)
+            { AltitudeAgl = location.Altitude, Vitals=_rates.Pages?.Contains("Player vitals")==true ? SuitReadings(character,seat) : null };
     }
 
     private static string? GridKey(CubeGridComponent? grid, Guid worldId) =>
@@ -785,6 +808,27 @@ internal static partial class Hooks
     {
         var cell = seat.AABB.Min;
         return gridId == null ? null : $"{gridId}/{cell.X},{cell.Y},{cell.Z}";
+    }
+
+    private static (string? Grid, long Time, Vector3D Velocity) lastLcdMotion;
+    private static (double? Speed, double? Acceleration) LcdMotion(CubeGridComponent grid, BlockOctreeComponent? storage,
+        string? key, bool requested)
+    {
+        if (!requested || (!grid.Data.TryGet<RigidBodyData>(out var body) &&
+            (storage == null || !storage.Entity.Data.TryGet<RigidBodyData>(out body))))
+        {
+            lastLcdMotion = default;
+            return default;
+        }
+        var velocity = new Vector3D(body.LinearVelocity);
+        double speed = velocity.Length();
+        if (!double.IsFinite(speed)) { lastLcdMotion = default; return default; }
+        var prior = lastLcdMotion;
+        long now = Environment.TickCount64;
+        lastLcdMotion = (key, now, velocity);
+        double dt = (now - prior.Time) / 1000d;
+        return (speed, key != null && key == prior.Grid && dt is >= .01 and <= 2
+            ? (velocity - prior.Velocity).Length() / dt : null);
     }
 
     private static Frame ReadGrid(CubeGridComponent grid, CubeBlockComponent cockpit, Guid worldId, bool seatOccupied,
@@ -841,7 +885,8 @@ internal static partial class Hooks
         var serverGrid = serverBlocks?.Entity.TryGet<CubeGridComponent>();
         var assembly = (readPower || pages?.Contains("LCD Cargo") == true) && serverGrid != null
             ? MechanicalGridScope.Collect(serverGrid) : [];
-        var cargo = ReadCargo(serverBlocks, assembly, inventory, systemsPage || readPower, readPower,
+        var lcdBlocks = seatOccupied ? LcdBlockReadings.Create(pages) : null;
+        var cargo = ReadCargo(serverBlocks, assembly, inventory, systemsPage || readPower, readPower, lcdBlocks, worldId,
             out var systems, out var energy, out var power);
         RadarReport? radar = null;
         TargetReport? target = null;
@@ -863,23 +908,26 @@ internal static partial class Hooks
         else if (radarPage || combat || ground)
             radar = ReadRadar(grid, cockpit, ContactTelemetry.LockedTarget(grid), out target, simulationGrid: serverBlocks);
         var details = systemsPage || combat || mining ? DetailTelemetry.Capture(grid, serverBlocks, energy.Battery, energy.BatteryMax,
-            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl, systemsPage, combat, mining) : null;
+            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl, systemsPage, combat, mining, lcdBlocks) : null;
         int id = GridHelper.GetGridId(grid.Data);
         string? gridId = GridKey(grid, worldId);
         if (seatOccupied && gridId != null)
             _landingSource = (grid, serverBlocks, gridId);
         string? seatId = SeatKey(cockpit, gridId);
+        var motion = LcdMotion(grid, serverBlocks, gridId, seatOccupied && pages?.Contains("LCD Motion") == true);
         var systemRows = systemsPage ? systems.Concat(ContactTelemetry.FlightStatus(grid, serverBlocks, cockpit)).ToArray() : [];
         string ship = grid.DisplayName.ToString();
         var baseline = damage ? Tracker.Update(ship, samples, thrust, cargo, radar, systemRows)
             : Tracker.Empty(scanIncomplete ? "Grid exceeds scan budget" : "") with
-                { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows };
+                { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows,
+                    HullCells = boost ? Tracker.Hull(samples, false) : null };
         return baseline with
         {
+            SpeedLimitEnabled = grid.Entity.TryGet<GridSpeedLimitComponent>()?.SpeedLimitEnabled,
             Details = details, GridId = gridId, SeatId = seatId, Target = target,
             TargetTelemetryAvailable = combat && ContactTelemetry.TargetAvailable(grid),
             Connected = Wants("Connected Grids") ? ConnectedTelemetry.Capture(serverGrid) : null,
-            Power = power,
+            Power = power, LcdBlocks = lcdBlocks, LcdSpeed = motion.Speed, LcdAcceleration = motion.Acceleration,
             ControlPanel = management && seatOccupied && _rates.RemoteGridId == null
                 ? ControlPanelTelemetry.Capture(assembly, gridId, seatId, Telemetry) : null,
             CargoManager = management && seatOccupied ? ReadCargoManager(assembly, gridId) : null,
@@ -933,7 +981,7 @@ internal static partial class Hooks
     }
 
     private static CargoReport ReadCargo(BlockOctreeComponent? storage, CubeGridComponent[] assembly, bool inventoryRequested,
-        bool systemsRequested, bool powerRequested, out SystemStatus[] systems,
+        bool systemsRequested, bool powerRequested, LcdBlockReadings? lcdBlocks, Guid worldId, out SystemStatus[] systems,
         out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy, out PowerStorage? power)
     {
         systems = [new("Local systems", "Unavailable", null)];
@@ -941,7 +989,7 @@ internal static partial class Hooks
         power = null;
         if (!inventoryRequested && !systemsRequested) return new("", 0, 0, []);
         if (storage == null)
-            return new(Sessions.Server == null ? "Waiting for local simulation" : "Waiting for the matching ship on the local simulation",
+            return new(Sessions.Server == null ? "Multiplayer cargo requires an occupied seat and an active inventory feed" : "Waiting for the matching ship on the local simulation",
                 0, 0, []);
 
         var started = Stopwatch.GetTimestamp();
@@ -978,6 +1026,7 @@ internal static partial class Hooks
                     false);
             }
 
+            lcdBlocks?.Equipment(block, onSeatedGrid);
             bool thruster = false, light = false;
             bool working = block is FunctionalBlockComponent { Working: true };
             string? kind = null;
@@ -990,9 +1039,18 @@ internal static partial class Hooks
                     thruster = true;
                 if (component is LightComponent)
                     light = true;
+                if (lcdBlocks != null)
+                {
+                    if (component is ConnectorComponent connector)
+                        lcdBlocks.Status("Connectors", block, onSeatedGrid, connector.IsConnected ? "Locked" : "Unlocked");
+                    if (component is MagneticBlockComponent gear)
+                        lcdBlocks.Status("Landing gear", block, onSeatedGrid, gear.IsLocked ? "Locked" :
+                            gear.ReadyToLockEntity != null ? "Ready to lock" : "Unlocked");
+                }
                 if (component is DoorComponent door)
                 {
                     doors++;
+                    lcdBlocks?.Status("Open doors", block, onSeatedGrid, door.DoorState.ToString());
                     switch (door.DoorState.ToString())
                     {
                         case "Open": openDoors++; break;
@@ -1012,6 +1070,7 @@ internal static partial class Hooks
                         battery += (double)store.CurrentChargeValue;
                         batteryMax += (double)store.MaxChargeValue;
                         batteryFlow = AccumulateFlow(batteryFlow, store);
+                        lcdBlocks?.Store("Battery", block, onSeatedGrid, store);
                         batteryNodes.Add(store.ResourceEntity);
                     }
                     if (store.ResourceType.Guid == hydrogen && IsHydrogenTank(block))
@@ -1019,6 +1078,7 @@ internal static partial class Hooks
                         fuel += (double)store.CurrentChargeValue;
                         fuelMax += (double)store.MaxChargeValue;
                         hydrogenFlow = AccumulateFlow(hydrogenFlow, store);
+                        lcdBlocks?.Store("Hydrogen", block, onSeatedGrid, store);
                     }
                     if (DefinitionKey(block).Contains("oxygentank") && store.ResourceType.Guid != electrical &&
                         store.ResourceType.Guid != hydrogen)
@@ -1026,10 +1086,14 @@ internal static partial class Hooks
                         oxygen += (double)store.CurrentChargeValue;
                         oxygenMax += (double)store.MaxChargeValue;
                         oxygenFlow = AccumulateFlow(oxygenFlow, store);
+                        lcdBlocks?.Store("Oxygen", block, onSeatedGrid, store);
                     }
                 }
-                if (!onSeatedGrid || !inventoryRequested || component is not InventoryComponent inventory)
-                    continue;
+                if (!onSeatedGrid || component is not InventoryComponent inventory) continue;
+                if (lcdBlocks?.EstimateItems == true) lcdBlocks.ItemCapacity(block, inventory);
+                if (lcdBlocks?.AllInventories == true)
+                    lcdBlocks.Inventory(block, (double)inventory.Mass.Current, (double)inventory.Mass.Max);
+                if (!inventoryRequested) continue;
                 if (!classified)
                 {
                     kind = InventoryKind(block);
@@ -1059,6 +1123,7 @@ internal static partial class Hooks
                     if (definition.Type == ItemTypes.Ore)
                         ore[definition] = ore.GetValueOrDefault(definition) + amount * (double)definition.MassPerUnit;
                 }
+                if (inTotals) lcdBlocks?.Cargo(block, kind, current, max, inventory, inventoryIndex,worldId);
                 var cell = block.AABB.Min;
                 containers.Add(new(block.Definition.LocalizableBlockTypeDisplayName.EvaluateText(),
                     $"{cell.X}, {cell.Y}, {cell.Z} / {++inventoryIndex}", current, max, items.ToArray(), kind, inTotals));
@@ -1067,19 +1132,33 @@ internal static partial class Hooks
             {
                 thrusters++;
                 if (working) workingThrusters++;
+                lcdBlocks?.Status("Thrusters", block, onSeatedGrid, working ? "Working" : "Offline");
             }
             if (light)
             {
                 lights++;
                 if (working) workingLights++;
+                lcdBlocks?.Status("Lights", block, onSeatedGrid, working ? "Working" : "Offline");
             }
         }
 
+        if (lcdBlocks != null && storage.Entity.TryGet<CubeGridComponent>() is { } mainGrid)
+        {
+            lcdBlocks.Finish(mainGrid,started);
+            lcdBlocks.Complete = true;
+        }
         energy = (battery, batteryMax, fuel, fuelMax);
         if (powerRequested)
         {
             var electricalBlocks = new HashSet<DEntityContext>();
-            var electricalPower = ConnectedTelemetry.ReadAssemblyElectricalPower(assembly, batteryNodes, batteryFlow.FlowUnit, electricalBlocks);
+            var electricalPower = ConnectedTelemetry.ReadAssemblyElectricalPower(assembly, batteryNodes, batteryFlow.FlowUnit, electricalBlocks, lcdBlocks?.Consumers);
+            if (lcdBlocks?.Consumers is { } consumers && electricalPower != null)
+            {
+                lcdBlocks.PowerRows(electricalPower.Unit,batteryFlow,battery);
+                lcdBlocks.SetPowerLeaders(consumers.Where(p => p.Value.Input > 0 && resourceBlocks.ContainsKey(p.Key) && lcdBlocks.CanShowLoad(p.Key))
+                    .OrderByDescending(p => p.Value.Input).ThenBy(p => resourceBlocks[p.Key].Name).Take(5)
+                    .Select(p => (resourceBlocks[p.Key].Name, p.Value.Input)), electricalPower.Unit);
+            }
             var byGrid = resourceBlocks.Where(pair => pair.Value.StoresResource || electricalBlocks.Contains(pair.Key))
                 .Select(pair => pair.Value).ToLookup(block => block.Grid, block => block.Name);
             power = new(Environment.TickCount64,

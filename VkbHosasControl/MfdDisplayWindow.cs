@@ -38,8 +38,9 @@ internal sealed class MfdDisplaySettings
     public bool TopoDockingView { get; set; } = true;
     public bool TopoManualDocking { get; set; }
     public DockingCameraView? DockingCamera { get; set; }
-    // Keep a live LCD's camera while its source MFD is hidden. Never write this to a seat template.
-    internal bool ManualDockingActive { get; set; }
+    // A manual session stays on for this display and seat until the pilot exits it.
+    public bool ManualDockingActive { get; set; }
+    // The live camera is transient. Only the explicitly saved view belongs in a template.
     internal DockingCameraView? LiveDockingCamera { get; set; }
     public string TargetReadout { get; set; } = "Crosshair";
     public int TargetAngle { get; set; } = 30;
@@ -92,6 +93,7 @@ internal sealed partial class MfdDisplayWindow : Window
     private readonly MfdBezel bezel = new();
     private readonly Border screen = new() { BorderThickness = new Thickness(1), BorderBrush = Line, Background = Shell };
     private JsonElement? frame;
+    internal bool PlayTestSession => Bool(frame,"MultiplayerPlaytest")==true;
     private string connection = "";
     private string? lastPageKey;
     private string? lastDamageSeat;
@@ -128,6 +130,7 @@ internal sealed partial class MfdDisplayWindow : Window
         settings.TargetAngle = Math.Clamp(settings.TargetAngle, 5, 45);
         if (!RadarRanges.Contains(settings.RadarZoom)) settings.RadarZoom = RadarRanges[^1];
         Title = $"SE2 Flight MFD {number}";
+        MfdMouseGuard.Attach(this);
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
         ShowActivated = false;
@@ -303,7 +306,7 @@ internal sealed partial class MfdDisplayWindow : Window
     }
 
     private void ScrollHorizontalTabs(int direction) =>
-        horizontalTabs.ScrollToHorizontalOffset(horizontalTabs.HorizontalOffset + direction * 2 * MinHorizontalTabWidth);
+        horizontalTabs.ScrollToHorizontalOffset(horizontalTabs.HorizontalOffset + direction * 2 * horizontalButtons.Width / Pages.Length);
 
     private void RefreshHorizontalScroll()
     {
@@ -313,7 +316,10 @@ internal sealed partial class MfdDisplayWindow : Window
         tabsLeft.IsEnabled = horizontalTabs.HorizontalOffset > 0.5;
         tabsRight.IsEnabled = horizontalTabs.HorizontalOffset + 0.5 < horizontalTabs.ScrollableWidth;
         var viewport = double.IsFinite(horizontalTabs.ViewportWidth) ? horizontalTabs.ViewportWidth : 0;
-        var width = Math.Max(horizontalButtons.MinWidth, viewport);
+        // Show a whole number of buttons between the two navigation arrows.
+        double minTab=horizontalButtons.MinWidth/Pages.Length;
+        int visible=Math.Clamp((int)Math.Floor((viewport+.01)/minTab),1,Pages.Length);
+        var width = Math.Max(horizontalButtons.MinWidth, viewport*Pages.Length/visible);
         if (horizontalButtons.Width != width) horizontalButtons.Width = width;
     }
 
@@ -353,7 +359,7 @@ internal sealed partial class MfdDisplayWindow : Window
             button.Margin = side ? new Thickness(0, 0, 0, 1) : new Thickness(1);
             var label = (TextBlock)button.Content;
             label.Text = ButtonTitle(Pages[i]);
-            label.TextWrapping = side ? TextWrapping.WrapWithOverflow : TextWrapping.Wrap;
+            label.TextWrapping = TextWrapping.WrapWithOverflow;
             button.ToolTip = PageTitle(Pages[i]);
             target.Children.Add(button);
         }
@@ -672,7 +678,7 @@ internal sealed partial class MfdDisplayWindow : Window
                     connectionText.Text="Holding last damage scan";
                     break;
                 }
-                if (IsNew("Damage",snapshot,"Top","Side","Damaged","Missing","Blocks","Damage","SeatId"))
+                if (IsNew("Damage",snapshot,"Top","Side","Damaged","Missing","Blocks","Damage","SeatId","GridId","HullCells"))
                     pageContent.Content=Damage(snapshot);
                 break;
             case "Cargo":
@@ -692,7 +698,7 @@ internal sealed partial class MfdDisplayWindow : Window
                     pageContent.Content=ConnectedGrids(snapshot);
                 break;
             case "Systems":
-                if (IsNew("Systems",snapshot,"Systems","Thrust","Details","GridId","Ship"))
+                if (IsNew("Systems",snapshot,"Systems","SpeedLimitEnabled","Thrust","Details","GridId","Ship"))
                     pageContent.Content=Systems(snapshot);
                 break;
         }
@@ -716,20 +722,30 @@ internal sealed partial class MfdDisplayWindow : Window
 
     private UIElement Damage(JsonElement data)
     {
-        var body=new StackPanel();
-        Add(body,$"{Number(data,"Damaged"):0} DAMAGED  /  {Number(data,"Missing"):0} RECENTLY MISSING  /  {Number(data,"Blocks"):0} PRESENT",Ink);
-        var silhouettes=new UniformGrid { Rows=1,Margin=new Thickness(0,2,0,6) };
-        silhouettes.Children.Add(Silhouette("TOP VIEW",Member(data,"Top")));
-        silhouettes.Children.Add(Silhouette("SIDE VIEW",Member(data,"Side")));
-        body.Children.Add(silhouettes);
+        var body=damageBody;
+        bool solid = (damageViews ??= new HullViews()).Update(data);
+        KeepViews(body,solid ? damageViews : null);
+        body.Children.Insert(0,Label($"{Number(data,"Damaged"):0} DAMAGED  /  {Number(data,"Missing"):0} RECENTLY MISSING  /  {Number(data,"Blocks"):0} PRESENT",Ink,13));
+        if (solid)
+        {
+            if (damageViews.Parent == null) body.Children.Add(damageViews);
+        }
+        else
+        {
+            // Older game plug-ins only send projected rows.
+            var silhouettes=new UniformGrid { Rows=1,Margin=new Thickness(0,2,0,6) };
+            silhouettes.Children.Add(Silhouette("TOP VIEW",Member(data,"Top")));
+            silhouettes.Children.Add(Silhouette("SIDE VIEW",Member(data,"Side")));
+            body.Children.Add(silhouettes);
+        }
         var legend=new WrapPanel();
-        foreach(var (text,color) in new[]{("Intact",Intact),("Damaged",Amber),("Recently missing",Red)})
+        foreach(var (text,color) in new[]{("Intact",Muted),("Damaged",Amber),("Recently missing",Red)})
             legend.Children.Add(new TextBlock { Text=text,Foreground=color, Margin=new Thickness(0,0,15,6) });
         body.Children.Add(legend);
         var details=Items(Member(data,"Damage")).ToArray();
         if (details.Length==0) Add(body,"No damaged blocks reported",Muted);
         foreach (var detail in details) Add(body,Text(detail),Amber);
-        return StatePanel("Damage","DAMAGE / GRID INTEGRITY",body);
+        return damagePanel ??= StatePanel("Damage","DAMAGE / GRID INTEGRITY",body);
     }
 
     private static UIElement Silhouette(string title, JsonElement? rows, Func<char, Brush?>? colorForCell = null)

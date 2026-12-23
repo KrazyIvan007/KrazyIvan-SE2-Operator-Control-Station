@@ -21,6 +21,7 @@ internal static class PlaytestNotes
     private static long next, nextWarning;
     private static Task<Delivery[]>? work;
     private static FactionPeer? peer;
+    internal static string? HostRoom => peer is { } current && current.Host == current.Me ? current.Room : null;
     private static IPeerToPeerSession? connection;
     private static int maxBytes;
     private static NoteFrames frames=new();

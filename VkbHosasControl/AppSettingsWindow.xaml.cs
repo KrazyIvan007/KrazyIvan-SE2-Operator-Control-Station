@@ -23,6 +23,14 @@ public partial class AppSettingsWindow : Window
         OptimizeRates.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
+    private void ExplainRatesClick(object sender, RoutedEventArgs e)
+    {
+        bool show = RateGuide.Visibility != Visibility.Visible;
+        RateGuide.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ExplainRates.Content = show ? "Hide rate details" : "How rates are calculated";
+        if (show) RateGuide.BringIntoView();
+    }
+
     private async void OptimizeRatesClick(object sender, RoutedEventArgs e)
     {
         ClearRatesClick(sender, e);
@@ -32,11 +40,7 @@ public partial class AppSettingsWindow : Window
         {
             var estimate = await Task.Run(StreamRateEstimate.Detect);
             if (!IsVisible) return;
-            RateHardware.Text = estimate.Hardware;
-            RateResult.Text = $"{estimate.Reason} · {estimate.Percent}% of range · {estimate.Hertz} Hz";
-            PendingStreamRate = estimate.Hertz;
-            RatePreview.Visibility = Visibility.Visible;
-            RatePreview.BringIntoView();
+            ShowEstimate(estimate);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or IOException or
             System.Security.SecurityException or Win32Exception)
@@ -46,17 +50,35 @@ public partial class AppSettingsWindow : Window
         finally { OptimizeRates.IsEnabled = SaveSettings.IsEnabled = true; }
     }
 
+    private void ShowEstimate(StreamRateEstimate estimate)
+    {
+        RateHardware.Text = estimate.Hardware;
+        RateResult.Text = estimate.Summary;
+        ComponentShares.Text = estimate.Breakdown;
+        RateComparison.Text = estimate.Comparison;
+        RateBreakdown.Visibility = Visibility.Visible;
+        PendingStreamRate = estimate.Hertz;
+        RatePreview.Visibility = Visibility.Visible;
+        if (RateGuide.Visibility == Visibility.Visible) RateBreakdown.BringIntoView();
+        else RatePreview.BringIntoView();
+    }
+
     private void ClearRatesClick(object sender, RoutedEventArgs e)
     {
         PendingStreamRate = null;
         RateHardware.Text = "";
-        RatePreview.Visibility = Visibility.Collapsed;
+        RatePreview.Visibility = RateBreakdown.Visibility = Visibility.Collapsed;
     }
 
     internal AppSettingsWindow(int current, Action<int> preview, bool keepGameAudio = false)
     {
         this.preview = preview;
         InitializeComponent();
+        MinimumRate.Text = StreamRateEstimate.MinimumReference;
+        RecommendedRate.Text = StreamRateEstimate.RecommendedReference;
+        RateRule.Text = "OCS estimates a percentage for your CPU, installed RAM and graphics card family. " +
+            $"The lowest percentage sets the target on a scale from 0% ({MfdStreamRate.MinimumHz} Hz) to 100% ({MfdStreamRate.MaximumHz} Hz), rounded to the nearest Hz.";
+        RateFallback.Text = $"OCS uses {MfdStreamRate.MinimumHz} Hz if a component falls below the minimum estimate or can’t be identified.";
         BackgroundAudio.IsChecked = keepGameAudio;
         MaxHeight = SystemParameters.WorkArea.Height - 32;
         SizeChoice.ItemsSource = AppTextSize.Choices.Select(value => new TextOption(value,AppTextSize.Label(value)));

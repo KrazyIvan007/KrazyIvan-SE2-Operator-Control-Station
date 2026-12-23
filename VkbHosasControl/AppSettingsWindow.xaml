@@ -27,15 +27,55 @@
     <TextBlock Text="MFD stream rates" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <TextBlock Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,0,0,8"
      Text="Estimate a rate from your CPU, RAM and graphics card using SE2’s PC requirements. SE2 can be closed."/>
-    <Button x:Name="OptimizeRates" Click="OptimizeRatesClick" HorizontalAlignment="Left">
-     <TextBlock Text="Optimize Stream Rates for my Hardware" TextWrapping="Wrap"/>
-    </Button>
+    <WrapPanel>
+     <Button x:Name="OptimizeRates" Click="OptimizeRatesClick" Margin="0,0,8,4">
+      <TextBlock Text="Optimize Stream Rates for my Hardware" TextWrapping="Wrap"/>
+     </Button>
+     <Button x:Name="ExplainRates" Click="ExplainRatesClick" Margin="0,0,0,4"
+      AutomationProperties.HelpText="Show or hide the SE2 reference specifications and the OCS stream rate calculation.">How rates are calculated</Button>
+    </WrapPanel>
     <TextBlock x:Name="RateHardware" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
     <StackPanel x:Name="RatePreview" Visibility="Collapsed">
      <TextBlock x:Name="RateResult" Foreground="{StaticResource Accent}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4,0,4"/>
      <TextBlock TextWrapping="Wrap" Text="Save applies this rate to FPS Radar across profiles. It also updates Radar discovery and tracking, Topo Radar (including Docking View) and Landing Assist on all grids in the active profile. You can adjust each rate later."/>
      <Button Margin="0,6,0,0" HorizontalAlignment="Left" Click="ClearRatesClick">Keep current rates</Button>
     </StackPanel>
+    <Border x:Name="RateGuide" Visibility="Collapsed" Margin="0,8,0,0" Padding="12,10"
+     Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5">
+     <StackPanel>
+      <TextBlock Text="How OCS chooses a stream rate" Foreground="{StaticResource Accent}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="Keen publishes SE2’s hardware requirements. OCS uses them to suggest a stream rate. The percentage applies only to that rate. OCS doesn’t grade your PC or measure game FPS."
+       TextWrapping="Wrap" Margin="0,4,0,8"/>
+      <Grid>
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+       </Grid.ColumnDefinitions>
+       <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+       </Grid.RowDefinitions>
+       <TextBlock Text="SE2 minimum specs" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock x:Name="MinimumRate" Grid.Column="1" Foreground="{StaticResource Accent}" FontWeight="SemiBold" Margin="8,0,0,0"/>
+       <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Margin="0,2,0,8" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+        Text="4 cores at 3 GHz, 16 GB RAM and a GTX 1660 Super or RX 5600 XT"/>
+       <TextBlock Grid.Row="2" Text="SE2 recommended specs" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock x:Name="RecommendedRate" Grid.Row="2" Grid.Column="1" Foreground="{StaticResource Accent}" FontWeight="SemiBold" Margin="8,0,0,0"/>
+       <TextBlock Grid.Row="3" Grid.ColumnSpan="2" Margin="0,2,0,8" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+        Text="8 cores at 3.6 GHz, 16 GB RAM and an RTX 3080 or RX 6800"/>
+      </Grid>
+      <TextBlock x:Name="RateRule" TextWrapping="Wrap"/>
+      <TextBlock x:Name="RateFallback" Margin="0,5,0,0" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+      <StackPanel x:Name="RateBreakdown" Visibility="Collapsed">
+       <Border Background="{StaticResource Line}" Height="1" Margin="0,10,0,8"/>
+       <TextBlock Text="Your stream estimate" FontWeight="SemiBold"/>
+       <TextBlock x:Name="ComponentShares" TextWrapping="Wrap" Foreground="{StaticResource Accent}" FontWeight="SemiBold" Margin="0,3,0,3"/>
+       <TextBlock x:Name="RateComparison" TextWrapping="Wrap"/>
+      </StackPanel>
+     </StackPanel>
+    </Border>
     <Separator Margin="0,16,0,12"/>
     <TextBlock Text="Shortcuts" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8"/>
     <TextBlock Text="Steam Library" FontWeight="SemiBold"/>

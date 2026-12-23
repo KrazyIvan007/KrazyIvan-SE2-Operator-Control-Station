@@ -11,6 +11,9 @@ namespace VkbHosasControl;
 public partial class Se2BindingsWindow : Window
 {
     internal Func<Profile>? CurrentProfile { get; init; }
+    internal Action<Se2Binding[]>? OnControlsChanged { get; init; }
+    internal Action<DisplayShortcut?>? OpenProfileControls { get; init; }
+    private Se2Binding[] profileRows=[];
     private Se2Bindings? data;
     private readonly string draftPath = Path.Combine(Profile.Root, $"native-keybinds-{Guid.NewGuid():N}.draft");
     private string? original;
@@ -74,40 +77,60 @@ public partial class Se2BindingsWindow : Window
         try
         {
             var selection = Sections.SelectedItem as string;
-            var selectedAction = (Bindings.SelectedItem as Se2Binding)?.Id;
+            var selected = Bindings.SelectedItem as Se2Binding;
             data = Se2Bindings.Read(draftPath);
-            Sections.ItemsSource = new[]{"All sections"}.Concat(data.Sections);
-            Sections.SelectedItem = data.Sections.Contains(selection) ? selection : "All sections";
-            Filter();
-            Bindings.SelectedItem = data.Rows.FirstOrDefault(row => row.Id == selectedAction);
+            OnControlsChanged?.Invoke(data.Rows);
+            Sections.ItemsSource = new[]{"All sections", Profile.ProfileSection}.Concat(data.Sections);
+            Sections.SelectedItem = selection==Profile.ProfileSection || data.Sections.Contains(selection) ? selection : "All sections";
+            RefreshProfile(selected);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
             or InvalidOperationException or FormatException or ArgumentException)
         {
             data = null;
-            Bindings.ItemsSource = null;
+            Sections.ItemsSource = new[]{"All sections",Profile.ProfileSection};
+            Sections.SelectedItem = Profile.ProfileSection;
+            RefreshProfile();
             Source.Text = "Could not read SE2 controls. " + error.Message;
         }
+    }
+
+    // Rebuild only the profile projection. A pending native draft belongs to
+    // this window and must survive edits in OCS and MFD setup.
+    internal void RefreshProfile(Se2Binding? selected=null)
+    {
+        selected??=Bindings.SelectedItem as Se2Binding;
+        profileRows=CurrentProfile?.Invoke().ProfileRows().ToArray()??[];
+        Filter();
+        if (selected!=null) Bindings.SelectedItem=Bindings.Items.OfType<Se2Binding>().FirstOrDefault(row=>
+            row.Id==selected.Id && row.Assignment==selected.Assignment);
+    }
+
+    private void OpenOcsClick(object sender,RoutedEventArgs e)
+    {
+        if(Bindings.SelectedItem is Se2Binding {InputKind:"OCS"} row)
+            OpenProfileControls?.Invoke(DisplayShortcut.Find(row.Assignment));
     }
 
     private void FilterChanged(object sender,RoutedEventArgs e) => Filter();
 
     private void Filter()
     {
-        if (data == null || Search == null || Bindings == null || Source == null) return;
+        if (Search == null || Bindings == null || Source == null) return;
         var section = Sections.SelectedItem as string;
         var query = Search.Text.Trim();
-        var rows = NativeBindingSearch.Find(data.Rows, section, query);
+        var rows = NativeBindingSearch.Find((data?.Rows??[]).Concat(profileRows), section, query);
         Bindings.ItemsSource = rows;
-        Source.Text = data.CustomCount == 0
-            ? $"SE2 {GameActions.Build} · Installed defaults · {rows.Length} controls"
-            : $"SE2 {GameActions.Build} · {data.CustomCount} saved overrides · {rows.Length} controls";
+        int count=rows.Count(row=>row.InputKind=="OCS");
+        Source.Text = $"SE2 {GameActions.Build} · {rows.Length-count} native controls · {count} OCS profile actions";
     }
 
     private void BindingSelected(object sender,RoutedEventArgs e)
     {
         if (Copy != null) Copy.IsEnabled = Bindings.SelectedItem is Se2Binding;
-        if (ResetAction != null) ResetAction.IsEnabled = Bindings.SelectedItem is Se2Binding;
+        bool ocs=Bindings.SelectedItem is Se2Binding { InputKind:"OCS" };
+        if (OpenOcs!=null) OpenOcs.Visibility=ocs?Visibility.Visible:Visibility.Collapsed;
+        if (ResetAction != null) ResetAction.IsEnabled = !ocs && Bindings.SelectedItem is Se2Binding;
         if (EditPrimary != null) EditPrimary.IsEnabled = CanEdit(0);
         if (EditSecondary != null) EditSecondary.IsEnabled = CanEdit(1);
     }
@@ -174,7 +197,7 @@ public partial class Se2BindingsWindow : Window
 
     private void ResetClick(object sender, RoutedEventArgs e) => RunEdit(() =>
     {
-        if (Bindings.SelectedItem is not Se2Binding row) return;
+        if (Bindings.SelectedItem is not Se2Binding row || row.InputKind=="OCS") return;
         Se2Bindings.WriteOverride(row, 0, null, reset: true, draftPath);
         SetUnsaved(File.Exists(draftPath));
         Reload();
@@ -182,7 +205,7 @@ public partial class Se2BindingsWindow : Window
 
     private void ResetAllClick(object sender, RoutedEventArgs e) => RunEdit(() =>
     {
-        if (MessageBox.Show(this, "Restore all SE2 native keybinds to the installed defaults? Click Save to apply.",
+        if (MessageBox.Show(this, "Restore all SE2 native keybinds to the installed defaults? Click Save to SE2 to apply.",
             Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         Se2Bindings.WriteOverride(null, 0, null, reset: true, draftPath);
         SetUnsaved(File.Exists(draftPath));

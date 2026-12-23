@@ -47,7 +47,7 @@ internal sealed partial class GroundRadarView
                 }
                 Array.Clear(pixels);
                 Array.Fill(heights, float.NegativeInfinity);
-                scale = Render(map, area, center, relief, project);
+                scale = Render(map, area, center, relief, project, orbit.Zoom, orbit.Pan.Offset(area,orbit.Zoom));
                 image.WritePixels(new Int32Rect(0,0,w,h), pixels, w*4, 0);
                 lastCamera = camera;
                 lastHeights = map.Heights;
@@ -56,10 +56,18 @@ internal sealed partial class GroundRadarView
             return scale;
         }
 
-        private double Render(Snapshot map, Size area, double center, double relief, Func<Vertex,double,WpfPoint> project)
+        internal double? Elevation(WpfPoint point,Size area)
         {
-            int n = map.Size;
-            double step = 2d / (n-1);
+            int x=(int)(point.X*width/area.Width),y=(int)(point.Y*height/area.Height);
+            if ((uint)x>=width || (uint)y>=height) return null;
+            float value=heights[y*width+x];
+            return float.IsFinite(value) ? value : null;
+        }
+
+        internal static double Fit(Snapshot map, Size area, double center, Func<Vertex,double,WpfPoint> project, double zoom, Vector pan)
+        {
+            int n=map.Size;
+            double step=2d/(n-1);
             double fit = Math.Max(area.Width, area.Height);
             double inset = Math.Min(13, Math.Min(area.Width,area.Height)*.05);
             double bottom = area.Height - Math.Min(34, area.Height*.12);
@@ -70,12 +78,21 @@ internal sealed partial class GroundRadarView
                 if (!double.IsFinite(v.Elevation)) continue;
                 var start = project(v,0);
                 var delta = project(v,1) - start;
+                start -= pan; // Fit independently of the camera offset.
                 if (Math.Abs(delta.X) > 1e-6)
                     fit = Math.Min(fit, ((delta.X > 0 ? area.Width-inset : inset)-start.X)/delta.X);
                 if (Math.Abs(delta.Y) > 1e-6)
                     fit = Math.Min(fit, ((delta.Y > 0 ? bottom : inset)-start.Y)/delta.Y);
             }
-            fit = Math.Max(1,fit);
+            return Math.Max(1,fit)*zoom;
+        }
+
+        private double Render(Snapshot map, Size area, double center, double relief, Func<Vertex,double,WpfPoint> project, double zoom, Vector pan)
+        {
+            int n = map.Size;
+            double step = 2d / (n-1);
+            Vertex Point(int i) => new((i%n)*step-1, 1-(i/n)*step, map.Heights[i] ?? center);
+            double fit = Fit(map,area,center,project,zoom,pan);
 
             // Estimate slope from adjacent readings. The light stays fixed on the
             // survey while the pilot orbits. Only measured heights generate contours.

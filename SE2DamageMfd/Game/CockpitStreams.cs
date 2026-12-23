@@ -14,7 +14,7 @@ internal sealed record CockpitStreamReport(string? Context, CockpitScreen[] Scre
     Dictionary<string,LcdReading>? Readings = null, string? RadarProfile = null, bool Identifying = false,
     CockpitScreen[]? PilotScreens = null);
 internal sealed record CockpitScreen(string Id, string Name, string? Page, int Width, int Height, string Block, int Surface,
-    LcdLayout? Layout, int SourceSlot = 0);
+    LcdLayout? Layout, int SourceSlot = 0, LcdDevice? PanelOrigin=null);
 
 internal static partial class CockpitStreams
 {
@@ -23,12 +23,13 @@ internal static partial class CockpitStreams
     private sealed record Target(string Id, string Name, bool IsSeat, LcdMultiPanelComponent Lcd, int Surface, string Block);
     private sealed record Assignment(string Page, string? OriginalText, LcdPanelContent OriginalContent, int Slot = 0,
         LcdLayout? Layout = null, Style? OriginalStyle = null, LcdRadarView? Radar = null,
-        string? RadarMarker = null, int RadarSlot = 0, int TextSourceSlot = 0);
+        string? RadarMarker = null, int RadarSlot = 0, int TextSourceSlot = 0, BoardLink? Notes = null);
     private sealed record Command(string Context, string CommandId, string? Screen, string? Page, int Slot = 0,
         int Direction = 0, LcdLayout? Layout = null, bool StopLayout = false, string? Block = null, string? Snapshot = null,
         string[]? Clip = null, int FramesPerSecond = 0, string? Speaker = null, LcdRadarView? Radar = null,
         string? RadarProfile = null, bool? Identify = null, string? ExpectedPage = null,
-        int ExpectedSlot = 0, string? ExpectedProfile = null, Dictionary<string,string>? MoveFrom = null);
+        int ExpectedSlot = 0, string? ExpectedProfile = null, Dictionary<string,string>? MoveFrom = null,
+        NoteSource? Notes = null, bool UnlinkNotes = false);
     private static Dictionary<string, Dictionary<string, Assignment>>? saved;
     private static string? scope, context, commandId, message;
     private static CubeBlockComponent? activeSeat;
@@ -83,6 +84,13 @@ internal static partial class CockpitStreams
         $"{player.Identity}/{seatId}";
 #endif
 
+    private static Dictionary<string, LcdReading> ReadingsWithoutDevices(Dictionary<string, LcdReading> values)
+    {
+        foreach (var (key, value) in values)
+            if (value.Devices != null) values[key] = value with { Devices = null };
+        return values;
+    }
+
     internal static CockpitStreamReport? Update(Frame frame, CubeBlockComponent seat, BlockOctreeComponent? storage,
         string telemetryPath, string? radarProfile)
     {
@@ -129,10 +137,13 @@ internal static partial class CockpitStreams
         saved ??= Load();
         if (radarKey != null) MigrateRadar(key,radarKey);
         var surfaces = storage == null ? new Dictionary<string,Target>() : FindSurfaces(seat, storage);
+        var boardKey = BoardKey(frame.GridId);
+        LcdLayout? requestedLayout = null;
         var commandPath = telemetryPath + ".cockpit-command.json";
         if (ReadCommand(commandPath) is { } command && command.Context == context)
         {
             commandId = command.CommandId;
+            requestedLayout = command.Layout;
             bool radarRequest = LcdRadarView.IsGraphic(command.Page) || command.RadarProfile != null;
             bool radarTarget = radarKey != null && command.Screen != null &&
                 saved.GetValueOrDefault(radarKey)?.ContainsKey(command.Screen) == true;
@@ -140,6 +151,10 @@ internal static partial class CockpitStreams
             {
                 message = NativeLcdImages.IdentifyCockpit(seat, identify);
             }
+            else if (command.Notes != null)
+                message = ApplyNotes(frame,radarProfile,player.Identity,boardKey,command,surfaces);
+            else if (command.Screen != null && saved.GetValueOrDefault(boardKey)?.ContainsKey(command.Screen)==true)
+                message = "Unlink the notebook in Player Management first.";
 #if SE2_PLAYTEST
             else if (radarRequest) message = ApplyPilot(pilotKey, radarProfile, command, pilotTargets);
 #endif
@@ -192,6 +207,26 @@ internal static partial class CockpitStreams
                 }
 #endif
         var values = Readings(frame);
+        if (frame.LcdBlocks is { Mirrors.Length: > 0 } inputs && !NativeLcdImages.Identifying)
+        {
+            foreach (var id in inputs.Mirrors)
+            {
+                if (!surfaces.TryGetValue(id, out var source) ||
+                    assignments?.GetValueOrDefault(id)?.Layout?.Lines.Any(l=>l.Mirror!=null)==true ||
+                    radarAssignments?.ContainsKey(id) == true) continue;
+                var panel = source.Lcd.GetSurfaceState(source.Surface);
+                if (panel.Content != LcdPanelContent.TextAndImage || string.IsNullOrWhiteSpace(panel.Text) ||
+                    IsRadarMarker(panel.Text)) continue;
+                string text=panel.Text;
+                if(assignments?.GetValueOrDefault(id)?.Layout is { } board && board.Valid())
+                {
+                    var res=source.Lcd.Definition.Surfaces[source.Surface].Resolution;
+                    int cols=LcdLayout.Columns((int)panel.Orientation is 1 or 3 ? res.Y : res.X,board.FontSize);
+                    text=string.Join("\n",board.Render(board.AtPanel(values,Panel(source)),cols).Select(r=>r.Text+r.Gauge));
+                }
+                values[LcdLayout.MirrorPrefix + id] = LcdLayout.MirrorReading(source.Name,text);
+            }
+        }
         long now = Environment.TickCount64;
         if (assignments != null && now >= nextWrite)
         {
@@ -202,7 +237,18 @@ internal static partial class CockpitStreams
                 if (!surfaces.TryGetValue(id, out var target)) continue;
                 if (assignment.Layout is { } layout)
                 {
-                    if (layout.Valid()) WriteLayout(target, layout, values);
+                    // Only the accepted assignment contains this command's layout instance.
+                    // A rejected request must keep its error even when an older board refreshes.
+                    if (layout.Valid())
+                    {
+                        bool applied = WriteLayout(target, layout, values);
+                        if (ReferenceEquals(requestedLayout, layout))
+                        {
+                            message = applied ? $"SE2 confirmed live text on {target.Name}." :
+                                $"Layout saved. Waiting for SE2 to show the text on {target.Name}.";
+                            Log.Write($"OCS-LCDs {commandId}: {message}");
+                        }
+                    }
                     continue;
                 }
                 if (!CockpitStreamText.Supports(assignment.Page)) continue;
@@ -222,15 +268,22 @@ internal static partial class CockpitStreams
                 writtenText[id] = text;
             }
         }
+        // Device details are needed locally for live text, but only sent when editing a board.
+        if (frame.LcdBlocks is { Editor: false } local)
+        {
+            values = ReadingsWithoutDevices(values);
+            foreach (var sourceId in local.Mirrors) values.Remove(LcdLayout.MirrorPrefix + sourceId);
+        }
         var report = new CockpitStreamReport(context, surfaces.Values.OrderByDescending(surface => surface.IsSeat)
             .ThenBy(surface => surface.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(surface =>
             {
-                var active = assignments?.GetValueOrDefault(surface.Id) ?? radarAssignments?.GetValueOrDefault(surface.Id);
+                var active = saved.GetValueOrDefault(boardKey)?.GetValueOrDefault(surface.Id) ??
+                    assignments?.GetValueOrDefault(surface.Id) ?? radarAssignments?.GetValueOrDefault(surface.Id);
                 var resolution = surface.Lcd.Definition.Surfaces[surface.Surface].Resolution;
                 bool swap = (int)surface.Lcd.GetSurfaceState(surface.Surface).Orientation is 1 or 3;
                 return new CockpitScreen(surface.Id, surface.Name, active?.Page, swap ? resolution.Y : resolution.X,
-                    swap ? resolution.X : resolution.Y, surface.Block, surface.Surface, active?.Layout, SourceSlot(active));
+                    swap ? resolution.X : resolution.Y, surface.Block, surface.Surface, active?.Layout, SourceSlot(active),frame.LcdBlocks?.Editor==true?Panel(surface):null);
             }).ToArray(), commandId, message, values, radarProfile, NativeLcdImages.Identifying
 #if SE2_PLAYTEST
             , pilotScreens
@@ -260,6 +313,9 @@ internal static partial class CockpitStreams
         saved = next;
     }
 
+    private static bool IsRadarMarker(string text) =>
+        text.StartsWith(CockpitStreamText.Heading("Radar") + "Standby · ", StringComparison.Ordinal);
+
     private static Dictionary<string, Target> FindSurfaces(CubeBlockComponent seat, BlockOctreeComponent storage)
     {
         var surfaces = new Dictionary<string, Target>(StringComparer.Ordinal);
@@ -276,7 +332,7 @@ internal static partial class CockpitStreams
             if (string.IsNullOrWhiteSpace(name)) name = block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
             for (int index = 0; index < lcd.SurfaceCount; index++)
             {
-                string id = $"{cell.X},{cell.Y},{cell.Z}/{block.Definition.Guid:N}/{index}";
+                string id = SurfaceId(block,index);
                 string label = $"{(isSeat ? "Cockpit · " : "")}{name} · {lcd.GetSurfaceEffectiveDisplayName(index)} ({index + 1})";
                 surfaces.TryAdd(id, new(id, label, isSeat, lcd, index, ControlPanelTelemetry.GetItemId(block.Entity)));
             }
@@ -365,6 +421,19 @@ internal static partial class CockpitStreams
             (command.StopLayout ? page != null || command.Layout != null || existing?.Layout == null
                 : page != LcdLayout.Page || command.Layout?.Valid() != true)))
             return "The LCD or layout has changed. Select the screen again.";
+        if (command.Layout is { } plan)
+        {
+            foreach (var mirror in plan.Lines.Select(l => l.Mirror).OfType<LcdPick>())
+            {
+                if (mirror.Cell == screen || !surfaces.TryGetValue(mirror.Cell, out var source) ||
+                    mirror.Name != source.Name || current?.GetValueOrDefault(source.Id)?.Layout?.Lines.Any(l=>l.Mirror!=null)==true || other?.ContainsKey(source.Id) == true)
+                    return "Choose a different text screen without a mirror or graphics stream.";
+                var panel = source.Lcd.GetSurfaceState(source.Surface);
+                if (panel.Content != LcdPanelContent.TextAndImage || string.IsNullOrWhiteSpace(panel.Text) ||
+                    IsRadarMarker(panel.Text) || NativeLcdImages.Identifying)
+                    return "Choose a source LCD with visible native text.";
+            }
+        }
         if (!confirmed && existing != null && (existing.Layout != null) != setup)
             return existing.Layout != null ? "Stop OCS-LCDs on that screen first." : "Stop the existing MFD stream first.";
         if (cycling)
@@ -443,6 +512,7 @@ internal static partial class CockpitStreams
                 if (existing.OriginalStyle is { } priorStyle)
                 {
                     prior.FontSize = priorStyle.Size;
+                    if (priorStyle.Alignment.HasValue) prior.HorizontalAlignment=priorStyle.Alignment.Value;
                     prior.TextColor = new(priorStyle.R,priorStyle.G,priorStyle.B,priorStyle.A);
                 }
                 prior.Text = marker;
@@ -457,6 +527,7 @@ internal static partial class CockpitStreams
                 {
                     var prior = target.Lcd.GetSurfaceState(target.Surface);
                     prior.FontSize = original.Size;
+                    if (original.Alignment.HasValue) prior.HorizontalAlignment=original.Alignment.Value;
                     prior.TextColor = new(original.R,original.G,original.B,original.A);
                     target.Lcd.SetSurfaceState(target.Surface,prior);
                 }
@@ -476,6 +547,7 @@ internal static partial class CockpitStreams
             prior.Text = existing.OriginalText ?? "";
             prior.Content = existing.OriginalContent;
             prior.FontSize = style.Size;
+            if (style.Alignment.HasValue) prior.HorizontalAlignment=style.Alignment.Value;
             prior.TextColor = new(style.R, style.G, style.B, style.A);
             target.Lcd.SetSurfaceState(target.Surface, prior);
             return $"Restored {target.Name}.";

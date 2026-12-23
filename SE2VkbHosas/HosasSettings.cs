@@ -37,7 +37,7 @@ internal sealed record ButtonBinding(string Device, string Action, int Button = 
         if (Button > 0)
             return device.Pressed(Button);
         if (Axis != null && Direction is -1 or 1)
-            return new AxisBinding(Device, Axis).Read(device.State) * Direction >= .55f;
+            return device.AxisPressed(Axis,Direction);
         var povs = device.State?.PointOfViewControllers;
         return povs != null && Hat > 0 && Hat <= povs.Length && povs[Hat - 1] == Angle;
     }
@@ -107,6 +107,7 @@ internal sealed class HosasSettings
     public Dictionary<string,HatOrbitBinding> HatOrbits { get; init; } = new();
     public KeyboardBinding[] KeyboardBindings { get; init; } = [];
     internal PressCatalog Gestures { get; private set; } = new();
+    internal Dictionary<string,CustomAction> CustomActions { get; private set; } = new();
 
     public static HosasSettings Load(string path)
     {
@@ -116,6 +117,7 @@ internal sealed class HosasSettings
             var loaded = document.RootElement.Deserialize<HosasSettings>(Json)
                 ?? throw new InvalidDataException("HOSAS settings must be a JSON object.");
             loaded.Gestures = PressCatalog.Read(document.RootElement);
+            loaded.CustomActions = CustomAction.Read(document.RootElement);
             return loaded;
         }
         var settings = new HosasSettings();
@@ -132,6 +134,7 @@ internal sealed class HosasSettings
                 return 0;
             binding = new("right", "X", true);
         }
+        if (Gestures.IsOrbitAxis(binding.Device,binding.Axis)) return 0;
         return binding.Read(FindDevice(binding.Device, devices)?.State);
     }
 

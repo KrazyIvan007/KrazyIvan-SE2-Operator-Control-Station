@@ -35,7 +35,7 @@ internal partial class PersonalNotes : UserControl
         saves = saveRoot ?? NotesLibrary.SaveRoot;
         InitializeComponent();
         Viewport.SizeChanged += (_,_) => ((DockPanel)Picker.Parent).MinHeight =
-            Viewport.ActualWidth < 425 ? 625 : Viewport.ActualWidth < 620 ? 490 : 375;
+            NotePanelHeight();
         Import.IsEnabled = Export.IsEnabled = Tools.IsEnabled = Editor.IsEnabled = Current.IsEnabled = SaveButton.IsEnabled = false;
         FontsList.ItemsSource = Fonts.SystemFontFamilies.Select(f=>f.Source).Order().ToList();
         Sizes.ItemsSource = new[]{8,9,10,11,12,14,16,18,20,22,24,28,32,36,48,64,72};

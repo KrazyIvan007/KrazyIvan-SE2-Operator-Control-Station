@@ -16,6 +16,20 @@ internal sealed class VkbDevices(Action<string> log, bool backgroundDiscovery = 
     {
         public JoystickState? State { get; set; }
         public JoystickState? Previous { get; set; }
+        // Same threshold as the game's default axis-direction button (.55 after the .06 dead zone).
+        public bool AxisPressed(string axis,int direction)
+        {
+            if (State is not { } s || direction is not (-1 or 1)) return false;
+            int raw=axis switch
+            {
+                "X"=>s.X, "Y"=>s.Y, "Z"=>s.Z,
+                "RX"=>s.RotationX, "RY"=>s.RotationY, "RZ"=>s.RotationZ,
+                "Slider1" when s.Sliders.Length>0=>s.Sliders[0],
+                "Slider2" when s.Sliders.Length>1=>s.Sliders[1],
+                _=>32768
+            };
+            return (raw-32768)*direction >= (direction<0 ? 32768 : 32767)*(.06f+.55f*.94f);
+        }
         public bool Pressed(int number) => number > 0 && number <= (State?.Buttons.Length ?? 0)
             && State!.Buttons[number - 1];
         public bool WasPressed(int number) => number > 0 && number <= (Previous?.Buttons.Length ?? 0)

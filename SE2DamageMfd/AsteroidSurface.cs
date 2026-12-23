@@ -54,7 +54,7 @@ internal sealed record AsteroidSurface(Vector3D[] Points, int[] Indices)
 
     // Group face-adjacent solid samples of the same ore. Mark a sampled point
     // near each cluster's centre so a hollow deposit never points to empty space.
-    internal static IEnumerable<(Vector3D Position,string Name)> FindDeposits(
+    internal static IEnumerable<(Vector3D Position,string Name,float OreFraction)> FindDeposits(
         byte[] density,byte[] materials,Vector3I size,string?[] names)
     {
         int row=size.X, slab=row*size.Y;
@@ -90,7 +90,28 @@ internal sealed record AsteroidSurface(Vector3D[] Points, int[] Indices)
             int closest=cells.MinBy(i=>(At(i)-mean).LengthSquared());
             found.Add((At(closest),name,cells.Count));
         }
-        return found.OrderByDescending(d=>d.Count).Take(12).Select(d=>(d.Point,d.Name));
+        // Approximate this material's share of solid samples within two cells.
+        // Empty space near the crust must not dilute a surface deposit.
+        float LocalShare(Vector3D point,string name)
+        {
+            int ore=0,solid=0;
+            for(int dz=-2;dz<=2;dz++)
+            for(int dy=-2;dy<=2;dy++)
+            for(int dx=-2;dx<=2;dx++)
+            {
+                int weight=5-dx*dx-dy*dy-dz*dz;
+                int x=(int)point.X+dx,y=(int)point.Y+dy,z=(int)point.Z+dz;
+                if (weight<=0 || (uint)x>=size.X || (uint)y>=size.Y || (uint)z>=size.Z) continue;
+                int i=x+y*row+z*slab;
+                if (density[i]<128) continue;
+                int mass=weight*density[i];
+                solid+=mass;
+                if (names[materials[i]]==name) ore+=mass;
+            }
+            return solid>0 ? (float)ore/solid : 0;
+        }
+        return found.OrderByDescending(d=>d.Count).Take(12)
+            .Select(d=>(d.Point,d.Name,LocalShare(d.Point,d.Name)));
     }
 
     internal static AsteroidSurface Build(byte[] density, Vector3I size)

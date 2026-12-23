@@ -73,15 +73,19 @@ internal static class CockpitStreamText
 
         private static IEnumerable<string> Wrap(string line, int columns)
         {
-            while (line.Length > columns)
+            // Keep an offset into long notebook paragraphs instead of copying
+            // the remaining paragraph once per LCD row.
+            int start = 0;
+            while (line.Length - start > columns)
             {
-                int split = line.LastIndexOf(' ', columns);
-                if (split <= 0) split = columns;
+                int split = line.LastIndexOf(' ', start + columns, columns + 1);
+                if (split <= start) split = start + columns;
                 if (char.IsHighSurrogate(line[split - 1])) split--;
-                yield return line[..split];
-                line = line[split..].TrimStart();
+                yield return line[start..split];
+                start = split;
+                while (start < line.Length && char.IsWhiteSpace(line[start])) start++;
             }
-            yield return line;
+            yield return line[start..];
         }
 
         private static string EscapeMarkdown(string value) => string.Concat(value.Select(character =>
