@@ -64,6 +64,28 @@ internal static class MfdMouseGuard
         };
     }
 
+    [DllImport("user32.dll")] private static extern nint GetMessageExtraInfo();
+
+    // Unlike a regular MFD, a touch panel must receive Windows touch hit tests.
+    // Suppress physical mouse activation and wheel events while piloting. Let
+    // WPF promote the touch to one Click instead of also firing on TouchDown.
+    internal static void AttachTouchPanel(Window window)
+    {
+        window.SourceInitialized+=(_,_)=>
+        {
+            var source=(HwndSource)PresentationSource.FromVisual(window);
+            source.AddHook(TouchFilter);
+            window.Closed+=(_,_)=>{ if (!source.IsDisposed) source.RemoveHook(TouchFilter); };
+        };
+    }
+
+    private static nint TouchFilter(nint hwnd,int message,nint wParam,nint lParam,ref bool handled)
+    {
+        if (message is HitTest or SetCursor || !IsMouseMessage(message) ||
+            ((long)GetMessageExtraInfo() & 0xFFFFFF80L)==0xFF515780L) return 0;
+        return Filter(hwnd,message,wParam,lParam,ref handled);
+    }
+
     private static nint Dispatch(nint hwnd, int msg, nint w, nint l, nuint id, nuint data)
     {
         if (msg == 0x82) RemoveWindowSubclass(hwnd, Callback, id); // WM_NCDESTROY

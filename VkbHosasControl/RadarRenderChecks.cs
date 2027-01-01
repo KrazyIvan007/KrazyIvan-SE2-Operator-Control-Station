@@ -71,9 +71,13 @@ internal static class RadarRenderChecks
         names.Clear();
         if (labeled.Count(pixel=>pixel!=0)<850 || Render(names).Any(pixel=>pixel!=0))
             throw new InvalidDataException("Ore callouts did not draw or clear with their hotspots.");
+#if OCS_DEVELOPER_SESSIONS
+        if (File.Exists(screenshot+".scan")) FpsRadarWindow.MeasureScan(screenshot);
+#endif
         FpsRadarWindow.CheckEngineers(screenshot);
         FpsRadarWindow.CheckDeck(screenshot);
         FpsRadarWindow.CheckEquipment(screenshot);
+        MfdDisplayWindow.CheckModernDisplays(screenshot);
         static Vertex[] Box(double x, double y, double w, double d) =>
             Enumerable.Range(0,8).Select(i => new Vertex(x+(i&1)*w,y+((i>>1)&1)*d,((i>>2)&1)*2)).ToArray();
         var hull = Box(-.92,-.1,1.84,.2);
@@ -215,6 +219,10 @@ internal static class RadarRenderChecks
         panel.ZoomCamera(-3840);
         panel.ZoomCamera(-3840);
         if (panel.Orbit.Zoom != .25) throw new InvalidDataException("Unexpected minimum Topo zoom.");
+        var pane=Ocs.Lcd.TopoShip.Build([],[(new(-.4f,-.4f,-.4f),new(.4f,-.4f,.4f),new(.4f,.4f,.4f))]);
+        var populated=Enumerable.Range(0,12*12*12).Where(i=>(pane.Cells[i/8]&(1<<(i%8)))!=0).ToArray();
+        if(populated.Length<30 || populated.Any(i=>i%12!=i/144))
+            throw new InvalidDataException("Sloped glass was lost or filled as a solid box.");
         var ship=Ocs.Lcd.TopoShip.Build([
             (new(-.12f,-.43f,-.09f),new(.12f,.5f,.09f)),
             (new(-.34f,-.31f,-.06f),new(.34f,-.09f,.06f)),
@@ -243,8 +251,52 @@ internal static class RadarRenderChecks
 
 internal sealed partial class FpsRadarWindow
 {
+#if OCS_DEVELOPER_SESSIONS
+    internal static void MeasureScan(string path)
+    {
+        var sample=System.Text.Json.JsonSerializer.Deserialize<RadarSample>(System.IO.File.ReadAllBytes(path+".scan"))!;
+        var report=new List<string>();
+        foreach(int scale in new[]{1,4,8})
+        {
+            var canvas=new RadarCanvas(new FpsSettings { StreamRate=60,GridTransparency=60,Camera=new(.22,.44,1.1) });
+            canvas.RefreshColors();
+            canvas.Reset();
+            canvas.Measure(new System.Windows.Size(640,480));
+            canvas.Arrange(new System.Windows.Rect(0,0,640,480));
+            var scan=sample with { Blocks=Enumerable.Repeat(sample.Blocks,scale).SelectMany(b=>b).ToArray() };
+            var elapsed=new List<double>();
+            for(int i=0;i<60;i++)
+            {
+                canvas.SetFrame(scan with { CapturedUtc=sample.CapturedUtc.AddMilliseconds(i*100), Pose=sample.Pose! with { X=sample.Pose.X+i*.12 } });
+                var visual=new System.Windows.Media.DrawingVisual();
+                using var dc=visual.RenderOpen();
+                if(i>=12) elapsed.Add(canvas.MeasureDraw(dc)); else canvas.MeasureDraw(dc);
+            }
+            elapsed.Sort();
+            report.Add($"{scan.Blocks.Length} blocks, median {elapsed[24]:F2} ms, p95 {elapsed[45]:F2} ms");
+        }
+        System.IO.File.WriteAllLines(path+".timings",report);
+    }
+    private sealed partial class RadarCanvas
+    {
+        internal double MeasureDraw(System.Windows.Media.DrawingContext dc)
+        {
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            OnRender(dc);
+            return System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+    }
+#endif
     internal static void CheckEquipment(string path)
     {
+        var ports=new Ocs.Lcd.RadarPortIndex();
+        ports.Add(1,2,3,1);
+        ports.Add(1,2,3,1);
+        ports.Add(1,2,3.25,2);
+        if(ports.Touching(1,2,3)) throw new InvalidDataException("Phantom link to a separate port.");
+        ports.Add(1,2,3.00001,3);
+        if(!ports.Touching(1,2,3) || new Ocs.Lcd.RadarPortIndex().Touching(1,2,3))
+            throw new InvalidDataException("Port contact failed or leaked to another grid.");
         var settings = new FpsSettings { Camera=new(.22,.44,1.35) };
         long clock=0;
         var canvas=new RadarCanvas(settings,()=>clock);
@@ -275,6 +327,70 @@ internal sealed partial class FpsRadarWindow
         static int Changes(int[] a,int[] b) => a.Zip(b).Count(p=>p.First!=p.Second);
         if (Changes(bright,normal)<100 || Changes(off,normal)!=0 || Changes(off,dim)<100)
             throw new InvalidDataException("Damage toggle or disconnected conveyor pulse did not render independently.");
+        var baseline=frame;
+        using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew("SE2OCS.FpsPose.v1."+Environment.ProcessId,64))
+        using(var data=map.CreateViewAccessor())
+        {
+            var probe=frame with {ProcessId=Environment.ProcessId,CapturedUtc=DateTimeOffset.UtcNow,Pose=new(0,0,0,0,0,0,1)};
+            data.Write(0,1L);data.Write(8,Environment.TickCount64);data.Write(16,.25d);
+            data.Write(52,1f);data.Write(56,10);
+            if(RadarCanvas.ReadMotion(probe)!=null)throw new InvalidDataException("Read partial motion.");
+            data.Write(0,2L);
+            if(RadarCanvas.ReadMotion(probe)?.X!=.25 || RadarCanvas.ReadMotion(probe with { Range=20 })!=null ||
+               RadarCanvas.ReadMotion(probe with { Seated=true })!=null)throw new InvalidDataException("Radar motion mismatch.");
+            data.Write(8,Environment.TickCount64-500);
+            if(RadarCanvas.ReadMotion(probe)!=null)throw new InvalidDataException("Stale motion.");
+        }
+        frame=baseline with { Blocks=[Box("Wheel0",-2,4,1.2,3,3),Box("Wheel0",2,4,1.2,3,3)],Conveyors=[] };
+        var wheels=Draw(0,false,".wheels.png");
+        frame=frame with { Blocks=[] };
+        if(Changes(wheels,Draw(0,false))<1000)throw new InvalidDataException("Missing wheel silhouettes.");
+        frame=baseline;
+        if(Equipment.Length>64 || EquipmentPalette.Values.Distinct().Count()!=Equipment.Length)
+            throw new InvalidDataException("FPS equipment colors or visibility bits overlap.");
+        settings.GridTransparency=100;
+        frame=baseline with { Blocks=[Box("Hydrogen tanks",-2,4,1.85,2,2.5),Box("Oxygen tanks",.1,4,1.85,2,2.5),
+            Box("Cargo",-5,4,2,2,2.5),Box("Connectors",3,4,1.5,2,2.5)],
+            Conveyors=[new(new(-3,3,1.2),new(-2,3,1.2),.24,false),new(new(1.95,3,1.2),new(3,3,1.2),.24,false)] };
+        var initialCamera=settings.Camera;
+        settings.Camera=new(.10,.74,2.3);
+        canvas.Reset();
+        var tubesOnly=Draw(0,false);
+        frame=frame with { Conveyors=[..frame.Conveyors!,
+            new(new(-3,3,1.2),new(-3.35,3,1.2),.24,false,"Cargo"),
+            new(new(-2,3,1.2),new(-1.57,3,1.2),.24,false,"Hydrogen tanks"),
+            new(new(1.95,3,1.2),new(1.55,3,1.2),.24,false,"Oxygen tanks"),
+            new(new(3,3,1.2),new(3.35,3,1.2),.24,false,"Connectors")] };
+        var pipes=Draw(0,false,".port-devices.png");
+        if(Changes(tubesOnly,pipes)<10) throw new InvalidDataException("Missing equipment sockets on the conveyor view.");
+        foreach(var part in frame.Blocks)
+        {
+            settings.DisabledHighlights.Add(part.Category);
+            if(Changes(pipes,Draw(0,false))<100)throw new InvalidDataException("Hidden port equipment "+part.Category);
+            settings.DisabledHighlights.Remove(part.Category);
+        }
+        settings.Camera=initialCamera;
+        canvas.Reset();
+        settings.GridTransparency=0;
+        frame=baseline;
+        var machines=EquipmentMesh.Models.Keys.Select((name,i)=>Box(name,
+            -6.3+(i%5)*2.75, i<5 ? 5 : -.6,1.95,1.9,2.45)).ToArray();
+        frame=frame with { Blocks=[baseline.Blocks[0],..machines],Conveyors=[] };
+        var detail=Draw(0,false,".machinery.png");
+        if (EquipmentMesh.Models.Values.Any(m=>m.Vertices.Any(v=>!float.IsFinite(v.LengthSquared()) ||
+            v.X<-.001 || v.Y<-.001 || v.Z<-.001 || v.X>1.001 || v.Y>1.001 || v.Z>1.001)))
+            throw new InvalidDataException("Equipment extends outside its measured block.");
+        frame=frame with { Blocks=[baseline.Blocks[0],..machines.Select(m=>m with { Category="" })] };
+        if (Changes(detail,Draw(0,false))<2000) throw new InvalidDataException("Missing equipment detail.");
+        var machine=machines[0];
+        var corners=machine.Corners;
+        frame=frame with { Blocks=[machine] };
+        var schematic=Draw(0,false);
+        frame=frame with { Blocks=[machine with { Shape=[[corners[0],corners[1],corners[2]]], Damaged=true }] };
+        var native=Draw(0,false);
+        if (Changes(schematic,native)<100 || Changes(native,Draw(0,true))<20)
+            throw new InvalidDataException("Equipment shape or damage flash missing.");
+        frame=baseline;
         settings.Colors["Damaged blocks"]="#FF33EF";
         canvas.RefreshColors();
         var custom=Draw(0,true,".equipment-custom.png");
@@ -358,6 +474,24 @@ internal sealed partial class FpsRadarWindow
         camera.ZoomCamera(int.MinValue);
         camera.ZoomCamera(int.MinValue);
         if (camera.Camera.Zoom!=.25) throw new InvalidDataException("FPS zoom exceeded its lower limit.");
+        // The game can change scan cadence without changing the desktop preference.
+        foreach (int gap in new[] { 100, 67, 17 })
+        {
+            var view = new RadarCanvas(new FpsSettings { StreamRate = 60 });
+            long origin = System.Diagnostics.Stopwatch.GetTimestamp();
+            long Tick(int ms) => origin + System.Diagnostics.Stopwatch.Frequency * ms / 1000;
+            RadarSample Scan(int ms, double x, float z) => new(1, DateTimeOffset.UnixEpoch.AddMilliseconds(ms),
+                30, false, [], [], Pose: new(x,0,0,0,0,z,MathF.Sqrt(1-z*z)), WalkingSpeed: 1.55);
+            view.SetFrame(Scan(0,0,0),Tick(0));
+            view.SetFrame(Scan(gap,1,.5f),Tick(gap));
+            int offset = gap * 3 / 4;
+            var pose = view.DisplayPose(Tick(gap+offset));
+            if (pose == null || Math.Abs(pose.X - (double)offset/gap) > .001 || pose.Qz is <= 0 or >= .5f)
+                throw new InvalidDataException("FPS motion froze before the next scan.");
+            view.SetFrame(Scan(gap+offset,2,0),Tick(gap+offset));
+            if (view.DisplayPose(Tick(gap+offset)) != pose || view.DisplayPose(Tick(gap+offset+400))?.X != 2)
+                throw new InvalidDataException("FPS motion jumped on arrival or overshot a held scan.");
+        }
         var seen = new List<int[]>();
         foreach (var model in Enum.GetValues<EngineerModel>())
         {

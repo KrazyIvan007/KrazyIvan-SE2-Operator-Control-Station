@@ -17,7 +17,7 @@ internal sealed class NativeActions
     private bool ready;
 
     public void Update(IInputProcessor? processor, HosasSettings settings, IEnumerable<VkbDevices.Device> devices,
-        bool focused, IReadOnlySet<string> buttonActions, HatOrbit.Frame? orbit, bool allowCharacterBoost)
+        bool focused, IReadOnlySet<string> buttonActions, HatOrbit.Frame? orbit, bool allowCharacterBoost,string? panel=null)
     {
         if (processor is not ActionInputProcessorBaseComponent input
             || (input.InputMode & IInputProcessor.InputModeEnum.Simulated) == 0)
@@ -54,7 +54,15 @@ internal sealed class NativeActions
         if (!focused) ready = false;
         else if (requested.Count == 0) ready = true;
         var desired = new Dictionary<InputActionDefinition,float>();
-        if (ready && requested.Count != 0)
+        if (!ready) requested.Clear();
+        if (panel!=null && NativeButton.Parse(panel,out var panelId,out float panelAmount) && (!focused || !ready))
+            Record(panelId,panelAmount);
+        if (!ready && orbit!=null && panel is "ThirdPersonZoomIn" or "ThirdPersonZoomOut")
+        {
+            Record(orbit.Modifier,1);
+            if (orbit.Zoom is { } panelZoom) Record(panelZoom,orbit.ZoomAmount);
+        }
+        if (requested.Count != 0)
         {
             foreach (var pair in input.Mapping)
                 if (requested.TryGetValue(pair.Value.Guid,out var amount)

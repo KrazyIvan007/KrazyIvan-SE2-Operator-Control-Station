@@ -77,6 +77,10 @@ internal sealed partial class MfdDisplayWindow
 
     internal void RefreshLanding(string? grid, string? seat, JsonElement? sample, long measuredAt)
     {
+        // A Topo file notification can deliver the same landing packet again.
+        // Still let an aging measurement expire and any new lock state through.
+        if (sample!=null && grid==fastLandingGrid && seat==fastLandingSeat && measuredAt==fastLandingStamp &&
+            Environment.TickCount64-measuredAt is >=0 and <350 && Nullable.Equals(sample,fastLanding)) return;
         // Bridge only a short, inconclusive read. A completed scan with no
         // target or a changed lock state always takes effect immediately.
         if ((grid == null || grid == fastLandingGrid && seat == fastLandingSeat) &&
@@ -382,7 +386,7 @@ internal sealed partial class MfdDisplayWindow
         var title = Label("Landing Assist", Ink, 16);
         title.Margin = new Thickness(0, 0, 14, 0);
         title.VerticalAlignment = VerticalAlignment.Center;
-        header.Children.Add(title);
+        if (panelHost == null) header.Children.Add(title);
         var rangeLabel = Label("Detection range", Ink, 12);
         rangeLabel.Margin = new Thickness(0, 0, 6, 0);
         rangeLabel.VerticalAlignment = VerticalAlignment.Center;

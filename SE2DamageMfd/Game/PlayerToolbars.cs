@@ -22,7 +22,7 @@ namespace SE2DamageMfd.Game;
 
 // Use the local character's toolbar, including when a cockpit has its own
 // action bar. Only SE2's normal per-client tile requests may change a slot.
-internal static class PlayerToolbars
+internal static partial class PlayerToolbars
 {
     private sealed record Edit(int Page, int Index, ToolbarSlot Before, ToolbarSlot After, ToolbarTile? Tile);
     private sealed class Restore(ToolbarRequest request, long started)
@@ -60,6 +60,10 @@ internal static class PlayerToolbars
                 client = current;
                 state = toolbar;
                 identity = local;
+                writing=null;
+                ClearCatalog();
+                ToolbarArtwork.Reset();
+                ResetBuilding();
                 Token = null;
                 if (request != null) throw new InvalidOperationException("SE2 changed players or sessions. Check the toolbar.");
             }
@@ -70,6 +74,8 @@ internal static class PlayerToolbars
                 return;
             }
             Token ??= Guid.NewGuid();
+            ConfirmSlot(toolbar);
+            PollBuilding(root, players!, toolbar, Token.Value);
             if (restore != null)
             {
                 Advance(current, toolbar, restore, root, now);
@@ -89,6 +95,8 @@ internal static class PlayerToolbars
                 Reply(root, request, null, snapshot);
                 return;
             }
+            if(writing!=null)throw new InvalidOperationException("Wait for the Command Panel slot change to finish.");
+            previous=null;
             if (!snapshot.Matches(request.Expected!))
                 throw new InvalidOperationException("Toolbar changed since backup. Try loading again.");
             var plan = new Restore(request, now);

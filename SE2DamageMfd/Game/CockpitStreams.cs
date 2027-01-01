@@ -6,6 +6,7 @@ using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
 using Keen.VRage.Library.Localization;
 using SE2Core;
 using Ocs.Lcd;
+using ProductionDisplay = Ocs.Production.ProductionDisplay;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Sound;
 
 namespace SE2DamageMfd.Game;
@@ -29,7 +30,7 @@ internal static partial class CockpitStreams
         string[]? Clip = null, int FramesPerSecond = 0, string? Speaker = null, LcdRadarView? Radar = null,
         string? RadarProfile = null, bool? Identify = null, string? ExpectedPage = null,
         int ExpectedSlot = 0, string? ExpectedProfile = null, Dictionary<string,string>? MoveFrom = null,
-        NoteSource? Notes = null, bool UnlinkNotes = false);
+        NoteSource? Notes = null, bool UnlinkNotes = false, int? ProductionGrid = null, string? ManagerPage = null);
     private static Dictionary<string, Dictionary<string, Assignment>>? saved;
     private static string? scope, context, commandId, message;
     private static CubeBlockComponent? activeSeat;
@@ -138,6 +139,7 @@ internal static partial class CockpitStreams
         if (radarKey != null) MigrateRadar(key,radarKey);
         var surfaces = storage == null ? new Dictionary<string,Target>() : FindSurfaces(seat, storage);
         var boardKey = BoardKey(frame.GridId);
+        var productionKey = ProductionKey(frame.GridId);
         LcdLayout? requestedLayout = null;
         var commandPath = telemetryPath + ".cockpit-command.json";
         if (ReadCommand(commandPath) is { } command && command.Context == context)
@@ -151,6 +153,18 @@ internal static partial class CockpitStreams
             {
                 message = NativeLcdImages.IdentifyCockpit(seat, identify);
             }
+            else if (command.ProductionGrid != null)
+            {
+                if (storage == null || command.Screen is not { } display || command.Notes != null || radarRequest ||
+                    command.Clip != null || command.Snapshot != null || NativeLcdImages.Identifying)
+                    message = "Select an authorized LCD on the seated grid.";
+                else if (command.Page != null && OtherGridStream(frame.GridId, display))
+                    message = "Another seat or stream uses this LCD.";
+                else
+                    message = Apply(productionKey, command, surfaces, storage);
+            }
+            else if (command.Screen != null && saved.GetValueOrDefault(productionKey)?.ContainsKey(command.Screen) == true)
+                message = "Stop this stream in Grid Management first.";
             else if (command.Notes != null)
                 message = ApplyNotes(frame,radarProfile,player.Identity,boardKey,command,surfaces);
             else if (command.Screen != null && saved.GetValueOrDefault(boardKey)?.ContainsKey(command.Screen)==true)
@@ -278,7 +292,8 @@ internal static partial class CockpitStreams
             .ThenBy(surface => surface.Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(surface =>
             {
-                var active = saved.GetValueOrDefault(boardKey)?.GetValueOrDefault(surface.Id) ??
+                var active = saved.GetValueOrDefault(productionKey)?.GetValueOrDefault(surface.Id) ??
+                    saved.GetValueOrDefault(boardKey)?.GetValueOrDefault(surface.Id) ??
                     assignments?.GetValueOrDefault(surface.Id) ?? radarAssignments?.GetValueOrDefault(surface.Id);
                 var resolution = surface.Lcd.Definition.Surfaces[surface.Surface].Resolution;
                 bool swap = (int)surface.Lcd.GetSurfaceState(surface.Surface).Orientation is 1 or 3;
@@ -413,9 +428,19 @@ internal static partial class CockpitStreams
                 ?? $"Assigned the local snapshot to {target.Name}.";
         }
 #endif
+        bool production = command.ProductionGrid.HasValue;
+        if (production)
+        {
+            if (command.ProductionGrid != GridHelper.GetGridId(storage.Entity.Data) || target.Block != command.Block ||
+                command.Direction != 0 || slot != 0 || command.Layout != null || command.StopLayout ||
+                (page == null ? existing?.Page != (command.ManagerPage ?? ProductionDisplay.Page) || !ProductionDisplay.Managed(existing?.Page) : !ProductionDisplay.Managed(page) || existing != null))
+                return "LCD assignment or grid changed. Select an unused LCD on the seated grid.";
+        }
+        else if (ProductionDisplay.Managed(page) || ProductionDisplay.Managed(existing?.Page))
+            return "Manage this LCD in Grid Management.";
         bool setup = command.Layout != null || command.StopLayout;
 #if SE2_PLAYTEST
-        if (!setup) return "Only native OCS-LCDs layouts are enabled in the playtest.";
+        if (!setup && !production) return "Only native OCS-LCDs layouts are enabled in the playtest.";
 #endif
         if (setup && (command.Block != target.Block || cycling || command.Direction != 0 || slot != 0 ||
             (command.StopLayout ? page != null || command.Layout != null || existing?.Layout == null
@@ -453,10 +478,10 @@ internal static partial class CockpitStreams
         if (page == null) updated.Remove(screen);
         else
         {
-            if (!setup && ((!CockpitStreamText.Supports(page) && !LcdRadarView.IsGraphic(page)) || (!cycling && slot is < 1 or > 4)))
+            if (!setup && !production && ((!CockpitStreamText.Supports(page) && !LcdRadarView.IsGraphic(page)) || (!cycling && slot is < 1 or > 4)))
                 return "That MFD page cannot stream to an LCD yet.";
             // Radar follows its source MFD independently of text page cycling.
-            if (!cycling && !setup && !LcdRadarView.IsGraphic(page))
+            if (!cycling && !setup && !production && !LcdRadarView.IsGraphic(page))
                 foreach (var assignedScreen in updated.Where(entry => !LcdRadarView.IsGraphic(entry.Value.Page) && entry.Value.Slot == slot).Select(entry => entry.Key).ToArray())
                     // Only the most recent text assignment follows the page-cycle
                     // shortcut. Keep the source identity of other, independent feeds.
@@ -465,7 +490,7 @@ internal static partial class CockpitStreams
             var state = target.Lcd.GetSurfaceState(target.Surface);
             updated[screen] = new(page, existing == null ? state.Text : existing.OriginalText,
                 existing?.OriginalContent ?? state.Content, LcdRadarView.IsGraphic(page) ? 0 : slot, command.Layout,
-                setup ? existing?.OriginalStyle ?? Remember(state) : null,
+                setup || production ? existing?.OriginalStyle ?? Remember(state) : null,
                 LcdRadarView.IsGraphic(page) ? command.Radar : null,
                 LcdRadarView.IsGraphic(page) ? existing?.RadarMarker ?? command.CommandId : null,
                 LcdRadarView.IsGraphic(page) ? slot : 0);
@@ -541,7 +566,7 @@ internal static partial class CockpitStreams
                 $"Stopped {title}. A newer screen edit was left intact.";
         }
 #endif
-        if (command.StopLayout && existing is { OriginalStyle: { } style })
+        if ((command.StopLayout || production && page == null) && existing is { OriginalStyle: { } style })
         {
             var prior = target.Lcd.GetSurfaceState(target.Surface);
             prior.Text = existing.OriginalText ?? "";

@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text.Json;
 using Keen.Game2.Client.GameSystems.PlayerControl;
 using Keen.Game2.Simulation.GameSystems.GridId;
+using Keen.Game2.Simulation.GameSystems.Factions;
+using Keen.Game2.Simulation.GameSystems.Relations;
 using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.GameSystems.Permissions;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
@@ -23,9 +25,10 @@ namespace SE2VkbHosas.Game;
 
 internal sealed partial class GpsFlight
 {
-    private sealed record DockSelection(string Ship, string Station, double? Twist = null);
+    private sealed record DockSelection(string Ship, string Station, double? Twist = null, bool NearGps=false);
     private sealed record DockItem(string Key, string Grid, string Name, string State, bool Own, double Distance)
     {
+        public bool Verified => true;
         public string? ConnectedTo { get; set; }
         public double? Twist { get; set; }
     }
@@ -36,11 +39,16 @@ internal sealed partial class GpsFlight
     }
     private sealed record DockRun(DockPort Ship, DockPort Station, Vector3D Anchor, Vector3D InitialNormal, double Hull, Vector3D InitialUp, double Twist)
     {
+        internal Vector3D? Marker;
         internal Vector3D Position = Anchor, Normal = InitialNormal;
         internal Vector3D DesiredUp = DockGuidance.RotateUp(InitialNormal,InitialUp,Twist);
-        internal Vector3D Approach => DockGuidance.ApproachPoint(Position,Normal,Hull);
+        internal double? IndoorStandOff;
+        internal Vector3D Approach => IndoorStandOff is { } distance ? Position+Normal*distance :
+            DockGuidance.ApproachPoint(Position,Normal,Hull);
         internal long LastFix = Environment.TickCount64;
         internal bool Final, LoggedRefinement, Lift, Resume, LocalCheck, Departing;
+        internal Vector3D[]? ApproachPath;
+        internal bool SearchApproach;
         internal Vector3D? LiftPoint;
         internal long LiftSince;
         internal ReleaseStability Release;
@@ -110,11 +118,56 @@ internal sealed partial class GpsFlight
     }
 
     private bool ReceiverEnabled(string port) =>
-        seatId!=null && preferences.DockingReceivers?.Contains(seatId.Split('/')[0]+"/"+port,StringComparer.Ordinal)==true;
+        DockGuidance.ReceiverEnabled(seatId,port,preferences.DockingReceivers,preferences.DisabledPorts);
+
+    // A provisional pick can identify which parked ship is the GPS receiver.
+    // Rebuild the list after stopping before committing to any port.
+    private DockSelection? FindBerth(CubeBlockComponent seat, Command command, Vector3D center,double hull,
+        bool preview=false)
+    {
+        if (command.Dock is not { NearGps:true } pick || simulationGrid==null || !ReadSettings() ||
+            SeatKey(seat)!=command.SeatId || walkingSeat!=null || SeatedPilotLost(seat) ||
+            seat.Grid.GetAllGridsInShip().Any(e=>e!=seat.Grid.Entity)) return null;
+        var ports=new Dictionary<string,DockPort>();
+        ReadPorts(seat,simulationGrid,center,ports);
+        if (!ports.TryGetValue(pick.Ship,out var local) || !local.Item.Own || !local.Current ||
+            PortState(local.Port)!="Available") return null;
+        var gps=new Vector3D(command.X,command.Y,command.Z);
+        var candidates=ports.Values.Where(p=>!p.Item.Own && p.Current && p.Item.State=="Available" &&
+                ReceiverEnabled(p.Item.Key))
+            .Select(p=>(Port:p,Distance:(p.Port.WorldSpacePivotTransform.Position-gps).LengthSquared()));
+        string prefix=command.SeatId.Split('/')[0]+"/"+pick.Ship+"→";
+        var ranked=DockGuidance.RankBerths(candidates,p=>p.Item.Key,
+            p=>preferences.SavedDockPairs?.Contains(prefix+p.Item.Key,StringComparer.Ordinal)==true);
+        DockSelection? needsSearch=null;
+        var started=Stopwatch.GetTimestamp();
+        foreach(var (remote,_) in ranked)
+        {
+            if (Stopwatch.GetElapsedTime(started).TotalMilliseconds>35) break;
+            var face=remote.Port.WorldSpacePivotTransform;
+            var key=prefix+remote.Item.Key;
+            var angle=preferences.DockAngles?.GetValueOrDefault(key)??0;
+            if (!(Math.Abs(angle)<=Math.PI)) continue;
+            var candidate=new DockRun(local,remote,face.Position,new Vector3D(face.Orientation.GetForward()),hull,
+                Vector3D.Transform(Vector3D.UnitY,face.Orientation),angle) { Marker=gps };
+            if (ValidateDock(seat,candidate,hull)!=null || CheckBerth(candidate,seat,center)!=null) continue;
+            if (preview) return new(pick.Ship,remote.Item.Key,angle,true);
+            // A free mating face can be on the opposite side of a solid grid.
+            // Test access before choosing it, while we can still try another port.
+            if (!NearDock(candidate,0) && (candidate.Approach-center).Length()>=3 &&
+                !PlanDockPath(candidate,seat,center))
+            {
+                needsSearch??=new(pick.Ship,remote.Item.Key,angle,true);
+                continue;
+            }
+            return new(pick.Ship,remote.Item.Key,angle,true);
+        }
+        return needsSearch;
+    }
 
     // The server validates both ports. Merely having seen a station, or a radar
     // contact with a friendly label, does not confer block access.
-    private static bool MayDock(CubeBlockComponent block)
+    internal static bool MayDock(CubeBlockComponent block)
     {
 #if SE2_PLAYTEST
         // Use the same owner and block-action checks as hosted flight alerts.
@@ -128,6 +181,39 @@ internal sealed partial class GpsFlight
             block.Entity.TryGet<BlockPermissionsComponent>() != null &&
             permissions.CanUseBlockAction(block.Entity, block.Grid.Entity, players.LocalPlayerIdentity, config.UnrestrictedUse);
 #endif
+    }
+
+    // Public access alone is insufficient. Never infer faction membership from
+    // a radar color, a recorded alias or a previous connection.
+    private static bool MayReceive(CubeBlockComponent block)
+    {
+        if (Sessions.Server is not { IsUnloading:false } server ||
+            !ReferenceEquals(block.Grid.Entity.Scene,server.Scene) ||
+            Sessions.Client?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is not { } players ||
+            players.LocalPlayerController == null || (long)players.LocalPlayerIdentity == 0 ||
+            server.SessionComponents.TryGet<PermissionsSessionComponent>() is not { } permissions ||
+            !DefinitionManager.Instance.TryGetConfiguration<PermissionsConfiguration>(out var config) ||
+            block.Entity.TryGet<BlockPermissionsComponent>() is not { } access ||
+            block.Grid.Entity.TryGet<OwnershipComponent>() is not { } owner || (long)owner.Owner == 0) return false;
+        var me=players.LocalPlayerIdentity;
+        if (owner.Owner.Equals(me))
+        {
+            if (!permissions.IsOwner(block.Grid.Entity,me)) return false;
+        }
+#if SE2_PLAYTEST
+        // Temporary shared team for the Play Test only. Replace with the faction
+        // branch when competitive teams ship. A private port still requires access.
+        else if (server.SessionComponents.TryGet<Keen.Game2.Simulation.GameSystems.Identities.IdentitiesSessionComponent>() is not {} identities ||
+            !identities.IsPlayerIdentity(owner.Owner) || identities.IsNPC(owner.Owner) ||
+            server.SessionComponents.TryGet<RelationsSessionComponent>()?.GetRelationFromOwners(me,owner.Owner)==RelationState.Hostile ||
+            (access.AccessGroup!=config.CrewAccess && access.AccessGroup!=config.FriendAccess && access.AccessGroup!=config.EveryoneAccess)) return false;
+#else
+        else if (server.SessionComponents.TryGet<RelationsSessionComponent>()?.GetRelationFromOwners(me,owner.Owner) != RelationState.NonHostile ||
+            server.SessionComponents.TryGet<FactionsSessionComponent>()?.InSameFaction(me,owner.Owner) != true ||
+            !permissions.IsFriendly(me,block.Grid.Entity) ||
+            (access.AccessGroup!=config.CrewAccess && access.AccessGroup!=config.FriendAccess && access.AccessGroup!=config.EveryoneAccess)) return false;
+#endif
+        return permissions.CanUseBlockAction(block.Entity,block.Grid.Entity,me,config.UnrestrictedUse);
     }
 
     private static string ReadPorts(CubeBlockComponent seat, CubeGridComponent source, Vector3D center, Dictionary<string,DockPort> portList)
@@ -148,7 +234,7 @@ internal sealed partial class GpsFlight
                 entity.TryGet<ConnectorComponent>() is not { } port) continue;
             var grid = block.Grid;
             bool own = grid == source;
-            if (GridHelper.GetGridId(grid.Data) < 0 || !MayDock(block)) continue;
+            if (GridHelper.GetGridId(grid.Data) < 0 || !(own ? MayDock(block) : MayReceive(block))) continue;
             double distance = (port.WorldSpacePivotTransform.Position - center).Length();
             if (!double.IsFinite(distance)) continue;
             string label = grid.DisplayName.EvaluateText();
@@ -210,7 +296,9 @@ internal sealed partial class GpsFlight
         if (!(Math.Abs(twist)<=Math.PI && Math.Abs(stationUp.LengthSquared()-1)<.001))
             return "Invalid docking orientation";
         var candidate = new DockRun(ship, station, face.Position, normal, hull, stationUp,twist);
+        if (pick.NearGps) candidate.Marker=new Vector3D(command.X,command.Y,command.Z);
         if (ValidateDock(seat,candidate, hull,releasing) is { } error) return error;
+        if (CheckBerth(candidate,seat,center) is { } blocked) return blocked;
         run = candidate;
         return null;
     }
@@ -225,8 +313,10 @@ internal sealed partial class GpsFlight
         if (ship.Grid != simulationGrid || !ship.Current || !station.Current)
             return "Docking target changed or lost";
         if (!ReceiverEnabled(station.Item.Key)) return "Receiving port disabled";
+        if (run.Marker is { } marker && !DockGuidance.InsideSearch((station.Port.WorldSpacePivotTransform.Position-marker).LengthSquared()))
+            return "Receiving port outside GPS search radius";
         if (!Stationary(station.Grid)) return "Receiving grid moving · Wait until parked";
-        if (!MayDock(ship.Block) || !MayDock(station.Block)) return "Connector access lost";
+        if (!MayDock(ship.Block) || !MayReceive(station.Block)) return "Connector ownership, faction or access changed";
         var face = station.Port.WorldSpacePivotTransform;
         long tick = Environment.TickCount64;
         var normal = new Vector3D(face.Orientation.GetForward());

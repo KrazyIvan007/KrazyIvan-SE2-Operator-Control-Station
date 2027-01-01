@@ -180,7 +180,7 @@ internal sealed partial class MfdDisplayWindow
 
     private void CreateFlightPanel()
     {
-        var panel = new StackPanel { Margin = new Thickness(10) };
+        var panel = new StackPanel { Margin = new Thickness(5) };
         flightPanel = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var header = new DockPanel();
@@ -190,9 +190,32 @@ internal sealed partial class MfdDisplayWindow
         dockManage = NavigationButton("Docking Manager", () => ManageDock?.Invoke());
         DockPanel.SetDock(dockManage, Dock.Right);
         header.Children.Add(dockManage);
-        header.Children.Add(new TextBlock { Text = "Autopilot", Foreground = Accent, FontSize = 16, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(DisplayHeading("AUTOPILOT"));
         panel.Children.Add(header);
-        panel.Children.Add(navigationPanel = new StackPanel());
+        var flightBody=new Grid();
+        flightBody.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+        flightBody.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+        flightBody.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(3,GridUnitType.Star)});
+        flightBody.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(2,GridUnitType.Star)});
+        panel.Children.Add(flightBody);
+        navigationPanel = new StackPanel();
+        var flightChoices=DisplayTile(navigationPanel);
+        flightBody.Children.Add(flightChoices);
+        var reportBody=new StackPanel();
+        var reportCard=DisplayTile(reportBody);
+        flightBody.Children.Add(reportCard);
+        foreach(var card in new[]{flightChoices,reportCard})
+            card.SetBinding(VisibilityProperty,new System.Windows.Data.Binding(nameof(Visibility)){Source=navigationPanel});
+        void ArrangeFlight(double width)
+        {
+            bool wide=width>=695;
+            Grid.SetColumnSpan(flightChoices,wide ? 1 : 2);
+            Grid.SetRow(reportCard,wide ? 0 : 1);
+            Grid.SetColumn(reportCard,wide ? 1 : 0);
+            Grid.SetColumnSpan(reportCard,wide ? 1 : 2);
+        }
+        ArrangeFlight(0);
+        flightBody.SizeChanged+=(_,e)=>{if(e.WidthChanged) ArrangeFlight(e.NewSize.Width);};
         AddFlightSpeed(navigationPanel);
         var gpsPanel = gpsControls = new StackPanel();
         CreateDockPicker(navigationPanel);
@@ -204,7 +227,7 @@ internal sealed partial class MfdDisplayWindow
             nextFlightRead = 0;
             if (flightProblem != null) FlightProblem(null);
         };
-        gpsPanel.Children.Add(new TextBlock { Text = "GPS destination", Foreground = Muted });
+        gpsPanel.Children.Add(DisplayHeading("GPS DESTINATION"));
         var pickerRow = new DockPanel();
         setFlightHome = NavigationButton("Set as Home", () =>
         {
@@ -215,6 +238,7 @@ internal sealed partial class MfdDisplayWindow
         pickerRow.Children.Add(setFlightHome);
         pickerRow.Children.Add(flightTargets);
         gpsPanel.Children.Add(pickerRow);
+        AddGpsDock(gpsPanel);
         var homeRow = new DockPanel();
         flyHome = NavigationButton("Take Me Home", FlyHome);
         ToolTipService.SetShowOnDisabled(flyHome, true);
@@ -224,6 +248,10 @@ internal sealed partial class MfdDisplayWindow
         var actions = new WrapPanel();
         actions.Children.Add(checkFlight = NavigationButton("Check route", () => SendFlight("Check")));
         actions.Children.Add(flightStart = NavigationButton("Engage Autopilot", () => SendFlight("Start")));
+        flightStart.Background=DisplayActiveTab;
+        flightStart.Foreground=DisplayCyan;
+        flightStart.BorderBrush=DisplayCyan;
+        flightStart.MinHeight=32;
         gpsPanel.Children.Add(actions);
         gpsPanel.Children.Add(homeRow);
         navigationPanel.Children.Insert(0,flightProblem = new TextBlock { TextWrapping = TextWrapping.Wrap,
@@ -238,15 +266,21 @@ internal sealed partial class MfdDisplayWindow
             Margin = new Thickness(0,5,0,4), Padding = new Thickness(0,4,0,4), Child = escape });
         var stop = new WrapPanel();
         stop.Children.Add(flightStop = NavigationButton("CANCEL AUTOPILOT", () => SendFlight("Stop")));
+        flightStop.Foreground=ColorBrush("#FFADAC");
+        flightStop.Background=ColorBrush("#321F2B");
+        flightStop.BorderBrush=ColorBrush("#995058");
+        flightStop.MinHeight=34;
+        flightStop.FontWeight=FontWeights.SemiBold;
         flightStop.ToolTip = "Brake to a stop before handing control back.";
         stop.Children.Add(flightCancel = NavigationButton("Take Control", () => SendFlight("Cancel")));
         flightCancel.ToolTip = "Return control to the seated pilot immediately with dampeners on.";
         navigationPanel.Children.Insert(0, stop);
         gpsPanel.Children.Add(walk = new CheckBox { Content = "Continue while I walk aboard", Foreground = Ink,
             Margin = new Thickness(0,5,0,2), ToolTip = "Single Player only. Keep dampeners on and stay within the pilot separation distance set in Autopilot Settings (default 200 m)." });
-        panel.Children.Add(flightStatus = new TextBlock { Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,4,0,0) });
-        panel.Children.Add(flightEta = new TextBlock { Foreground = Accent, Margin = new Thickness(0,2,0,2) });
-        panel.Children.Add(forecast = new TextBlock { Foreground = Ink, TextWrapping = TextWrapping.Wrap });
+        reportBody.Children.Add(DisplayHeading("FLIGHT STATUS"));
+        reportBody.Children.Add(flightStatus = new TextBlock { Foreground = Ink, FontSize=14, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,4,0,0) });
+        reportBody.Children.Add(flightEta = new TextBlock { Foreground = DisplayCyan, FontWeight=FontWeights.SemiBold, TextWrapping=TextWrapping.Wrap, FontSize=19, Margin = new Thickness(0,5,0,9) });
+        reportBody.Children.Add(forecast = new TextBlock { Foreground = Ink, TextWrapping = TextWrapping.Wrap });
         soundPanel = new StackPanel { Visibility = Visibility.Collapsed };
         var discover = new DockPanel { Margin = new Thickness(0,4,0,4) };
         discover.Children.Add(refreshSounds = NavigationButton("Find sound blocks", () => SendFlight("Sounds")));
@@ -385,22 +419,22 @@ internal sealed partial class MfdDisplayWindow
         var points = Items(Member(gps, "Points")).ToArray();
         if (clear)
         {
-            if (navigation.GpsHomes.GetValueOrDefault(world)?.Resolve(points.Select(Destination).OfType<GpsDestination>())?.Id != id) return false;
-            navigation.GpsHomes.Remove(world);
+            if (navigation.SavedHome(frame)?.Resolve(points.Select(Destination).OfType<GpsDestination>())?.Id != id) return false;
+            return navigation.SetHome(frame,null);
         }
         else
         {
             var target = points.Where(p => String(p, "Id") == id && Bool(p, "Visible") == true)
                 .Select(Destination).FirstOrDefault();
             if (target == null) return false;
-            navigation.GpsHomes[world] = target;
+            return navigation.SetHome(frame,target);
         }
-        return true;
     }
 
     private sealed record RevealRequest(string Id, string Seat, string Profile, string World, int Process,
         GpsDestination Target, long Expires);
     private RevealRequest? homeReveal;
+    internal void CancelPendingHome() => homeReveal=null;
     private Guid? departureId;
     private long departureDeadline;
     private TextBlock? flightProblem;
@@ -424,7 +458,7 @@ internal sealed partial class MfdDisplayWindow
             return;
         }
         FlightProblem(null);
-        var saved = navigation.GpsHomes.GetValueOrDefault(flightWorld);
+        var saved = navigation.SavedHome(frame);
         var home = saved?.Resolve(Items(Member(gps, "Points")).Select(Destination).OfType<GpsDestination>());
         if (home == null) { FlightProblem("Home is missing or has moved. Set Home again in GPS."); return; }
         if (ActiveHome(gps,saved) != null) { StartHome(home); return; }
@@ -449,7 +483,7 @@ internal sealed partial class MfdDisplayWindow
     private void ContinueHome(JsonElement? gps, bool occupied, bool active, int? pid, long now)
     {
         if (homeReveal is not { } request || navigation == null) return;
-        var saved = navigation.GpsHomes.GetValueOrDefault(flightWorld);
+        var saved = navigation.SavedHome(frame);
         var status = navigation.Status(gps);
         if (!IsNavigationFrameFresh || !occupied || active || request.Seat != flightSeat ||
             request.Process != pid || request.Profile != navigation.RadarProfile ||
@@ -574,10 +608,10 @@ internal sealed partial class MfdDisplayWindow
         bool guest=Bool(snapshot,"GuestFlight")==true;
         if (guest && report==null && occupied) flightStatus.Text="Guest flight · Experimental · Stay seated with dampeners on.";
         showAlerts!.IsEnabled = !guest && !active && homeReveal == null && departureId == null;
-        var saved = navigation?.GpsHomes.GetValueOrDefault(world);
+        var saved = navigation?.SavedHome(snapshot);
         var home = saved?.Resolve(Items(Member(gps,"Points")).Select(Destination).OfType<GpsDestination>());
         bool live = IsNavigationFrameFresh && world.Length > 0 && navigation != null && !navigation.Status(gps).Busy;
-        setFlightHome!.IsEnabled = live && !active && departureId == null && selectedPoint != null && home != selectedPoint;
+        setFlightHome!.IsEnabled = live && MfdNavigation.HomeKey(snapshot)!=null && !active && departureId == null && selectedPoint != null && home != selectedPoint;
         setFlightHome.ToolTip = HomeTooltip(saved);
         flyHome!.IsEnabled = !guest && ready && live && saved != null;
         homeStatus!.Text = guest ? "Take Me Home needs host fuel and power data. Select a GPS above." : saved == null ? HomeHint : home == null
@@ -772,6 +806,11 @@ internal sealed partial class MfdDisplayWindow
             member=chosen.Key;
         }
         PortAssignment? pair = dockAction ? SelectedPair() : null;
+        if (!home && action is ("Start" or "Check") && gpsDock.IsChecked==true)
+        {
+            if (!DockFrameReady() || gpsOutlet.SelectedItem is not GpsOutlet outlet) return;
+            pair=new(outlet.Key,"",NearGps:true);
+        }
         if (dockAction && (!DockFrameReady() || departureId != null || homeReveal != null || pair == null)) return;
         if (action == "Escape" && (!IsNavigationFrameFresh || String(frame,"SeatId") != flightSeat ||
             Bool(frame, "SeatOccupied") != true)) return;
@@ -846,7 +885,7 @@ internal sealed partial class MfdDisplayWindow
             ValidFlightSpeed("",out _)) throw new InvalidOperationException("Invalid speed field limits.");
         var previous = (settings.Page, frame, connection);
         using var sample = JsonDocument.Parse("""
-            {"Ship":"Sample ship","SeatOccupied":true,"SeatId":"test/1/0","GridId":"test/1",
+            {"Ship":"Sample ship","SeatOccupied":true,"SeatId":"test/1/0","GridId":"test/1","Player":{"Identity":"sample","SaveName":"Home test"},
              "Gps":{"WorldId":"test","Points":[{"Id":"1","Name":"Survey site","Visible":true,"X":1000,"Y":0,"Z":0},{"Id":"2","Name":"Hidden","Visible":false,"X":0,"Y":0,"Z":0}]},
              "CanChooseAudio":true,"Speakers":[{"Id":"1,2,3","Name":"Bridge speaker"}]}
             """);
@@ -875,7 +914,7 @@ internal sealed partial class MfdDisplayWindow
             if (navigation != null)
             {
                 UpdateHome("test", "1");
-                if (navigation.GpsHomes.GetValueOrDefault("test") != survey || !homeStatus.Text.Contains("Survey site") ||
+                if (navigation.SavedHome(frame) != survey || !homeStatus.Text.Contains("Survey site") ||
                     HomeTooltip(survey) != "Applying this will remove your previous Home location.")
                     throw new InvalidDataException("Could not set Home from Autopilot.");
                 CapturePreview(path + ".home.png");
@@ -888,7 +927,7 @@ internal sealed partial class MfdDisplayWindow
                 CapturePreview(path + ".refused.png");
                 FlightProblem(null);
                 UpdateHome("test", "1", clear: true);
-                if (navigation.GpsHomes.ContainsKey("test")) throw new InvalidDataException("Clear Home failed.");
+                if (navigation.SavedHome(frame)!=null) throw new InvalidDataException("Clear Home failed.");
             }
             ToggleCrewAlerts();
             RefreshSounds(sample.RootElement,true);

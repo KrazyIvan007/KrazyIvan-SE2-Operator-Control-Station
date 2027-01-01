@@ -1,6 +1,11 @@
 using System.Diagnostics;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.ResourceDistribution.Conveyors;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Movement;
+using Keen.Game2.Simulation.WorldObjects.Weapons;
+using Keen.Game2.Simulation.WorldObjects.Tools.Voxels;
+using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.BlockOctrees;
 using Keen.VRage.Core;
@@ -15,7 +20,8 @@ internal static partial class Hooks
     // All cell data crossing to the writer is immutable and in grid coordinates.
     // Never pass a live SE2 entity or world-space points from an earlier pose.
     private sealed record RoomPart(Vector3D Min, Vector3D Max, string Category,
-        Vector3D[][] Faces, ConveyorSegment[] Routes, Vector3D? Access, string? Label, bool Damaged);
+        Vector3D[][] Faces, ConveyorSegment[] Routes, Vector3D? Access, string? Label, bool Damaged,
+        Vector3D[]? EquipmentCorners, bool Pane=false);
     private const int PartsPerBand = 8192;
     private sealed record RoomSnapshot(WorldTransform Transform, Vector3D Local, RoomPart[][] Cells, int Range, bool Mobile,
         RoomPart[][]? OuterCells = null);
@@ -210,7 +216,10 @@ internal static partial class Hooks
         var inverse = Quaternion.Inverse(transform.Orientation);
         Vector3D Local(Vector3D world) => Vector3D.Transform(world - transform.Position, inverse);
         string key = DefinitionKey(block);
-        string category = IsConveyorPath(block) ? "Conveyors" : BlockCategory(key);
+        bool cargo = CargoManager.IsDedicatedCargoDefinition(block.Definition.Guid, block.Definition.BlockKind?.Guid);
+        var connector = block.Entity.TryGet<ConnectorComponent>();
+        bool pipe=IsConveyorPath(block);
+        string category = pipe ? "Conveyors" : cargo ? "Cargo" : MachineCategory(block,key,connector!=null);
         ConveyorSegment[] routes = [];
         if (category == "Conveyors")
         {
@@ -218,18 +227,42 @@ internal static partial class Hooks
             if (routes.Length!=0) category="Conveyor housing";
             else if (isolated) category="Disconnected conveyors";
         }
-        var faces = category.Length == 0 ? ReadRadarBlockFaces(block, 192, detailed) : [];
-        foreach (var face in faces)
-            for (int i = 0; i < face.Length; i++) face[i] = Local(face[i]);
-        bool cargo = CargoManager.IsDedicatedCargoDefinition(block.Definition.Guid, block.Definition.BlockKind?.Guid);
-        Vector3D? access = block.Entity.TryGet<ConnectorComponent>() is { } connector
+        else if(category.Length!=0 && block.Entity.TryGet<ConveyorComponent>()!=null)
+            routes=ReadConveyorRoute(block,transform,center,out _,category,min,max);
+        bool pane=IsAngledPane(block);
+        var faces = pipe ? [] : pane ? PaneFaces(block,min,max,Local) : ReadRadarBlockFaces(block, 192, detailed);
+        if(!pane)
+            foreach (var face in faces)
+                for (int i = 0; i < face.Length; i++) face[i] = Local(face[i]);
+        Vector3D[]? equipment=null;
+        if (!pipe && category.Length!=0)
+        {
+            // Order the eight measured corners in the block's own basis. This
+            // preserves mounting direction without sending another pose per frame.
+            var rotation=block.Entity.Data.GetWorldTransform().Orientation;
+            Vector3D Axis(Vector3D axis)
+            {
+                var direction=Vector3D.Transform(Vector3D.Transform(axis,rotation),inverse);
+                return new(Math.Round(direction.X),Math.Round(direction.Y),Math.Round(direction.Z));
+            }
+            var x=Axis(new(1,0,0)); var y=Axis(new(0,1,0)); var z=Axis(new(0,0,1));
+            if (Vector3D.Dot(Vector3D.Cross(x,y),z)!=1 || x.LengthSquared()!=1 || y.LengthSquared()!=1 || z.LengthSquared()!=1)
+                (x,y,z)=(new(1,0,0),new(0,1,0),new(0,0,1));
+            equipment=new Vector3D[8];
+            for (int i=0;i<8;i++)
+            {
+                var d=((i&1)==0 ? -x : x)+((i&2)==0 ? -y : y)+((i&4)==0 ? -z : z);
+                equipment[i]=new(d.X<0?min.X:max.X,d.Y<0?min.Y:max.Y,d.Z<0?min.Z:max.Z);
+            }
+        }
+        Vector3D? access = connector!=null
             ? Local(connector.WorldSpacePivotTransform.Position) : cargo ? center : null;
         string? label = null;
         if (cargo || key.Contains("locker") || key.Contains("chest"))
             label = block is FunctionalBlockComponent component && !string.IsNullOrWhiteSpace(component.DisplayName.RawText)
                 ? component.DisplayName.EvaluateText() : key.Contains("locker") ? "Locker" : key.Contains("chest") ? "Chest" : "Cargo container";
         return new(min, max, category, faces, routes, access, label,
-            block.HealthIntegrity < 1f || block.BuildProgress < 1f);
+            block.HealthIntegrity < 1f || block.BuildProgress < 1f,equipment,pane);
     }
 
     // Physical routing block kinds in the SP and Play Test catalogs. A machine
@@ -256,9 +289,61 @@ internal static partial class Hooks
         block.Definition.BlockKind?.Guid is Guid id && ConveyorKinds.Contains(id) ||
         block.Definition.Guid==SorterLarge || block.Definition.Guid==SorterSmall;
 
-    private static string BlockCategory(string key) => key.Contains("assembler") || key.Contains("fabricator") ? "Assemblers"
+    // Stable block kinds also work when display names are translated. Equipment
+    // occupies its own volume. Do not invent a straight pipe through its center.
+    private static readonly Dictionary<Guid,string> MachineKinds = new()
+    {
+        [new("fa4b36a2-d96c-44cd-bf75-fdf67289e400")]="Hydrogen tanks",
+        [new("4ecfaced-4ce4-4c37-9f66-f43cd6f04a93")]="Oxygen tanks",
+        [new("a35d3e9c-a93b-4d95-b711-357ca1c66beb")]="Assemblers",
+        [new("99eb6da8-d60a-405e-b618-c665c868b3a5")]="Fabricators",
+        [new("dc3b0fbc-fc22-45fd-b950-2233a38eea47")]="Gearforges",
+        [new("7487a403-543f-445f-b9d6-d06d8ed27a47")]="Refineries",
+        [new("781de383-e433-417d-a0f7-7880072f3263")]="Smelters",
+        [new("ad57103d-1c7b-43c3-9d88-310c9bce05cc")]="Survival kits"
+    };
+
+    private static string MachineCategory(CubeBlockComponent block,string key,bool connector)
+    {
+        if(block.Definition.BlockKind?.Guid is Guid kind && MachineKinds.TryGetValue(kind,out var type))return type;
+        if(block.Entity.TryGet<ItemEjectorComponent>()!=null || key.Contains("ejector"))return "Ejectors";
+        if(connector)return "Connectors";
+        if(block.Entity.TryGet<DrillComponent>()!=null)return "Drills";
+        if(block.Entity.TryGet<ProjectileWeaponBaseComponent>()!=null)return "Weapons";
+        bool port=block.Entity.TryGet<ConveyorComponent>()!=null;
+        if(block.Entity.TryGet<ThrusterComponent>()!=null && port)return "Fuel thrusters";
+        var known=BlockCategory(key);
+        return known.Length>0 || !port ? known : "Other port devices";
+    }
+
+    private static string BlockCategory(string key) => key.Contains("assembler") ? "Assemblers"
+        : key.Contains("fabricator") ? "Fabricators"
+        : key.Contains("gearforge") ? "Gearforges"
+        : key.Contains("smelter") ? "Smelters"
         : key.Contains("refinery") ? "Refineries"
-        : key.Contains("door") || key.Contains("airlock") ? "Doors" : "";
+        : key.Contains("cargocontainer") || key.Contains("containercargo") ? "Cargo"
+        : key.Contains("collector") ? "Collectors"
+        : key.Contains("survivalkit") ? "Survival kits"
+        : key.Contains("welder") ? "Welders"
+        : key.Contains("grinder") ? "Grinders"
+        : key.Contains("drill") ? "Drills"
+        : key.Contains("o2h2generator") || key.Contains("gasgenerator") || key.Contains("generatoro2h2") ? "Gas generators"
+        : key.Contains("oxygenfarm") ? "Oxygen farms"
+        : key.Contains("hydrogenengine") || key.Contains("enginehydrogen") ? "Hydrogen engines"
+        : key.Contains("waterpump") ? "Water pumps"
+        : key.Contains("piston") ? "Pistons"
+        : key.Contains("hinge") ? "Hinges"
+        : key.Contains("rotor") ? "Rotors"
+        : key.Contains("door") || key.Contains("airlock") ? "Doors"
+        : key.Contains("battery") ? "Batteries"
+        : key.Contains("tank") && key.Contains("hydrogen") ? "Hydrogen tanks"
+        : key.Contains("tank") && key.Contains("oxygen") ? "Oxygen tanks"
+        : key.Contains("tank") && key.Contains("water") ? "Water tanks"
+        : key.Contains("gastank") || key.Contains("tankgas") ? "Tanks"
+        : key.Contains("reactor") ? "Reactors"
+        : key.Contains("thruster") ? "Thrusters"
+        : key.Contains("gyroscope") ? "Gyros"
+        : key.Contains("controlseat") || key.Contains("pilotseat") ? "Seats" : "";
 
     private static void AdvanceRooms(long now)
     {
@@ -299,10 +384,12 @@ internal static partial class Hooks
     private static IEnumerable<FpsGrid> RoomGeometry(RoomSnapshot[] rooms)
     {
         int remainingFaces = 1280;
+        int machineFaces = 448;
         foreach (var room in rooms)
         {
             var seen = new HashSet<(Vector3D, Vector3D)>();
             var boxes = new List<(string,Vector3D,Vector3D,bool)>();
+            var equipment = new List<FpsBody>();
             var access = new List<Vector3D>();
             var storage = new List<(Vector3D,string)>();
             var routes = new List<ConveyorSegment>();
@@ -317,6 +404,13 @@ internal static partial class Hooks
             if (room.OuterCells != null)
                 candidates = candidates.Concat(room.OuterCells.SelectMany(items => items));
             int inner = 0, outer = 0;
+            var sockets=new List<ConveyorSegment>();
+            var contacts=new Ocs.Lcd.RadarPortIndex();
+            int owner=0;
+            // Preserve both distance bands. Spend face detail on glass first
+            // without sorting the full set of grid blocks a second time.
+            var selected=new List<RoomPart>();
+            var windows=new List<RoomPart>();
             foreach (var part in candidates.Where(p => seen.Add((p.Min,p.Max)))
                          .Where(p => Distance(p) <= room.Range * room.Range).OrderBy(Distance))
             {
@@ -325,7 +419,25 @@ internal static partial class Hooks
                     if (++inner > PartsPerBand) continue;
                 }
                 else if (++outer > PartsPerBand) break;
-                if (part.Faces.Length > 0 && part.Faces.Length <= remainingFaces)
+                (part.Pane ? windows : selected).Add(part);
+            }
+            foreach(var part in windows.Concat(selected))
+            {
+                owner++;
+                if (part.EquipmentCorners!=null)
+                {
+                    // Never merge adjoining machines. Retain highlight and damage
+                    // metadata with their faces, within the existing scan budget.
+                    Vector3D[][]? shape=null;
+                    if (part.Faces.Length>0 && part.Faces.Length<=Math.Min(remainingFaces,machineFaces))
+                    {
+                        shape=part.Faces.Select(face=>face.Select(World).ToArray()).ToArray();
+                        remainingFaces-=shape.Length;
+                        machineFaces-=shape.Length;
+                    }
+                    equipment.Add(new(part.Category,part.EquipmentCorners.Select(World).ToArray(),room.Mobile,part.Damaged,shape));
+                }
+                else if (part.Faces.Length > 0 && part.Faces.Length <= remainingFaces)
                 {
                     var target = part.Damaged ? damagedFaces : faces;
                     foreach (var face in part.Faces) target.Add(face.Select(World).ToArray());
@@ -335,10 +447,21 @@ internal static partial class Hooks
                 if (part.Access is { } marker) access.Add(World(marker));
                 if (part.Label != null) storage.Add((World((part.Min + part.Max) * .5), part.Label));
                 foreach (var segment in part.Routes)
+                {
+                    var p=segment.Start;
+                    if(segment.Device!=null || (p-(part.Min+part.Max)*.5).LengthSquared()>.000001)
+                        contacts.Add(p.X,p.Y,p.Z,owner);
+                    if(segment.Device!=null) { sockets.Add(segment); continue; }
+                    contacts.Add(segment.End.X,segment.End.Y,segment.End.Z,owner);
                     routes.Add(new(World(segment.Start), World(segment.End), segment.Radius, segment.Isolated));
+                }
             }
+            // Match only touching ports in this grid. A nearby pipe on a docked ship is unrelated.
+            foreach(var socket in sockets)
+                if(contacts.Touching(socket.Start.X,socket.Start.Y,socket.Start.Z))
+                    routes.Add(new(World(socket.Start),World(socket.End),socket.Radius,false,socket.Device));
             yield return new(room.Transform, boxes.ToArray(), access.ToArray(), routes.ToArray(), faces.ToArray(), damagedFaces.ToArray(),
-                storage.ToArray(), room.Mobile);
+                storage.ToArray(), room.Mobile,equipment.ToArray());
         }
     }
 }

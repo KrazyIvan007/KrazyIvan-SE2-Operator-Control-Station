@@ -12,27 +12,61 @@ public partial class App : Application
     private void DialogLoaded(object sender, RoutedEventArgs args) => OcsWindowChrome.Apply(sender,args);
     internal const string ProductName = "KrazyIvan's SE2 Controls";
 
-    // A single, version-independent handle covers both launch routes and test copies.
+    // Developer builds use private profiles and never acquire the live-session mutex.
+    internal static bool DeveloperSession =>
+#if OCS_DEVELOPER_SESSIONS
+        true;
+#else
+        false;
+#endif
+    private DirectoryInfo? checkHome;
+    internal static string DataHome { get; private set; } = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
     // Keep it open until shutdown. Windows also closes it if the process crashes.
     private System.Threading.Mutex? instance;
     protected override void OnExit(ExitEventArgs e)
     {
         try { base.OnExit(e); }
-        finally { instance?.Dispose(); }
+        finally
+        {
+            instance?.Dispose();
+            try { checkHome?.Delete(recursive:true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     private void Start(object sender, StartupEventArgs e)
     {
         using var identity=System.Security.Principal.WindowsIdentity.GetCurrent();
-        instance=new System.Threading.Mutex(false,@"Local\KIVLogics.SE2OCS."+identity.User!.Value,out bool first);
+        bool diagnostic = e.Args is ["--check", _] or ["--check", _, "command-panel" or "flight-panel"];
+        if (e.Args.Contains("--check") && (!diagnostic || string.IsNullOrWhiteSpace(e.Args[1])))
+        {
+            Shutdown(2);
+            return;
+        }
+        string session = @"Local\KIVLogics.SE2OCS.";
+#if OCS_DEVELOPER_SESSIONS
+        session += $"Developer.{Environment.ProcessId}.";
+#endif
+        instance=new System.Threading.Mutex(false,session+identity.User!.Value,out bool first);
         if(!first)
         {
             instance.Dispose();
             instance=null;
+            if (diagnostic) { Shutdown(3); return; }
             MessageBox.Show("SE2OCS is already running. You can’t open a second instance. Switch to the open OCS window to continue.",
                 ProductName,MessageBoxButton.OK,MessageBoxImage.Information);
             Shutdown();
             return;
+        }
+        if (diagnostic || DeveloperSession)
+        {
+            // Private profile, settings and telemetry paths. No changes to the parent process or Windows settings.
+            checkHome = Directory.CreateTempSubdirectory("SE2OCS-Check-");
+            DataHome = checkHome.FullName;
+            Directory.CreateDirectory(Profile.Root);
+            Environment.SetEnvironmentVariable("TEMP", DataHome);
+            Environment.SetEnvironmentVariable("TMP", DataHome);
         }
         OcsWindowChrome.Register();
         if (e.Args.FirstOrDefault()!="--check")
@@ -50,6 +84,13 @@ public partial class App : Application
                 var file = Path.Combine(Installation.GameFolder(), name.Name + ".dll");
                 return File.Exists(file) ? AssemblyLoadContext.Default.LoadFromAssemblyPath(file) : null;
             };
+            if (e.Args is ["--check", var panelPath, "command-panel" or "flight-panel"])
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                MfdCoordinator.CheckFlightPanel(panelPath);
+                Shutdown();
+                return;
+            }
             var window = new MainWindow();
             if (e.Args is ["--check", var screenshot])
             {
@@ -97,8 +138,13 @@ public partial class App : Application
                 WindowMonitors.CheckRestore();
                 MfdDisplayRadar.CheckContactTypes();
                 MfdDisplayRadar.CheckNavigationLayers();
+                Render(screenshot+".station-home.png",true);
                 window.VerifyDashboardLayout();
+                BindingReview.CheckBuildingInputs(screenshot);
+                BuildingToolsWindow.Check((host,name)=>Render(screenshot+"."+name+".png",true,host));
+                MfdDisplayWindow.CheckSlopedDamage();
                 File.WriteAllText(screenshot+".checks.log","Dashboard passed. Checking remote panel.\n");
+                GridControlPanelWindow.CheckProduction((host,label) => Render(screenshot + "." + label + ".png", true, host));
                 GridControlPanelWindow.CheckRemotePanel(screenshot);
                 PlayerLiveStatus.Check(host=>Render(screenshot+".live.png",true,host));
                 GridProjectWindow.Check(host=>Render(screenshot+".project.png",true,host),host=>Render(screenshot+(host is not GridLayoutWindow?".saveas.png":host is GridLayoutWindow { EquipmentPanel.IsVisible:true }?".equipment.png":host is GridLayoutWindow { FootprintPanel.IsVisible:true }?".size.png":host is GridLayoutWindow { RecentPanel.IsVisible:true }?".recent.png":host is GridLayoutWindow { Layout.Glass:true }?".glass.png":host is GridLayoutWindow panel && panel.Layout.Obstructions.Count>0?".impeded.png":".floor.png"),true,host));
@@ -122,6 +168,7 @@ public partial class App : Application
                         var edge = modal.Template?.FindName("ModalOutline",modal) as FrameworkElement;
                         outlined = edge?.IsVisible == true;
                         if (modal == warning) Render(screenshot + ".boost-conflict.png", true, modal);
+                        if (modal is AppSettingsWindow) Render(screenshot+".settings.png",true,modal);
                         File.AppendAllText(screenshot+".checks.log",$"Modal loaded {modal.IsLoaded}, edge {edge?.Visibility}, style {modal.WindowStyle}, modal {System.Windows.Interop.ComponentDispatcher.IsThreadModal}.\n");
                     }
                     finally { modal.Close(); }
@@ -193,6 +240,8 @@ public partial class App : Application
                 window.DashboardProfile.Text = activeProfileLabel;
                 window.Status.Text = status;
                 window.ShowKeybindings(true);
+                window.CheckBindingWorkspace((host,name)=>Render(screenshot+"."+name+".png",true,host));
+                File.AppendAllText(screenshot+".checks.log","Keybindings, device views, scaled layout and saved profile passed.\n");
                 var wizard = new CustomHardwareWizard("Example controller",
                     [new(new("", "Axis", "X"), "Steering"), new(new("", "Axis", "Y"), "Throttle"),
                      new(new("", "Button", "1"), "Lights"), new(new("", "Hat", "1"), "View hat")])
@@ -398,9 +447,15 @@ public partial class App : Application
                 return;
             }
             MainWindow = window;
-            window.Loaded += window.CheckReleaseAtStartup;
+            if (DeveloperSession)
+            {
+                window.Title += "  ·  Developer preview";
+                window.LaunchButton.IsEnabled = window.LoaderLaunchButton.IsEnabled = false;
+            }
+            else window.Loaded += window.CheckReleaseAtStartup;
             window.Show();
             window.ShowProfileCompatibilityNote();
+            if (e.Args is ["--command-panel" or "--flight-panel"]) window.ShowFlightPanel();
         }
         catch (ProfileLoadException incompatible) when (e.Args.FirstOrDefault() != "--check")
         {

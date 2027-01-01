@@ -297,21 +297,31 @@ internal sealed class GroundRadarTelemetry
         if (!(span>0 && double.IsFinite(span))) return null;
         var inverse=Quaternion.Inverse(view.Orientation);
         var boxes=new List<(System.Numerics.Vector3,System.Numerics.Vector3)>(shipScan.Parts.Length);
+        var triangles=new List<(System.Numerics.Vector3,System.Numerics.Vector3,System.Numerics.Vector3)>();
+        System.Numerics.Vector3 ProjectPoint(Vector3D local)
+        {
+            var v=Vector3D.Transform(Vector3D.Transform(local-(Vector3D)bounds.Center,world.Orientation),inverse)/span;
+            return new((float)v.X,(float)-v.Z,(float)v.Y);
+        }
         foreach (var part in shipScan.Parts)
         {
             if (part.Length==0) continue;
+            if (part.Length==3)
+            {
+                triangles.Add((ProjectPoint(part[0]),ProjectPoint(part[1]),ProjectPoint(part[2])));
+                continue;
+            }
             var low=new System.Numerics.Vector3(float.PositiveInfinity);
             var high=new System.Numerics.Vector3(float.NegativeInfinity);
             foreach (var local in part)
             {
-                var v=Vector3D.Transform(Vector3D.Transform(local-(Vector3D)bounds.Center,world.Orientation),inverse)/span;
-                var p=new System.Numerics.Vector3((float)v.X,(float)-v.Z,(float)v.Y);
+                var p=ProjectPoint(local);
                 low=System.Numerics.Vector3.Min(low,p);
                 high=System.Numerics.Vector3.Max(high,p);
             }
             boxes.Add((low,high));
         }
-        model=Ocs.Lcd.TopoShip.Build(boxes);
+        model=Ocs.Lcd.TopoShip.Build(boxes,triangles);
         modelParts=shipScan.Parts;
         modelSeat=seat;
         return model;

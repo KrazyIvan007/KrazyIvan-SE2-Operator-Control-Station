@@ -180,6 +180,8 @@ internal sealed class GroundStaticGrids
         private Vector3D focus;
         private List<(Vector3D Min,Vector3D Max)> boxes = [];
         private List<Vector3D[]> faces = [];
+        private readonly List<Vector3D[]> panes=[];
+        private int paneFaces;
         internal bool Partial { get; private set; }
         private bool cropped;
         private Task<(Vector3D[][] Parts, bool Partial)>? pending;
@@ -207,6 +209,8 @@ internal sealed class GroundStaticGrids
                 cropped = false;
                 boxes.Clear();
                 faces.Clear();
+                panes.Clear();
+                paneFaces=0;
             }
             int end = Math.Min(index+384,blocks.Length);
             for (; index < end; index++)
@@ -221,6 +225,16 @@ internal sealed class GroundStaticGrids
                     cropped = true;
                     continue;
                 }
+                if(Hooks.IsAngledPane(block) && paneFaces<(docking ? 768 : 384))
+                {
+                    var glass=Hooks.PaneFaces(block,min,max,Local);
+                    if(glass.Length>0 && paneFaces+glass.Length<=(docking ? 768 : 384))
+                    {
+                        panes.AddRange(glass);
+                        paneFaces+=glass.Length;
+                        continue;
+                    }
+                }
                 var shape = Hooks.ReadRadarBlockFaces(block, (docking ? 512 : 256)-faces.Count,
                     Stopwatch.GetElapsedTime(slice).TotalMilliseconds < .55);
                 if (shape.Length == 0) boxes.Add((min,max));
@@ -229,6 +243,8 @@ internal sealed class GroundStaticGrids
             if (index < blocks.Length) return;
             var captured = boxes;
             var triangles = faces;
+            triangles.AddRange(panes);
+            panes.Clear();
             var center = focus;
             bool clipped = cropped;
             boxes = [];

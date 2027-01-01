@@ -1,0 +1,96 @@
+<Window x:Class="VkbHosasControl.FlightPanelOptions" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Command Panel Options" Icon="Assets/ControlStation.ico"
+ Width="920" Height="626" MinWidth="800" MinHeight="486" WindowStartupLocation="CenterOwner"
+ Background="#0A1622" Foreground="#E8F5FE" FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="MinHeight" Value="38"/><Setter Property="Padding" Value="12,5"/>
+   <Setter Property="Margin" Value="0"/><Setter Property="FontSize" Value="14"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+  <Style x:Key="Card" TargetType="Border">
+   <Setter Property="BorderBrush" Value="#304E66"/><Setter Property="Background" Value="#101F2E"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="6"/>
+   <Setter Property="Padding" Value="14"/>
+  </Style>
+  <Style x:Key="Section" TargetType="TextBlock">
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="FontSize" Value="17"/>
+   <Setter Property="Foreground" Value="#84E1FB"/>
+  </Style>
+  <Style x:Key="Caption" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#B2CBDF"/><Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="FontSize" Value="13"/>
+  </Style>
+ </Window.Resources>
+ <DockPanel Margin="18,12,18,14">
+  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+   <Button x:Name="Designer" DockPanel.Dock="Right" Content="Command Panel Customizer" Click="Customize"
+       Background="#144F67" BorderBrush="#50B3D1" ToolTip="Design shared screens using sample readings, even with SE2 closed."/>
+   <StackPanel Margin="0,0,14,0">
+    <TextBlock x:Name="Heading" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+    <TextBlock Style="{StaticResource Caption}" Text="One layout for this profile across all seats, grids and saves."/>
+   </StackPanel>
+  </DockPanel>
+  <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" MinHeight="42">
+   <Button DockPanel.Dock="Right" Content="Cancel" Click="CancelClick" Margin="8,0,0,0" IsCancel="True"/>
+   <Button DockPanel.Dock="Right" Content="Apply to profile" Background="#135875" BorderBrush="#66C9E5" Click="ApplyClick"/>
+   <TextBlock x:Name="Notice" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+  </DockPanel>
+  <Grid>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="1.16*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Card}">
+    <DockPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+       <ComboBox x:Name="TabSide" DockPanel.Dock="Right" Width="132" MinHeight="38" AutomationProperties.Name="Panel buttons and OCS logo position"/>
+       <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" Text="Panel buttons and OCS logo"/>
+      </DockPanel>
+     <CheckBox x:Name="KeepOnTop" DockPanel.Dock="Top" Content="Always on Top" MinHeight="36" Margin="0,-6,0,8"
+        VerticalContentAlignment="Center" ToolTip="Keep the live Command Panel above other windows for this profile."/>
+     <TextBlock DockPanel.Dock="Top" Style="{StaticResource Section}" Text="Panels in this profile"/>
+     <TextBlock DockPanel.Dock="Top" Style="{StaticResource Caption}" Margin="0,4,0,10" Text="Arrange the tabs in order. Removing a screen here keeps it in OCS."/>
+     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+      <TextBlock Style="{StaticResource Caption}" Text="Available screens" Margin="0,0,0,5"/>
+      <DockPanel>
+       <Button x:Name="Add" DockPanel.Dock="Right" Content="Add" Click="AddClick" Margin="7,0,0,0"/>
+       <ComboBox x:Name="Available" MinHeight="38" DisplayMemberPath="Label" AutomationProperties.Name="Available screens"/>
+      </DockPanel>
+     </StackPanel>
+     <ScrollViewer x:Name="RowScroll" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+      <StackPanel x:Name="Rows"/>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+   <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" PanningMode="VerticalOnly">
+    <StackPanel>
+     <Border Style="{StaticResource Card}">
+      <StackPanel>
+       <TextBlock Style="{StaticResource Section}" Text="On foot"/>
+       <CheckBox x:Name="Auto" Content="Switch panels automatically" MinHeight="36" VerticalContentAlignment="Center"
+          Checked="ToggleAuto" Unchecked="ToggleAuto"/>
+       <ComboBox x:Name="Foot" DisplayMemberPath="Name" MinHeight="38" AutomationProperties.Name="On-foot panel"/>
+       <TextBlock Style="{StaticResource Caption}" Margin="0,7,0,0" Text="Choose any panel in this profile. Taking a seat restores your previous tab."/>
+      </StackPanel>
+     </Border>
+     <Border Style="{StaticResource Card}" Margin="0,12,0,0">
+      <StackPanel>
+       <TextBlock Style="{StaticResource Section}" Text="Shared layouts"/>
+       <TextBlock Style="{StaticResource Caption}" Margin="0,5,0,9" Text="Save tabs, order and position for use in other profiles. On-foot settings stay with each profile."/>
+       <DockPanel Margin="0,0,0,12">
+        <Button x:Name="Load" DockPanel.Dock="Right" Content="Load" Click="LoadClick" Margin="7,0,0,0"/>
+        <ComboBox x:Name="Saved" DisplayMemberPath="Name" MinHeight="38" AutomationProperties.Name="Shared layouts"/>
+       </DockPanel>
+       <TextBlock Style="{StaticResource Caption}" Text="Layout name" Margin="0,0,0,5"/>
+       <DockPanel>
+        <Button x:Name="SaveAs" DockPanel.Dock="Right" Content="Save layout" Click="SaveClick" Margin="7,0,0,0"/>
+        <TextBox x:Name="LayoutName" MaxLength="60" Padding="8,4" VerticalContentAlignment="Center" AutomationProperties.Name="Layout name"/>
+       </DockPanel>
+       <Button Content="Restore standard panels" Click="RestoreClick" Margin="0,14,0,0"/>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+  </Grid>
+ </DockPanel>
+</Window>

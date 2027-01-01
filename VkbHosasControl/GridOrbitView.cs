@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -8,6 +9,7 @@ namespace VkbHosasControl;
 
 internal readonly record struct HullBox(int X, int Y, int Z, int MaxX, int MaxY, int MaxZ, int State = 1)
 {
+    internal JsonElement? Pane { get; init; }
     internal Point3D Center => new((X + (double)MaxX) / 2, (Y + (double)MaxY) / 2, (Z + (double)MaxZ) / 2);
 }
 
@@ -17,15 +19,37 @@ internal readonly record struct HullPin(Point3D Position, Brush Brush, double Ra
 // change while dragging. Reported bounds are inclusive half-metre grid cells.
 internal sealed class OrbitHull
 {
+    // Index once per scan. Searching the JSON object for every block scales poorly on large ships.
+    internal static Dictionary<int,JsonElement?>? ReadPanes(JsonElement? panes)
+    {
+        if (panes is not { ValueKind:JsonValueKind.Object } map) return null;
+        var result=new Dictionary<int,JsonElement?>();
+        foreach (var entry in map.EnumerateObject())
+        {
+            var face=entry.Value;
+            if (!int.TryParse(entry.Name,out int index) || index<0 ||
+                face.ValueKind!=JsonValueKind.Array || face.GetArrayLength() is 0 or >1728 ||
+                face.GetArrayLength()%9!=0) continue;
+            if (face.EnumerateArray().All(point=>point.ValueKind==JsonValueKind.Number &&
+                point.TryGetInt32(out int v) && v is >=0 and <=1000)) result[index]=face;
+        }
+        return result;
+    }
     internal readonly Model3DGroup Model = new();
     internal readonly Rect3D Bounds;
 
-    internal OrbitHull(HullBox[] boxes, Brush normal, Brush? damaged = null, Brush? missing = null)
+    internal OrbitHull(HullBox[] boxes, Brush normal, Brush? damaged = null, Brush? missing = null, bool panel=false)
     {
         var bounds = Rect3D.Empty;
         foreach (var group in boxes.GroupBy(b => b.State))
         {
             var color = group.Key == 3 ? missing ?? normal : group.Key == 2 ? damaged ?? normal : normal;
+            if(panel)
+            {
+                var plate=new GeometryDrawing(color,new Pen(new SolidColorBrush(Color.FromArgb(105,162,238,255)),.032),
+                    new RectangleGeometry(new Rect(0,0,1,1)));
+                color=new DrawingBrush(plate);
+            }
             var material = new DiffuseMaterial(color);
             foreach (var batch in group.Chunk(1000))
             {
@@ -35,6 +59,11 @@ internal sealed class OrbitHull
                     int start = mesh.Positions.Count;
                     mesh.Positions.Add(p - u - v); mesh.Positions.Add(p + u - v);
                     mesh.Positions.Add(p + u + v); mesh.Positions.Add(p - u + v);
+                    if(panel)
+                    {
+                        mesh.TextureCoordinates.Add(new(0,0)); mesh.TextureCoordinates.Add(new(1,0));
+                        mesh.TextureCoordinates.Add(new(1,1)); mesh.TextureCoordinates.Add(new(0,1));
+                    }
                     mesh.TriangleIndices.Add(start); mesh.TriangleIndices.Add(start+1); mesh.TriangleIndices.Add(start+2);
                     mesh.TriangleIndices.Add(start); mesh.TriangleIndices.Add(start+2); mesh.TriangleIndices.Add(start+3);
                 }
@@ -46,12 +75,34 @@ internal sealed class OrbitHull
                     var z = new Vector3D(0,0,(b.MaxZ - (double)b.Z + 1) * .5);
                     bounds.Union(p - x - y - z);
                     bounds.Union(p + x + y + z);
+                    if (b.Pane is {} pane)
+                    {
+                        var origin=p-x-y-z;
+                        int start=mesh.Positions.Count;
+                        var values=pane.EnumerateArray();
+                        double Next() { values.MoveNext(); return values.Current.GetInt32()*.002; }
+                        Point3D Vertex() => origin+x*Next()+y*Next()+z*Next();
+                        for(int i=0;i<pane.GetArrayLength();i+=9)
+                        {
+                            var a=Vertex(); var c=Vertex(); var e=Vertex();
+                            if (Vector3D.CrossProduct(c-a,e-a).LengthSquared < 1e-12) continue;
+                            int k=mesh.Positions.Count;
+                            mesh.Positions.Add(a); mesh.Positions.Add(c); mesh.Positions.Add(e);
+                            if(panel)
+                            {
+                                mesh.TextureCoordinates.Add(new(0,0)); mesh.TextureCoordinates.Add(new(1,0));
+                                mesh.TextureCoordinates.Add(new(1,1));
+                            }
+                            mesh.TriangleIndices.Add(k);mesh.TriangleIndices.Add(k+1);mesh.TriangleIndices.Add(k+2);
+                        }
+                        if (mesh.Positions.Count>start) continue;
+                    }
                     Face(p + x,y,z); Face(p - x,z,y);
                     Face(p + y,z,x); Face(p - y,x,z);
                     Face(p + z,x,y); Face(p - z,y,x);
                 }
                 mesh.Freeze();
-                Model.Children.Add(new GeometryModel3D(mesh,material));
+                Model.Children.Add(new GeometryModel3D(mesh,material) { BackMaterial = batch.Any(b=>b.Pane!=null) ? material : null });
             }
         }
         Bounds = bounds;
@@ -64,7 +115,7 @@ internal sealed class GridOrbitView : Grid
     internal const string Help = "Left drag to orbit · Right drag to pan · Scroll to zoom · Double-click to fit";
     private readonly OrthographicCamera camera = new();
     private readonly ModelVisual3D model = new();
-    private readonly bool side;
+    private bool side, perspective;
     private readonly Pins pins;
     private readonly DirectionalLight light = new(Color.FromRgb(205,229,245),new Vector3D(-1,-2,1));
     private OrbitHull? hull;
@@ -76,15 +127,17 @@ internal sealed class GridOrbitView : Grid
     private double zoom = 1;
     private double scale = 1;
     internal bool Changed { get; private set; }
+    internal bool ShowFaultLabels { get; init; }
     internal Action? ViewChanged;
     internal HullPin[] Markers { get; private set; } = [];
     internal bool HasData => hull != null && !hull.Bounds.IsEmpty;
     internal double Zoom => zoom;
     internal Point3D FocusPoint => focus;
 
-    internal GridOrbitView(bool sideView = false)
+    internal GridOrbitView(bool sideView = false,bool angled=false)
     {
         side = sideView;
+        perspective=angled;
         ClipToBounds = true;
         Background = Brushes.Transparent;
         var view = new Viewport3D { Camera = camera, IsHitTestVisible = false, ClipToBounds = false };
@@ -159,11 +212,24 @@ internal sealed class GridOrbitView : Grid
         Cursor = HasData ? Cursors.Hand : Cursors.Arrow;
     }
 
+    internal void Preset(bool angled,bool sideView)
+    {
+        perspective=angled;
+        side=sideView;
+        Fit();
+    }
+
     internal void Fit()
     {
         EndDrag();
         right = side ? new(0,0,1) : new(1,0,0);
         up = side ? new(0,1,0) : new(0,0,-1);
+        if(perspective)
+        {
+            const double yaw=.57, pitch=.58;
+            right=new(-Math.Cos(yaw),0,Math.Sin(yaw));
+            up=new(Math.Sin(yaw)*Math.Sin(pitch),Math.Cos(pitch),Math.Cos(yaw)*Math.Sin(pitch));
+        }
         zoom = 1;
         Changed = false;
         if (HasData)
@@ -223,6 +289,13 @@ internal sealed class GridOrbitView : Grid
         double distance = extent * 2 + Math.Abs(Vector3D.DotProduct(center-focus,back));
         scale = zoom * .88 * Math.Min(ActualWidth / (side ? box.SizeZ : box.SizeX),
             ActualHeight / (side ? box.SizeY : box.SizeZ));
+        if(perspective)
+        {
+            double Extent(Vector3D v)=>Math.Abs(v.X)*box.SizeX+Math.Abs(v.Y)*box.SizeY+Math.Abs(v.Z)*box.SizeZ;
+            // Keep the fitted scale stable while orbiting around the selected point.
+            scale=zoom*.96*Math.Min(ActualWidth/Extent(new(.842,0,.54)),
+                ActualHeight/Extent(new(.296,.836,.462)));
+        }
         light.Direction = right * .4 - up * .8 - back;
         camera.Position = focus + distance * back;
         camera.LookDirection = -back;
@@ -243,6 +316,7 @@ internal sealed class GridOrbitView : Grid
     private sealed class Pins(GridOrbitView map) : FrameworkElement
     {
         private static readonly Pen Outline = new(Brushes.Black, .7);
+        private static readonly Brush PinFill=new SolidColorBrush(Color.FromRgb(35,27,20));
         protected override void OnRender(DrawingContext dc)
         {
             if (!map.HasData) return;
@@ -250,7 +324,25 @@ internal sealed class GridOrbitView : Grid
             {
                 var p = map.Project(pin.Position);
                 if (p.X < -6 || p.Y < -6 || p.X > ActualWidth+6 || p.Y > ActualHeight+6) continue;
-                dc.DrawEllipse(pin.Brush,Outline,p,pin.Radius,pin.Radius);
+                if(!map.ShowFaultLabels || map.Markers.Length>12)
+                {
+                    dc.DrawEllipse(pin.Brush,Outline,p,pin.Radius,pin.Radius);
+                    continue;
+                }
+                var edge=new Pen(pin.Brush,1.5);
+                dc.DrawEllipse(PinFill,edge,p,9,9);
+                dc.DrawLine(edge,p+new Vector(0,-5),p+new Vector(0,1));
+                dc.DrawEllipse(pin.Brush,null,p+new Vector(0,4),1.2,1.2);
+                int split=pin.Label.LastIndexOf('·');
+                if(map.Markers.Length>3 || split<0 || ActualWidth<130 || ActualHeight<95) continue;
+                string name=pin.Label[(split+1)..].Trim().Split(' ')[0];
+                var label=new FormattedText(name,System.Globalization.CultureInfo.CurrentCulture,FlowDirection.LeftToRight,
+                    new Typeface("Segoe UI Semibold"),13,pin.Brush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                double x=p.X+(p.X<ActualWidth-label.Width-45?29:-29-label.Width);
+                double y=p.Y+(p.Y>55?-41:41);
+                dc.DrawLine(edge,p+new Vector(x>p.X?6:-6,y>p.Y?6:-6),new(x+label.Width/2,y));
+                dc.DrawRoundedRectangle(PinFill,edge,new Rect(x-5,y-label.Height/2-2,label.Width+10,label.Height+4),3,3);
+                dc.DrawText(label,new(x,y-label.Height/2));
             }
         }
     }

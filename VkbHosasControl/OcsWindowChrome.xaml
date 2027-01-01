@@ -7,8 +7,8 @@
         <Setter Property="Margin" Value="0,0,4,0"/>
         <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Foreground" Value="#E9F7FF"/>
-        <Setter Property="Background" Value="#142B3E"/>
-        <Setter Property="BorderBrush" Value="#395C77"/>
+        <Setter Property="Background" Value="#102130"/>
+        <Setter Property="BorderBrush" Value="#2A465C"/>
         <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -19,7 +19,7 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Face" Property="Background" Value="#285276"/>
+                            <Setter TargetName="Face" Property="Background" Value="#1C3C52"/>
                             <Setter TargetName="Face" Property="BorderBrush" Value="#8BCDF7"/>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
@@ -57,9 +57,12 @@
         <Grid>
         <DockPanel Background="{TemplateBinding Background}" TextElement.Foreground="{TemplateBinding Foreground}">
             <Border x:Name="OcsTitleBar" DockPanel.Dock="Top" Height="36"
-                    Background="#102130" BorderBrush="#477795" BorderThickness="0,0,0,1">
+                    Background="#14212E" BorderBrush="#34556F" BorderThickness="0,0,0,1">
                 <DockPanel Margin="12,0,7,0">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="AboutScreen" Style="{StaticResource OcsTitleButton}" Width="62" FontSize="13"
+                                Content="About" ToolTip="About this screen and how to use it" AutomationProperties.Name="About this screen"
+                                Command="{x:Static ApplicationCommands.Help}" CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"/>
                         <Button x:Name="MinimizeWindow" Style="{StaticResource OcsTitleButton}" ToolTip="Minimize"
                                 AutomationProperties.Name="Minimize" Command="{x:Static SystemCommands.MinimizeWindowCommand}"
                                 CommandTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
@@ -83,7 +86,7 @@
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                         </Button>
                     </StackPanel>
-                    <Border DockPanel.Dock="Left" Width="3" Height="15" Background="#6CD7EE"
+                    <Border DockPanel.Dock="Left" Width="3" Height="15" Background="#65E4FC"
                             CornerRadius="1" Margin="0,0,8,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="OcsWindowTitle" Text="{TemplateBinding Title}" Foreground="#F0F8FF"
                                FontFamily="Segoe UI" FontSize="15" FontWeight="SemiBold"
@@ -98,6 +101,9 @@
                 IsHitTestVisible="False" SnapsToDevicePixels="True"/>
         </Grid>
         <ControlTemplate.Triggers>
+            <Trigger SourceName="AboutScreen" Property="IsEnabled" Value="False">
+                <Setter TargetName="AboutScreen" Property="Visibility" Value="Collapsed"/>
+            </Trigger>
             <Trigger Property="WindowState" Value="Maximized">
                 <Setter TargetName="MaximizeWindow" Property="Visibility" Value="Collapsed"/>
                 <Setter TargetName="RestoreWindow" Property="Visibility" Value="Visible"/>

@@ -322,6 +322,11 @@ internal sealed partial class GpsFlight
         meeting=null;
 #endif
         dock = null;
+        localRoute = null;
+        shipWait = default;
+        provisionalPort = null;
+        nextPortPreview = 0;
+        nextShipCheck = 0;
         departure=null;
         dockGap = dockOffset = null;
         walkingSeat = null;

@@ -42,7 +42,8 @@ internal sealed partial class Profile
         foreach (var (slot,source) in staged) result.StageImport(slot,source);
         // Keep the controller diagrams, but start with a clean set of SE2 assignments.
         // Hardware setup can replace a controller in the import dialog.
-        var unchanged=Catalog.Slots.Where(slot=>(original.Data["Hardware"]==null || original.HardwareFor(slot)==hardware.HardwareFor(slot)) &&
+        var slots=Catalog.SlotsFor(hardware);
+        var unchanged=slots.Where(slot=>(original.Data["Hardware"]==null || original.HardwareFor(slot)==hardware.HardwareFor(slot)) &&
             string.Equals(original.DeviceSelector(original.ImportView(slot.Id).Alias!),
                 hardware.DeviceSelector(result.ImportView(slot.Id).Alias!),StringComparison.OrdinalIgnoreCase))
             .Select(s=>s.Id).ToHashSet();
@@ -50,7 +51,7 @@ internal sealed partial class Profile
         foreach(var slot in unchanged)
             foreach(var point in original.ImportedPoints(slot)) previous.Add(slot+":"+point.Key);
         var detected=new HashSet<InputId>();
-        foreach (var slot in Catalog.Slots.Where(s=>unchanged.Contains(s.Id)))
+        foreach (var slot in slots.Where(s=>unchanged.Contains(s.Id)))
             if (CustomHardwareDevice.Read(original,slot) is { } controller)
                 foreach(var row in controller.Inputs)
                     detected.Add(row.Input with {Device=original.ImportView(slot.Id).Alias!});

@@ -90,6 +90,7 @@ public partial class MainWindow
 
     private void ShowActiveTestInputs(HashSet<InputId> active)
     {
+        WingTest(active);
         foreach (var (label, inputs) in inputTestLabels)
         {
             if (inputs.Any(active.Contains)) label.Background = InputTestRed;

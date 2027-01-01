@@ -115,12 +115,12 @@ internal sealed class ProfileLoadException(string path, Exception cause)
 
 internal sealed partial class Profile
 {
-    public static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "VkbHosas");
+    public static string Root => Path.Combine(App.DataHome, "SpaceEngineers2", "VkbHosas");
     public static string Active => Path.Combine(Root, "bindings.json");
     public static string Library => Path.Combine(Root, "profiles");
     private static readonly JsonSerializerOptions Format = new() { WriteIndented = true };
     private static readonly string[] AxisFunctions = ["Strafe","Forward","Lift","Pitch","Yaw","Roll","Steering"];
-    private static readonly string[] ButtonFunctions = ["Dampeners","ToggleSpeedLimit","Lights","ParkingBrake","Power","GridPowerOn","GridPowerOff","ExitSeat","Boost","Target",
+    private static readonly string[] ButtonFunctions = ["Dampeners","ToggleSpeedLimit","Lights","ParkingBrake","Power","GridPowerOn","GridPowerOff",..ShipControls.Labels.Keys,"ExitSeat","Boost","Target",
         "ThirdPersonZoomIn","ThirdPersonZoomOut"];
     public JsonObject Data { get; }
     private JsonObject Axes => (JsonObject)Data["Axes"]!;
@@ -173,7 +173,7 @@ internal sealed partial class Profile
             _ = profile.ReadMfdBindings();
             _ = profile.Tracking;
             _ = profile.TobiiDeadZone;
-            foreach (var slot in Catalog.Slots)
+            foreach (var slot in Catalog.SlotsFor(profile))
                 _ = profile.HardwareFor(slot);
             return profile;
         }
@@ -351,7 +351,7 @@ internal sealed partial class Profile
 
     internal string? MatchControllers(IReadOnlyDictionary<string, Guid> identified)
     {
-        var slots = Catalog.Slots.ToDictionary(slot => slot.Id, slot => slot.Label, StringComparer.Ordinal);
+        var slots = Catalog.SlotsFor(this).ToDictionary(slot => slot.Id, slot => slot.Label, StringComparer.Ordinal);
         if (identified.Any(pair => !slots.ContainsKey(pair.Key) || pair.Value == Guid.Empty))
             return "A matched controller or hardware slot is unavailable.";
 
@@ -378,9 +378,50 @@ internal sealed partial class Profile
         return null;
     }
 
+    internal void RemoveExtraPanel(Slot slot)
+    {
+        if (!Catalog.IsExtraPanel(slot) || Data["Hardware"] is not JsonObject hardware || !hardware.Remove(slot.Id))
+            return;
+
+        // An added panel number can be reused. Remove only this slot's mappings, even
+        // if another slot shares the same Windows controller or has a similar name.
+        string id = slot.Id;
+        Devices.Remove(id);
+        foreach (string field in new[] { "CustomDevices", "ImportedControls" })
+            (Data[field] as JsonObject)?.Remove(id);
+        foreach (string field in new[] { "VisualControls", "UnlearnedControls", "CustomCallouts", "HatCallouts",
+            "CustomAnalogHats", "HatOrbits", "HatOrbitTuning", "AxisDefaults", "ConfirmedImports" })
+        {
+            if (Data[field] is not JsonObject controls) continue;
+            foreach (var key in controls.Select(pair => pair.Key).Where(key => key.StartsWith(id + ":", StringComparison.Ordinal)).ToArray())
+                controls.Remove(key);
+        }
+
+        bool UsesPanel(JsonNode? item) => item is JsonObject row && (string?)row["Device"] == id;
+        foreach (var axis in Axes.Where(pair => UsesPanel(pair.Value)).Select(pair => pair.Key).ToArray())
+            Axes.Remove(axis);
+        void RemoveRows(string field, Func<JsonNode?, bool> usesPanel)
+        {
+            if (Data[field] is not JsonArray rows) return;
+            for (int i = rows.Count - 1; i >= 0; --i)
+                if (usesPanel(rows[i])) rows.RemoveAt(i);
+        }
+        RemoveRows("Buttons", UsesPanel);
+        RemoveRows("HardwareShortcuts", row => UsesPanel(row?["Input"]));
+        // Never turn a chord into a simpler shortcut that could fire unintentionally.
+        RemoveRows("MfdBindings", row => row?["Buttons"] is JsonArray inputs && inputs.Any(UsesPanel));
+    }
+
     internal void CopyHardwareFrom(Profile source)
     {
-        if (source.Data["Hardware"] is JsonObject hardware) Data["Hardware"] = hardware.DeepClone();
+        if (source.Data["Hardware"] is JsonObject hardware)
+        {
+            // Hardware Setup saves the open profile and its disk copies separately.
+            // Apply the same removals without copying unrelated unsaved binding edits.
+            foreach (var slot in Catalog.SlotsFor(this))
+                if (Catalog.IsExtraPanel(slot) && !hardware.ContainsKey(slot.Id)) RemoveExtraPanel(slot);
+            Data["Hardware"] = hardware.DeepClone();
+        }
         Data["Devices"] = source.Devices.DeepClone();
         if (source.Data["CustomDevices"] is JsonObject layouts) Data["CustomDevices"] = layouts.DeepClone();
         else Data.Remove("CustomDevices");

@@ -94,7 +94,7 @@ internal sealed record BoostConflict(InputId Input, string Action)
             Foreground = (Brush)owner.FindResource("Text")
         };
         string control = Input.Kind == "Keyboard" ? MfdBinding.KeyName(int.Parse(Input.Value, CultureInfo.InvariantCulture))
-            : (Catalog.Slots.FirstOrDefault(slot => slot.Id == Input.Device)?.Label ?? Input.Device) + " · " + Input.Display;
+            : Catalog.LabelFor(Input.Device) + " · " + Input.Display;
         var body = new StackPanel { Margin = new Thickness(20) };
         body.Children.Add(new TextBlock { Text = control, Foreground = (Brush)owner.FindResource("Accent"),
             FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });

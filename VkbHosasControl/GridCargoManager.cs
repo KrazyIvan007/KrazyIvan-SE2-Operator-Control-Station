@@ -9,7 +9,8 @@ namespace VkbHosasControl;
 
 internal sealed partial class GridControlPanelWindow
 {
-    private sealed record CargoView(Guid World, int ProcessId, string Context, CargoGrid[] Grids, CatalogItem[] Catalog, string? CommandId, string? Status);
+    private sealed record CargoView(Guid World, int ProcessId, string Context, CargoGrid[] Grids, CatalogItem[] Catalog, string? CommandId, string? Status, Dictionary<int,Ocs.Production.Monitor>? Production = null,
+        Dictionary<int, string>? Sorting = null);
     private sealed record CargoGrid(int Id, string Name, bool Enabled, CargoContainer[] Containers);
     private sealed record CargoContainer(string Id, string Name, bool Connected, string[] Categories, string[] Items,
         bool PlayerManaged = false, bool Dump = false, bool All = false, Dictionary<string, decimal>? Quotas = null);
@@ -23,7 +24,7 @@ internal sealed partial class GridControlPanelWindow
         Text = "Changes to Container Saved", Foreground = Brushes.LightGreen, FontWeight = FontWeights.Bold,
         VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 8, 4)
     };
-    private readonly TextBlock cargoEnabled = new() { Foreground = Brushes.White, Margin = new Thickness(0, 5, 0, 5) };
+    private readonly TextBlock cargoEnabled = new() { Foreground = Brushes.White, Margin = new Thickness(0, 5, 0, 5), TextWrapping = TextWrapping.Wrap };
     private readonly Button renameCargo = new() { Content = "Rename Container…" };
     private readonly Button setQuota = new() { Content = "Set Stocking Target" };
     private readonly Button enableCargo = new() { Content = "Enable Cargo Sorting on Grid" };
@@ -57,6 +58,8 @@ internal sealed partial class GridControlPanelWindow
         tabs.Style = (Style)tabStyles["GridManagementTabs"];
         cargoGrid.ItemTemplate = (DataTemplate)tabStyles["CargoGridName"];
         TextSearch.SetTextPath(cargoGrid, nameof(CargoGrid.Name));
+        cargoContainer.ItemTemplate = (DataTemplate)tabStyles["CargoContainerName"];
+        TextSearch.SetTextPath(cargoContainer, nameof(CargoContainer.Name));
         var tabButtonStyle = (Style)tabStyles["GridManagementTab"];
         var cargo = new DockPanel { Background = Shell, Margin = new Thickness(16) };
         var selectors = new WrapPanel { Margin = new Thickness(0, 0, 0, 7) };
@@ -95,7 +98,7 @@ internal sealed partial class GridControlPanelWindow
         cargo.Children.Add(cargoScroll);
         gridPagesById.Add(new TabItem { Header = "Control Panel", Content = controls, Style = tabButtonStyle });
         gridPagesById.Add(new TabItem { Header = "Grid Cargo Manager", Content = cargo, Style = tabButtonStyle });
-        gridPagesById.Add(new TabItem { Header = "Power Management", Content = powerPane, Style = tabButtonStyle });
+        gridPagesById.Add(new TabItem { Header = "Power Management", Content = CreatePowerManagement(), Style = tabButtonStyle });
         var remote = new TabItem { Header = "Access Remote Grid", Style = tabButtonStyle };
         if (!RemoteGridFeature.Available)
         {
@@ -115,7 +118,11 @@ internal sealed partial class GridControlPanelWindow
         gridPagesById.Add(new TabItem { Header = "OCS-LCDs", Content = lcdLogic, Style = tabButtonStyle });
         gridPagesById.Add(new TabItem { Header = "Audio Panel", Content = audioPanel, Style = tabButtonStyle });
         gridPagesById.Add(dockingTab=new TabItem { Header = "Docking Manager", Content = CreateDockingManager(), Style = tabButtonStyle });
-        foreach (var page in gridPagesById.OrderByDescending(page => page.IsEnabled))
+        var productionTab = new TabItem { Header = "Grid Production Manager", Content = CreateProduction(), Style = tabButtonStyle };
+        gridPagesById.Add(productionTab);
+        var gasTab = new TabItem { Header = "O₂ / H₂ Management", Content = CreateGasManagement(), Style = tabButtonStyle };
+        gridPagesById.Add(gasTab);
+        foreach (var page in gridPagesById.OrderByDescending(page => page.IsEnabled).ThenBy(page => page == productionTab || page == gasTab ? 1 : gridPagesById.IndexOf(page)))
             tabs.Items.Add(page);
         cargoGrid.SelectionChanged += (_, _) =>
         {
@@ -151,6 +158,8 @@ internal sealed partial class GridControlPanelWindow
         var signature = view == null ? null : view.Context + JsonSerializer.Serialize(view.Grids);
         bool contextChanged = cargoView?.Context != view?.Context;
         cargoView = view;
+        RefreshProduction();
+        RefreshProductionLcd(frame);
         if (contextChanged)
         {
             pendingAssignments.Clear();
@@ -242,30 +251,14 @@ internal sealed partial class GridControlPanelWindow
     private void LoadContainers(string? selected)
     {
         rebuildingCargo = true;
-        cargoContainer.Items.Clear();
-        if (cargoGrid.SelectedItem is CargoGrid grid)
-        {
-            foreach (var container in grid.Containers)
-            {
-                var name = new TextBlock();
-                name.Inlines.Add(container.Name + " – ");
-                name.Inlines.Add(new System.Windows.Documents.Run(container.Connected ? "(Conveyors - OK)" : "(No Conveyors Connected)")
-                {
-                    Foreground = container.Connected ? Brushes.PaleGreen : Brushes.LightPink,
-                    FontWeight = FontWeights.Bold
-                });
-                var entry = new ComboBoxItem { Content = name, Tag = container.Id };
-                cargoContainer.Items.Add(entry);
-                if (container.Id == selected) cargoContainer.SelectedItem = entry;
-            }
-            if (cargoContainer.SelectedIndex < 0 && cargoContainer.Items.Count > 0) cargoContainer.SelectedIndex = 0;
-        }
+        var containers = (cargoGrid.SelectedItem as CargoGrid)?.Containers;
+        cargoContainer.ItemsSource = containers;
+        cargoContainer.SelectedItem = containers?.FirstOrDefault(c => c.Id == selected) ?? containers?.FirstOrDefault();
         rebuildingCargo = false;
         LoadContainerRule();
     }
 
-    private CargoContainer? SelectedCargo() => cargoGrid.SelectedItem is CargoGrid grid &&
-        cargoContainer.SelectedItem is ComboBoxItem { Tag: string id } ? grid.Containers.FirstOrDefault(c => c.Id == id) : null;
+    private CargoContainer? SelectedCargo() => cargoContainer.SelectedItem as CargoContainer;
 
     private void LoadContainerRule()
     {
@@ -405,7 +398,17 @@ internal sealed partial class GridControlPanelWindow
         setQuota.IsEnabled = available && SelectedCargo() != null && QuotaItems().Any();
         enableCargo.IsEnabled = available && grid!.Enabled == false;
         disableCargo.IsEnabled = available && grid!.Enabled;
-        cargoEnabled.Text = grid == null ? "" : grid.Enabled ? "Cargo sorting enabled on this grid" : "Cargo sorting disabled on this grid";
+        cargoEnabled.Text = grid == null ? "" : !grid.Enabled ? "Cargo sorting disabled on this grid" :
+            "Cargo sorting enabled on this grid  ·  " + SortingStatus(grid);
+    }
+
+    private string SortingStatus(CargoGrid grid)
+    {
+        if (pendingAssignments.Keys.Any(key => key.Grid == grid.Id)) return "Waiting for SE2 to confirm assignments…";
+        if (grid.Containers.Length == 0) return "No dedicated cargo containers found.";
+        if (!grid.Containers.Any(c => !c.PlayerManaged && !c.All && (c.Dump || c.Categories.Length > 0 || c.Items.Length > 0)))
+            return "Select a category or item for a destination. All accepts overflow. None empties a container.";
+        return cargoView?.Sorting?.GetValueOrDefault(grid.Id) ?? "Checking containers and conveyor routes…";
     }
 
     private IEnumerable<CatalogItem> QuotaItems() =>

@@ -16,6 +16,47 @@ public partial class AppSettingsWindow : Window
     internal bool KeepGameAudio => BackgroundAudio.IsChecked == true;
     internal int? PendingStreamRate { get; private set; }
 
+    private Border[] Sections => [AppearanceSection,RatesSection,ShortcutsSection,DiagnosticsSection];
+
+    private Border? requestedSection;
+
+    private void JumpSettings(object sender,RoutedEventArgs e)
+    {
+        if (sender is not Button b) return;
+        var section=Sections.Single(s=>s.Name==b.CommandParameter+"Section");
+        requestedSection=section;
+        SettingsScroll.ScrollToVerticalOffset(SettingsScroll.VerticalOffset+
+            section.TranslatePoint(new System.Windows.Point(),SettingsScroll).Y-12);
+        MarkSection(section);
+    }
+
+    private void TrackSettings(object sender,ScrollChangedEventArgs e)
+    {
+        if(e.OriginalSource!=SettingsScroll || !IsLoaded) return;
+        // The last few sections can share a scroll position on a tall screen.
+        if (requestedSection is {} requested)
+        {
+            var top=requested.TranslatePoint(new System.Windows.Point(),SettingsScroll).Y;
+            if (Math.Abs(top-12)<2 || (top>=0 && top<SettingsScroll.ViewportHeight &&
+                SettingsScroll.VerticalOffset>=SettingsScroll.ScrollableHeight-1))
+            {
+                MarkSection(requested);
+                return;
+            }
+            requestedSection=null;
+        }
+        var active=Sections.LastOrDefault(s=>s.TranslatePoint(new System.Windows.Point(),SettingsScroll).Y<=20);
+        if (SettingsScroll.ScrollableHeight>0 && SettingsScroll.VerticalOffset>=SettingsScroll.ScrollableHeight-1)
+            active=DiagnosticsSection;
+        MarkSection(active??AppearanceSection);
+    }
+
+    private void MarkSection(Border section)
+    {
+        foreach(var b in SettingLinks.Children.OfType<Button>())
+            System.Windows.Controls.Primitives.Selector.SetIsSelected(b,section.Name==b.CommandParameter+"Section");
+    }
+
     internal void PreviewHardwareRates()
     {
         OptimizeRates.BringIntoView();
@@ -53,6 +94,8 @@ public partial class AppSettingsWindow : Window
     private void ShowEstimate(StreamRateEstimate estimate)
     {
         RateHardware.Text = estimate.Hardware;
+        RateBar.Maximum=MfdStreamRate.MaximumHz;
+        RateBar.Value=estimate.Hertz;
         RateResult.Text = estimate.Summary;
         ComponentShares.Text = estimate.Breakdown;
         RateComparison.Text = estimate.Comparison;
@@ -81,6 +124,9 @@ public partial class AppSettingsWindow : Window
         RateFallback.Text = $"OCS uses {MfdStreamRate.MinimumHz} Hz if a component falls below the minimum estimate or can’t be identified.";
         BackgroundAudio.IsChecked = keepGameAudio;
         MaxHeight = SystemParameters.WorkArea.Height - 32;
+        MaxWidth = SystemParameters.WorkArea.Width - 20;
+        MarkSection(AppearanceSection);
+        SizeChanged+=(_,_)=>FitSettings();
         SizeChoice.ItemsSource = AppTextSize.Choices.Select(value => new TextOption(value,AppTextSize.Label(value)));
         SizeChoice.SelectedValue = current;
         try
@@ -104,12 +150,21 @@ public partial class AppSettingsWindow : Window
         UpdateDesktopShortcut();
     }
 
+    private void FitSettings()
+    {
+        var width=ActualWidth>0?ActualWidth:Width;
+        bool sidebar=width>=675;
+        SettingsRail.Visibility=sidebar?Visibility.Visible:Visibility.Collapsed;
+        SettingsContent.Width=Math.Max(430*AppTextSize.Factor,width-(sidebar?173:0)-62);
+    }
+
     private void SizeChoiceChanged(object sender,SelectionChangedEventArgs e)
     {
         if (SizeChoice?.SelectedValue is not int value) return;
         preview(value);
         AppTextSize.Scale(Body);
-        AppTextSize.Grow(this,560 + 240*(AppTextSize.Factor - 1),double.NaN);
+        AppTextSize.Grow(this,888 + 430*(AppTextSize.Factor - 1),double.NaN);
+        FitSettings();
     }
 
     private void UpdateSteamButtons() => AddSteam.IsEnabled = RemoveSteam.IsEnabled = SteamAccount.SelectedItem is SteamShortcuts.Account;

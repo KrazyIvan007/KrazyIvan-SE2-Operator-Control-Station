@@ -18,7 +18,7 @@ internal sealed record Se2Binding(Guid Id, string Section, string Action, string
 
 internal sealed record Se2Bindings(string[] Sections,Se2Binding[] Rows,int CustomCount,string Culture)
 {
-    internal static string OptionsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+    internal static string OptionsPath => Path.Combine(App.DataHome,
         "SpaceEngineers2", "AppData", "EngineOptions");
     internal static string ControlsPath => Path.Combine(OptionsPath, "CustomizedControlsOptionsPart");
     private static string PendingPath => Path.Combine(Profile.Root, "native-keybinds-pending.json");
@@ -205,9 +205,9 @@ internal sealed record Se2Bindings(string[] Sections,Se2Binding[] Rows,int Custo
         }
     }
 
-    public static Se2Bindings Read(string? savedControls = null)
+    public static Se2Bindings Read(string? savedControls = null,string? gameFolder=null)
     {
-        var game = Installation.GameFolder();
+        var game = gameFolder ?? Installation.GameFolder();
         var data = Path.Combine(Directory.GetParent(game)!.FullName,"GameData","Vanilla","Content","MainMenuData");
         var input = Path.Combine(data,"Input");
         var options = OptionsPath;
@@ -290,6 +290,22 @@ internal sealed record Se2Bindings(string[] Sections,Se2Binding[] Rows,int Custo
                     : contexts.GetValueOrDefault(id, CategoryContext(categoryDefinitions[section])),
                 stockControls.SelectMany(InputSignatures).ToArray())
                 { SearchAliases = NativeBindingSearch.Aliases(entry.Name) });
+        }
+        // The settings dialog only lists visible entries. Review also needs hidden actions
+        // such as paint, plus new actions added before the next desktop catalog update.
+        if(gameFolder!=null)
+        {
+            var seen=rows.Select(row=>row.Id).ToHashSet();
+            foreach(var path in Directory.EnumerateFiles(Path.Combine(input,"Inputs"),"*.def",SearchOption.AllDirectories))
+            {
+                var a=Value(path);
+                if(!Guid.TryParse((string?)a?["Guid"],out var id) || !seen.Add(id))continue;
+                var stock=ListItems(defaults[id.ToString("D")] ?? a!["DefaultInputControls"]).ToArray();
+                var effective=custom.TryGetValue(id,out var saved)?new[]{saved["PrimaryControl"],saved["SecondaryControl"]}:stock;
+                if(effective.Length==0)continue;
+                var name=Path.GetFileNameWithoutExtension(path);
+                rows.Add(new(id,"SE2",name,"","",name,"Digital",effective,contexts.GetValueOrDefault(id),stock.SelectMany(InputSignatures).ToArray()));
+            }
         }
         if (rows.Count == 0) throw new InvalidDataException("No entries were found in SE2's Controls sections.");
         var sections = categoryOrder.Select(id => categories[id]).Distinct().ToArray();

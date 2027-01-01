@@ -3,45 +3,44 @@
  Title="KrazyIvan's SE2 OCS" Width="1380" Height="920" MinWidth="940" MinHeight="650"
  Background="{DynamicResource Shell}" Foreground="{DynamicResource Text}" FontFamily="Segoe UI" FontSize="13" WindowStartupLocation="CenterScreen">
  <Window.Resources>
-  <Style x:Key="DashboardNav" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="HorizontalContentAlignment" Value="Center"/>
-   <Setter Property="Padding" Value="7,6"/>
-   <Setter Property="Margin" Value="0,0,0,3"/>
-   <Setter Property="MinHeight" Value="38"/>
+  <Style x:Key="DashboardNav" TargetType="Button" BasedOn="{StaticResource StationNav}">
+   <Setter Property="HorizontalContentAlignment" Value="Left"/>
+   <Setter Property="Padding" Value="11,5"/>
+   <Setter Property="FontSize" Value="14"/>
   </Style>
   <Style x:Key="SidebarHeading" TargetType="TextBlock">
    <Setter Property="FontSize" Value="12"/>
    <Setter Property="FontWeight" Value="SemiBold"/>
-   <Setter Property="Foreground" Value="#8AC9DE"/>
-   <Setter Property="Margin" Value="3,0,0,7"/>
+   <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+   <Setter Property="Margin" Value="14,0,0,7"/>
    <Setter Property="TextWrapping" Value="Wrap"/>
   </Style>
   <Style x:Key="DashboardBand" TargetType="Border">
    <Setter Property="CornerRadius" Value="8"/>
    <Setter Property="BorderThickness" Value="1"/>
-   <Setter Property="Background" Value="#101F30"/>
-   <Setter Property="BorderBrush" Value="#29465F"/>
+   <Setter Property="Background" Value="{StaticResource Panel}"/>
+   <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
    <Setter Property="Padding" Value="20,16"/>
   </Style>
   <Style x:Key="DashboardLabel" TargetType="TextBlock">
    <Setter Property="Foreground" Value="#8FB4CC"/>
-   <Setter Property="FontFamily" Value="Consolas"/>
+   <Setter Property="FontFamily" Value="Segoe UI Semibold"/>
    <Setter Property="FontSize" Value="13"/>
    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
   <Style x:Key="DashboardHeading" TargetType="TextBlock">
    <Setter Property="Foreground" Value="#F1F8FF"/>
-   <Setter Property="FontSize" Value="18"/>
+   <Setter Property="FontSize" Value="16"/>
    <Setter Property="FontWeight" Value="SemiBold"/>
    <Setter Property="VerticalAlignment" Value="Center"/>
   </Style>
  </Window.Resources>
- <Grid UseLayoutRounding="True" Background="{DynamicResource Shell}">
+  <Grid UseLayoutRounding="True" Background="{DynamicResource Shell}">
   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-  <Border Grid.RowSpan="2" Background="#101E2F" BorderBrush="#34506A" BorderThickness="0,0,1,0">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+  <Border x:Name="StationRail" Width="222" Margin="12,12,0,12" Grid.RowSpan="2" Background="{StaticResource NavigationSurface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="6">
    <DockPanel>
-    <Ellipse DockPanel.Dock="Bottom" Height="62" Width="140" Margin="14" HorizontalAlignment="Center" AutomationProperties.Name="Krazy Ivan">
+    <Ellipse DockPanel.Dock="Bottom" Height="38" Width="91" Margin="5" HorizontalAlignment="Center" AutomationProperties.Name="Krazy Ivan">
      <Ellipse.Fill><ImageBrush ImageSource="Assets/KrazyIvanLogo.jpg" Viewbox="0.07265,0.3,0.8679,0.38553" Stretch="Fill"/></Ellipse.Fill>
     </Ellipse>
    <ScrollViewer x:Name="SidebarScroll" VerticalScrollBarVisibility="Auto">
@@ -55,43 +54,58 @@
       <RowDefinition Height="*" MinHeight="12"/>
       <RowDefinition Height="Auto"/>
      </Grid.RowDefinitions>
-    <StackPanel x:Name="DashboardSidebar" Margin="14,14,14,0">
-    <TextBlock Style="{StaticResource SidebarHeading}" Text="Workspace"/>
-    <Button x:Name="HomeNav" Style="{StaticResource DashboardNav}" Click="HomeClick"><TextBlock Text="Home" TextWrapping="Wrap"/></Button>
-    <Button x:Name="ProfilesNav" Style="{StaticResource DashboardNav}" Click="ProfilesClick"><TextBlock Text="Profiles" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="AppSettingsClick" Background="#204453" BorderBrush="#376477">App Settings</Button>
+    <StackPanel x:Name="DashboardSidebar" Margin="0,13,0,0">
+    <StackPanel Orientation="Horizontal" Margin="14,0,0,12">
+     <Path Data="{StaticResource Station.logo}" Stroke="{StaticResource Accent}" StrokeThickness="1.8" Width="24" Height="24" Stretch="Uniform" VerticalAlignment="Center"/>
+     <TextBlock Text="OCS" Foreground="{StaticResource Accent}" FontSize="19" FontWeight="Bold" Margin="9,0,0,0"/>
     </StackPanel>
-    <Separator Grid.Row="1" VerticalAlignment="Center" Margin="14,0"/>
-    <StackPanel x:Name="DashboardSidebarGame" Grid.Row="2" Margin="14,0">
-    <TextBlock Style="{StaticResource SidebarHeading}" Text="In-Game Tools"/>
-    <Button Style="{StaticResource DashboardNav}" Click="ControlPanelClick"><TextBlock Text="Grid Management" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="PlayerManagementClick"><TextBlock Text="Player Management" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="MfdClick"><TextBlock Text="MFD Setup and Options" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="ProjectClick"><TextBlock Text="Grid Project Manager" TextWrapping="Wrap"/></Button>
+    <Button x:Name="HomeNav" Style="{StaticResource DashboardNav}" Click="HomeClick" Tag="{StaticResource Station.home}"><TextBlock Text="Home" TextWrapping="Wrap"/></Button>
+    <Button x:Name="ProfilesNav" Style="{StaticResource DashboardNav}" Click="ProfilesClick" Tag="{StaticResource Station.user}"><TextBlock Text="Profiles" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="AppSettingsClick" Tag="{StaticResource Station.gear}">App Settings</Button>
     </StackPanel>
-    <Separator Grid.Row="3" VerticalAlignment="Center" Margin="14,0"/>
-    <StackPanel x:Name="DashboardSidebarSetup" Grid.Row="4" Margin="14,0">
-    <TextBlock Style="{StaticResource SidebarHeading}" Text="OCS Setup"/>
-    <Button x:Name="BindingsNav" Style="{StaticResource DashboardNav}" Click="KeybindingsClick"><TextBlock Text="OCS Keybindings" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="Se2BindingsClick"><TextBlock Text="SE2 Keybinds" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="HardwareClick"><TextBlock Text="Hardware Setup" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="TobiiClick"><TextBlock Text="Head Tracking" TextWrapping="Wrap"/></Button>
-    <Button Style="{StaticResource DashboardNav}" Click="PluginManagerClick"><TextBlock Text="Plugin Manager" TextWrapping="Wrap"/></Button>
+    <Separator Grid.Row="1" VerticalAlignment="Center" Margin="0" Background="{StaticResource Line}"/>
+    <StackPanel x:Name="DashboardSidebarGame" Grid.Row="2" Margin="0">
+    <TextBlock Style="{StaticResource SidebarHeading}" Text="IN-GAME TOOLS"/>
+    <Button Style="{StaticResource DashboardNav}" Click="FlightPanelClick" Tag="{StaticResource Station.flight}" ToolTip="Arrange live instruments or try sample readings with SE2 closed.">Command Panel</Button>
+    <Button Style="{StaticResource DashboardNav}" Click="ControlPanelClick" Tag="{StaticResource Station.grid}"><TextBlock Text="Grid Management" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="PlayerManagementClick" Tag="{StaticResource Station.heart}"><TextBlock Text="Player Management" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="BuildingToolsClick" Tag="{StaticResource Station.build}"><TextBlock Text="Building Tools &amp; Help" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="MfdClick" Tag="{StaticResource Station.mfd}"><TextBlock Text="MFD Setup" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="ProjectClick" Tag="{StaticResource Station.plan}"><TextBlock Text="Grid Project Manager" TextWrapping="Wrap"/></Button>
     </StackPanel>
-    <Separator Grid.Row="5" VerticalAlignment="Center" Margin="14,0"/>
-    <StackPanel x:Name="DashboardSidebarUtilities" Grid.Row="6" Margin="14,0,14,0">
-     <TextBlock Style="{StaticResource SidebarHeading}" Text="Help &amp; Updates"/>
-     <Button Style="{StaticResource DashboardNav}" Click="ManualClick">Operator's Manual</Button>
-     <Button Style="{StaticResource DashboardNav}" Click="PatchNotesClick">Patch Notes</Button>
-     <Button x:Name="DashboardSave" Style="{StaticResource DashboardNav}" Background="#285374" Click="SaveChangesClick" Visibility="Collapsed"><TextBlock Text="Save changes to profile" TextAlignment="Center" TextWrapping="Wrap"/></Button>
-     <Button Style="{StaticResource DashboardNav}" Click="OpenFeedbackClick"><TextBlock x:Name="FeedbackLabel" TextWrapping="Wrap"><Run Text="Submit Feedback or"/><LineBreak/><Run Text="Bug Report"/></TextBlock></Button>
+    <Separator Grid.Row="3" VerticalAlignment="Center" Margin="0" Background="{StaticResource Line}"/>
+    <StackPanel x:Name="DashboardSidebarSetup" Grid.Row="4" Margin="0">
+    <TextBlock Style="{StaticResource SidebarHeading}" Text="SETUP"/>
+    <Button x:Name="BindingsNav" Style="{StaticResource DashboardNav}" Click="KeybindingsClick" Tag="{StaticResource Station.key}"><TextBlock Text="OCS Keybindings" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="Se2BindingsClick" Tag="{StaticResource Station.key}"><TextBlock Text="SE2 Keybinds" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="HardwareClick" Tag="{StaticResource Station.pilot}"><TextBlock Text="Hardware Setup" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="TobiiClick" Tag="{StaticResource Station.radio}"><TextBlock Text="Head Tracking" TextWrapping="Wrap"/></Button>
+    <Button Style="{StaticResource DashboardNav}" Click="PluginManagerClick" Tag="{StaticResource Station.plug}"><TextBlock Text="Plugin Manager" TextWrapping="Wrap"/></Button>
+    </StackPanel>
+    <Separator Grid.Row="5" VerticalAlignment="Center" Margin="0" Background="{StaticResource Line}"/>
+    <StackPanel x:Name="DashboardSidebarUtilities" Grid.Row="6" Margin="0">
+     <TextBlock Style="{StaticResource SidebarHeading}" Text="HELP &amp; UPDATES"/>
+     <Button Style="{StaticResource DashboardNav}" Click="ManualClick" Tag="{StaticResource Station.file}">Operator's Manual</Button>
+     <Button Style="{StaticResource DashboardNav}" Click="PatchNotesClick" Tag="{StaticResource Station.list}">Patch Notes</Button>
+     <Button x:Name="DashboardSave" Style="{StaticResource DashboardNav}" Click="SaveChangesClick" Tag="{StaticResource Station.file}" Visibility="Collapsed"><TextBlock Text="Save changes to profile" TextAlignment="Center" TextWrapping="Wrap"/></Button>
+     <Button Style="{StaticResource DashboardNav}" Click="OpenFeedbackClick" Tag="{StaticResource Station.tools}"><TextBlock x:Name="FeedbackLabel" TextAlignment="Center" TextWrapping="Wrap"><Run Text="Feedback &amp; bug reports"/></TextBlock></Button>
      <Separator Margin="0,6,0,0"/>
     </StackPanel>
     </Grid>
    </ScrollViewer>
    </DockPanel>
   </Border>
-  <Grid Grid.Column="1" ClipToBounds="True" IsHitTestVisible="False">
+  <Grid x:Name="DashboardPage" Grid.Column="1" Margin="12,12,12,0">
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <Grid x:Name="DashboardGrid">
+    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions>
+     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+     <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Grid Grid.ColumnSpan="3" MinHeight="226" ClipToBounds="True">
+     <Grid ClipToBounds="True" IsHitTestVisible="False">
    <Border Margin="-80,-30">
     <Border.Background><ImageBrush ImageSource="Assets/LaunchStarfield.png" Stretch="UniformToFill" AlignmentX="Right"/></Border.Background>
     <Border.RenderTransform><TranslateTransform x:Name="StarDrift"/></Border.RenderTransform>
@@ -101,30 +115,13 @@
      <GradientStop Color="#3A061321" Offset="0"/><GradientStop Color="#76071320" Offset=".54"/><GradientStop Color="#AB071321" Offset="1"/>
     </LinearGradientBrush></Border.Background>
    </Border>
-   <Border Background="#8C071321">
-    <Border.Style><Style TargetType="Border"><Style.Triggers>
-     <DataTrigger Binding="{Binding IsVisible, ElementName=DashboardPage}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-    </Style.Triggers></Style></Border.Style>
-   </Border>
-  </Grid>
-  <Grid x:Name="DashboardPage" Grid.Column="1" Margin="20,16,20,0">
-   <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <ScrollViewer VerticalScrollBarVisibility="Auto">
-   <Grid x:Name="DashboardGrid">
-    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.1*"/></Grid.ColumnDefinitions>
-    <Grid.RowDefinitions>
-     <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-     <RowDefinition Height="Auto"/>
-    </Grid.RowDefinitions>
-    <Grid Grid.ColumnSpan="3" MinHeight="224" ClipToBounds="True">
+     </Grid>
      <Border CornerRadius="8">
       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
        <GradientStop Color="#F20A1C30" Offset="0"/><GradientStop Color="#B10A1C30" Offset=".38"/><GradientStop Color="#000A1C30" Offset=".74"/>
       </LinearGradientBrush></Border.Background>
      </Border>
-     <Grid HorizontalAlignment="Right" Width="470" IsHitTestVisible="False">
-      <Ellipse Height="331" Width="331" Stroke="#597FE2FF" StrokeThickness="1" Margin="102,6,0,-113"/>
-      <Ellipse Height="365" Width="365" Stroke="#709BD9EF" StrokeThickness="3" StrokeDashArray=".35,3.3" Margin="102,6,0,-113"/>
+     <Grid HorizontalAlignment="Right" Width="500" IsHitTestVisible="False">
       <Border Margin="0,10,0,0" RenderTransformOrigin=".5,.5">
        <Border.RenderTransform><ScaleTransform ScaleX="-1"/></Border.RenderTransform>
        <Border.Background><ImageBrush x:Name="HomeEngineer" Stretch="UniformToFill" AlignmentY="Top"/></Border.Background>
@@ -140,46 +137,47 @@
         <Ellipse x:Name="SignalDot" Width="8" Height="8" Fill="#8EC9FF" Margin="0,0,9,0"/>
         <TextBlock x:Name="DashboardGame" Style="{StaticResource DashboardLabel}" Foreground="#A6DEF7" Text="SPACE ENGINEERS 2   /   STANDBY"/>
        </StackPanel>
-       <TextBlock x:Name="StationTitle" FontSize="34" FontWeight="SemiBold" Text="Operator Control Station" TextTrimming="CharacterEllipsis" Margin="0,9,0,2" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+       <TextBlock x:Name="StationTitle" FontSize="38" FontWeight="SemiBold" Text="Operator Control Station" TextTrimming="CharacterEllipsis" Margin="0,9,0,2" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
        <TextBlock x:Name="StationDetail" Text="Choose a launch method to start your session." Foreground="#BCD5EB" TextWrapping="Wrap" FontSize="15"/>
        <StackPanel HorizontalAlignment="Left" Margin="0,16,0,0">
-        <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="18" FontWeight="SemiBold" MinHeight="50" MinWidth="254" Background="#7FE2F5" Foreground="#061B2C" BorderBrush="#B9F1FF" Padding="22,10">
+        <Button x:Name="LaunchButton" Click="LaunchClick" FontSize="18" MinWidth="254" MinHeight="50" Style="{StaticResource StationPrimary}" Margin="0,6,0,0" Padding="22,10">
          <StackPanel Orientation="Horizontal"><Path Data="M0,0 L10,6 L0,12 Z" Fill="#09243A" VerticalAlignment="Center" Margin="0,0,11,0"/><TextBlock Text="Launch SE2 Directly"/></StackPanel>
         </Button>
-        <Button x:Name="LoaderLaunchButton" Click="LaunchThroughSe2PlClick" FontSize="13" FontWeight="SemiBold" Margin="0,8,0,0" HorizontalAlignment="Left" MinHeight="32" Background="#EB162E46" BorderBrush="#5983A1" Padding="13,5">Launch through SE2PL</Button>
+        <Button x:Name="LoaderLaunchButton" Click="LaunchThroughSe2PlClick" FontSize="13" FontWeight="SemiBold" Margin="0,6,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" MinHeight="38" Padding="13,5">Launch through SE2PL</Button>
        </StackPanel>
       </StackPanel>
      </Grid>
     </Grid>
-    <Border Grid.ColumnSpan="3" Grid.Row="1" Style="{StaticResource DashboardBand}" Margin="0,12,0,0" Background="#EA0E2134" Padding="18,12">
+    <Border Grid.ColumnSpan="3" Grid.Row="1" Style="{StaticResource DashboardBand}" Margin="0,12,0,0" Padding="18,12">
      <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
        <TextBlock Style="{StaticResource DashboardLabel}" Text="ACTIVE PROFILE"/>
-       <TextBlock x:Name="DashboardProfile" FontWeight="SemiBold" FontSize="17" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+       <TextBlock x:Name="DashboardProfile" FontWeight="SemiBold" FontSize="21" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
        <TextBlock Text="Switch profile" VerticalAlignment="Center" Margin="0,0,10,0"/>
        <ComboBox x:Name="HomeProfiles" Width="188" Margin="0,0,10,0" SelectionChanged="ProfileSelected"
         AutomationProperties.Name="Switch profile" ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}"/>
-       <Button Click="SaveChangesClick">Save changes to profile</Button>
+       <Button Click="ProfilesClick">Manage profiles</Button>
       </StackPanel>
      </Grid>
     </Border>
     <Border Grid.ColumnSpan="3" Grid.Row="2" x:Name="AttentionPanel" Visibility="Collapsed" BorderBrush="#AB7D45" Background="#F42B241D" BorderThickness="3,0,0,0" Padding="14,9" Margin="0,12,0,0">
      <TextBlock x:Name="AttentionText" Foreground="#FFD399" TextWrapping="Wrap"/>
     </Border>
-    <Border Grid.Row="3" Style="{StaticResource DashboardBand}" Margin="0,16,0,0" Background="#EA101F30">
+    <Border Grid.Row="3" Style="{StaticResource DashboardBand}" Margin="0,16,0,0">
      <Grid>
       <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel>
       <DockPanel>
        <TextBlock x:Name="ControllerCount" DockPanel.Dock="Right" Style="{StaticResource DashboardLabel}" Foreground="#82DDEF"/>
-       <TextBlock Style="{StaticResource DashboardHeading}" Text="Controllers"/>
+       <Path Stroke="{StaticResource Accent}" Data="{StaticResource Station.pilot}" StrokeThickness="1.7" Width="19" Height="19" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,10,0"/>
+       <TextBlock Style="{StaticResource DashboardHeading}" Text="CONTROLLERS"/>
       </DockPanel>
       <StackPanel x:Name="ControllerRows" Margin="0,10,0,0"/>
       <Border Height="1" Background="#2D475F" Margin="0,15"/>
-      <TextBlock Style="{StaticResource DashboardHeading}" Text="Direct launch plugins" Margin="0,0,0,9"/>
+      <TextBlock Style="{StaticResource DashboardHeading}" Text="DIRECT LAUNCH PLUGINS" Margin="0,0,0,9"/>
       <TextBlock Text="Single Player" Style="{StaticResource DashboardLabel}"/>
       <TextBlock x:Name="SinglePlugins" Margin="0,3,0,8" TextWrapping="Wrap"/>
       <TextBlock Text="Multiplayer Play Test" Style="{StaticResource DashboardLabel}"/>
@@ -200,11 +198,11 @@
      </Border>
      </Grid>
     </Border>
-    <Border Grid.Row="3" Grid.Column="2" Style="{StaticResource DashboardBand}" Margin="0,16,0,0" Background="#EA101F30">
+    <Border Grid.Row="3" Grid.Column="2" Style="{StaticResource DashboardBand}" Margin="0,16,0,0">
      <StackPanel>
       <DockPanel>
        <Path DockPanel.Dock="Right" Stroke="#7FDCFA" StrokeThickness="1.5" Data="M0,9 L9,9 13,4 17,15 21,0 25,9 37,9" VerticalAlignment="Center"/>
-       <TextBlock Text="MFD telemetry" Style="{StaticResource DashboardHeading}"/>
+       <TextBlock Text="MFD TELEMETRY" Style="{StaticResource DashboardHeading}"/>
       </DockPanel>
       <TextBlock x:Name="DisplaySummary" TextWrapping="Wrap" Foreground="#B6CFE2" Margin="0,5,0,10"/>
       <DockPanel x:Name="FlightStrip" Visibility="Collapsed" Margin="0,0,0,10">
@@ -228,7 +226,7 @@
        <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
        <Button x:Name="DashboardOptimizeRates" Click="AppSettingsClick" Padding="8,7"
                AutomationProperties.Name="Optimize Stream Rates for my Hardware">
-        <TextBlock Text="Optimize Stream Rates&#10;for my Hardware" TextAlignment="Center" TextWrapping="Wrap"/>
+        <TextBlock Text="Optimize stream rates" TextAlignment="Center" TextWrapping="Wrap"/>
        </Button>
        <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="#B6CFE2" TextWrapping="Wrap"
          Text="Preview a rate based on your CPU, graphics card and RAM. Choose Save to apply it."/>
@@ -237,7 +235,7 @@
     </Border>
    </Grid>
    </ScrollViewer>
-    <Border x:Name="HomePreferencesBar" Grid.Row="1" Background="#D60A1828" Padding="16,10" CornerRadius="7" Margin="0,12,0,12">
+    <Border x:Name="HomePreferencesBar" Grid.Row="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="16,10" CornerRadius="7" Margin="0,12,0,12">
      <WrapPanel>
       <StackPanel Orientation="Horizontal" Margin="0,0,22,0">
        <TextBlock Text="Engineer" VerticalAlignment="Center" Margin="0,0,9,0"/>
@@ -254,57 +252,68 @@
      </WrapPanel>
     </Border>
   </Grid>
-  <ScrollViewer x:Name="ProfilesPage" Grid.Column="1" Margin="18" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+  <ScrollViewer x:Name="ProfilesPage" Grid.Column="1" Margin="14" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
    <StackPanel>
     <TextBlock Text="Profiles" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12"/>
-    <Border CornerRadius="5" BorderBrush="#597D9D" BorderThickness="1" Padding="12,9" Background="#102337" Margin="0,0,0,16">
+    <Border Style="{StaticResource StationCard}" Margin="0,0,0,12">
      <DockPanel>
-      <TextBlock DockPanel.Dock="Left" Text="Active profile" Foreground="#C4D9EB" Margin="0,0,12,0"/>
-      <TextBlock Text="{Binding Text, ElementName=DashboardProfile}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock DockPanel.Dock="Left" Text="ACTIVE PROFILE" VerticalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,0,12,0"/>
+      <TextBlock Text="{Binding Text, ElementName=DashboardProfile}" FontWeight="SemiBold" FontSize="20" TextWrapping="Wrap"/>
      </DockPanel>
     </Border>
     <WrapPanel Margin="0,0,0,12">
     <Button Click="SaveChangesClick" Margin="0,0,8,4">Save changes to profile</Button>
-     <Button Click="CreateProfileClick" Margin="0,0,8,4">Create New Profile</Button>
+     <Button Style="{StaticResource StationPrimary}" Click="CreateProfileClick" Margin="0,0,8,4">Create New Profile</Button>
      <Button Click="Backup" Margin="0,0,8,4">Export Profile</Button>
      <Button Click="LoadBackup" Margin="0,0,8,4">Load Profile File</Button>
     </WrapPanel>
-    <TextBlock Text="Saved profiles" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6"/>
-    <ListBox x:Name="ProfileLibraryList" MinHeight="100" MaxHeight="280" Background="#102337" Foreground="White" SelectionChanged="ProfileLibrarySelectionChanged"
-       BorderBrush="#597D9D" AutomationProperties.Name="Saved profiles" Margin="0,0,0,8"/>
+    <Border Style="{StaticResource StationCard}" Margin="0,0,0,12"><StackPanel>
+    <TextBlock Text="SAVED PROFILES" Style="{StaticResource StationHeading}"/>
+    <ListBox x:Name="ProfileLibraryList" ItemContainerStyle="{StaticResource StationListItem}" MinHeight="100" MaxHeight="290" Background="{StaticResource Field}" Foreground="{StaticResource Text}" SelectionChanged="ProfileLibrarySelectionChanged"
+       BorderBrush="{StaticResource Line}" AutomationProperties.Name="Saved profiles" Margin="0,0,0,8"/>
     <WrapPanel Margin="0,0,0,16">
      <Button x:Name="LoadSelectedProfileButton" Click="LoadSelectedProfileClick" Margin="0,0,8,4" IsEnabled="False">Load Selected Profile</Button>
      <Button Click="ProfileManagerClick" Margin="0,0,8,4">Profile Manager</Button>
      <Button Click="AboutProfilesClick" Margin="0,0,8,4">About Profiles</Button>
      <Button Click="ImportBindingsClick" Margin="0,0,8,4">Import Bindings</Button>
     </WrapPanel>
-    <TextBlock Text="Profile and backup folders" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,6"/>
+    </StackPanel></Border>
+    <Border Style="{StaticResource StationCard}"><StackPanel>
+    <TextBlock Text="PROFILE AND BACKUP FOLDERS" Style="{StaticResource StationHeading}"/>
     <WrapPanel>
      <Button Click="OpenProfilesFolderClick" Margin="0,0,8,4">Open Profile Folder</Button>
      <Button Click="OpenProfileBackupFolderClick" Margin="0,0,8,4">Open Backup Folder</Button>
      <Button Click="ChooseProfileBackupFolderClick" Margin="0,0,8,4">Choose Backup Folder</Button>
-    </WrapPanel>
+    </WrapPanel></StackPanel></Border>
    </StackPanel>
   </ScrollViewer>
-  <Grid x:Name="KeybindingsPage" Grid.Column="1" Margin="18" Visibility="Collapsed">
+  <ScrollViewer x:Name="KeybindingsPage" Grid.Column="1" Margin="12" Visibility="Collapsed"
+      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Focusable="False">
+   <ScrollViewer.Resources>
+    <SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="#132A37"/>
+   </ScrollViewer.Resources>
+   <Grid x:Name="BindingWorkspace" MinWidth="900" MinHeight="516"
+         Width="{Binding ViewportWidth, ElementName=KeybindingsPage}" Height="{Binding ViewportHeight, ElementName=KeybindingsPage}">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
-   <TextBlock Text="OCS Keybindings" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,12"/>
-  <WrapPanel x:Name="ProfileStrip" Grid.Row="1" Margin="0,0,0,12">
-   <TextBlock Text="Saved profiles" VerticalAlignment="Center" Margin="0,0,8,0"/>
-   <ComboBox x:Name="Profiles" Width="170" SelectionChanged="ProfileSelected" Margin="0,0,8,0"
+   <DockPanel Margin="0,0,0,10">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Click="ReviewBindingsClick" Margin="0,0,6,0">Review bindings</Button>
+     <Button Click="ImportBindingsClick" Margin="0,0,6,0">Import bindings…</Button>
+     <Button Click="OpenKeybindWizard" Foreground="{StaticResource Accent}" Background="{StaticResource NavigationActive}">Custom Keybind Wizard</Button>
+    </StackPanel>
+    <Button x:Name="BindingMenu" DockPanel.Dock="Left" Click="BindingMenuClick" Margin="0,0,12,0" Padding="10,4" ToolTip="Show or hide the main menu">
+     <StackPanel Orientation="Horizontal"><Path Data="M0 2H15M0 7H15M0 12H15" Stroke="{StaticResource Accent}" StrokeThickness="1.6" Margin="0,0,8,0" VerticalAlignment="Center"/><TextBlock Text="Menu"/></StackPanel>
+    </Button>
+    <TextBlock Text="OCS Keybindings" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+   </DockPanel>
+  <WrapPanel x:Name="ProfileStrip" Grid.Row="1" Margin="0,0,0,4">
+   <TextBlock Text="Profile" VerticalAlignment="Center" Margin="0,0,8,6"/>
+   <ComboBox x:Name="Profiles" Width="170" SelectionChanged="ProfileSelected" Margin="0,0,8,6" VerticalAlignment="Center"
     ToolTip="{Binding SelectedItem.Name, RelativeSource={RelativeSource Self}}" ToolTipOpening="ProfileToolTipOpening"/>
-   <Button Click="SaveChangesClick" Margin="0,0,6,0" Background="#283F52">Save changes to profile</Button>
-   <Button Click="ProfilesClick" Margin="0,0,6,0">Profiles</Button>
-   <Button Click="MfdBindingsClick" Margin="0,0,6,0">MFD Bindings</Button>
-   <Button Click="ReviewBindingsClick" Margin="0,0,6,0">Review Bindings</Button>
-          <Button Click="OpenKeybindWizard" Background="#15546E" Margin="0,0,6,0">Custom Keybind Wizard</Button>
-  </WrapPanel>
-  <WrapPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,8">
+   <TextBlock Text="Device" Margin="8,0,7,0" VerticalAlignment="Center"/>
    <ComboBox x:Name="Device" Width="172" SelectionChanged="DeviceChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
-   <ComboBox x:Name="Angle" Width="145" SelectionChanged="AngleChanged" Margin="0,0,8,6" VerticalAlignment="Center"/>
+
    <Button Click="HardwareClick" Margin="0,0,8,6" VerticalAlignment="Center">Hardware Setup</Button>
-   <Button Click="ImportBindingsClick" Margin="0,0,8,6" VerticalAlignment="Center">Import Bindings…</Button>
-   <Button Click="TobiiClick" Margin="0,0,8,6" VerticalAlignment="Center">Head Tracking</Button>
     <ToggleButton x:Name="InputTestToggle" MinHeight="46"
         Margin="0,0,8,6" MinWidth="108" Click="InputTestClick" Foreground="White"
         ToolTip="Highlight detected inputs on the current diagram as you use them.">
@@ -344,21 +353,72 @@
     <ComboBox x:Name="VehicleMode" Width="115" SelectionChanged="ModeChanged"/>
    </StackPanel>
   </WrapPanel>
-  <Grid Grid.Row="3">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="250"/></Grid.ColumnDefinitions>
-   <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8">
+  <DockPanel x:Name="HardwareStrip" Grid.Row="2" Margin="0,0,0,10">
+   <Button x:Name="ExpandDiagram" DockPanel.Dock="Right" Padding="10,4" Click="ExpandDiagramClick">Expand diagram</Button>
+   <WrapPanel>
+    <Button x:Name="StartAction" Click="BindingOrderClick" Padding="10,6">Start with an action</Button>
+    <Button x:Name="StartControl" Click="BindingOrderClick" Padding="10,6" Margin="4,0,12,0">Start with a control</Button>
+    <TextBlock x:Name="ActiveModel" Foreground="{StaticResource Muted}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+   </WrapPanel>
+  </DockPanel>
+  <Grid Grid.Row="3" x:Name="BindingColumns" SizeChanged="BindingColumnsResized">
+   <Grid.ColumnDefinitions><ColumnDefinition x:Name="FirstBindingColumn" Width="250"/><ColumnDefinition x:Name="SecondBindingColumn" Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="280"/></Grid.ColumnDefinitions>
+   <Border x:Name="ActionBrowser" Style="{StaticResource StationCard}" Padding="11">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" x:Name="ActionHeading" Style="{StaticResource StationHeading}" Text="1   CHOOSE AN ACTION"/>
+     <Grid DockPanel.Dock="Top">
+     <TextBox x:Name="ActionQuery" TextChanged="ActionQueryChanged" Padding="9,7" VerticalContentAlignment="Center" Margin="0,0,0,6" AutomationProperties.Name="Search actions" ToolTip="Search by action or assigned input"/>
+     <TextBlock Margin="10,0,0,6" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{StaticResource Muted}" Text="Search actions…">
+      <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/>
+       <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=ActionQuery}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+      </Style></TextBlock.Style>
+     </TextBlock></Grid>
+     <TextBlock DockPanel.Dock="Top" x:Name="ActionHint" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,8"/>
+     <ListBox x:Name="ActionChoices" ItemContainerStyle="{StaticResource StationListItem}" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+              Background="Transparent" BorderThickness="0" Foreground="{StaticResource Text}" HorizontalContentAlignment="Stretch" AutomationProperties.Name="Actions"
+              SelectionChanged="ActionChoiceChanged" VirtualizingPanel.VirtualizationMode="Recycling">
+
+      <ListBox.ItemTemplate><DataTemplate>
+       <StackPanel ToolTip="{Binding Details}">
+        <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Text="{Binding Hint}" FontSize="11" Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+       </StackPanel>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+    </DockPanel>
+   </Border>
+   <Border x:Name="ControlBrowser" Grid.Column="1" Style="{StaticResource StationCard}" Padding="10" Margin="10,0,0,0">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" x:Name="DiagramHeading" Style="{StaticResource StationHeading}" Text="2   CHOOSE A CONTROL"/>
+     <WrapPanel x:Name="DeviceViews" DockPanel.Dock="Top">
+      <ComboBox x:Name="Angle" Width="170" SelectionChanged="AngleChanged" AutomationProperties.Name="Hardware view" Margin="0,0,4,6"/>
+     </WrapPanel>
+     <TextBlock DockPanel.Dock="Bottom" Text="Select a control label. Use Detect input to teach OCS a new control. Input Test highlights learned controls." Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
     <ScrollViewer x:Name="DiagramScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <Viewbox x:Name="DiagramView" Stretch="Uniform" StretchDirection="Both" Margin="8" VerticalAlignment="Top">
       <Canvas x:Name="Diagram" Width="960" Height="550" ClipToBounds="True"/>
      </Viewbox>
     </ScrollViewer>
+    </DockPanel>
    </Border>
-   <Border Grid.Column="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="8" Margin="12,0,0,0" Padding="14">
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+   <Border Grid.Column="2" Style="{StaticResource StationCard}" Margin="10,0,0,0" Padding="12">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" Text="3   REVIEW &amp; SAVE" Style="{StaticResource StationHeading}"/>
+     <Button DockPanel.Dock="Bottom" Click="SaveChangesClick" Style="{StaticResource StationPrimary}" Margin="0,9,0,0" MinHeight="37"><TextBlock Text="Save changes to profile" TextWrapping="Wrap"/></Button>
+     <ScrollViewer VerticalScrollBarVisibility="Auto" x:Name="ReviewScroll">
      <StackPanel x:Name="Inspector">
-      <TextBlock Text="Selected control" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
-      <TextBlock x:Name="ControlTitle" Text="Choose a callout" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
+      <TextBlock Text="Selected control" Foreground="{StaticResource Muted}" FontWeight="SemiBold"/>
+      <TextBlock x:Name="ControlTitle" Text="Choose a control" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,7,0,4"/>
       <TextBlock x:Name="ControlInput" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
+      <Border x:Name="ActionReview" Visibility="Collapsed" Background="{StaticResource Field}" BorderBrush="{StaticResource Accent}" BorderThickness="3,0,0,0" Padding="10" Margin="0,10,0,3">
+       <StackPanel>
+        <TextBlock Text="Selected action" Foreground="{StaticResource Muted}" FontSize="12"/>
+        <TextBlock x:Name="ChosenAction" TextWrapping="Wrap" Margin="0,3,0,8" FontWeight="SemiBold" FontSize="15"/>
+        <ComboBox x:Name="GestureChoice" SelectionChanged="GestureChanged" AutomationProperties.Name="Press type"/>
+        <TextBlock x:Name="AssignmentHint" TextWrapping="Wrap" Margin="0,7,0,7" Foreground="{StaticResource Accent}"/>
+        <Button x:Name="AssignChoice" Content="Assign" Click="AssignChoiceClick"/>
+       </StackPanel>
+      </Border>
       <Button x:Name="ForgetInput" Click="ForgetInputClick" IsEnabled="False" Margin="0,8,0,0">Forget detected input</Button>
       <Button x:Name="CaptureButton" Click="CaptureClick" IsEnabled="False" Margin="0,12,0,5">Detect input</Button>
       <Button x:Name="EditAsHat" Click="EditAsHatClick" IsEnabled="False" Margin="0,2,0,5">Edit hat directions</Button>
@@ -397,12 +457,14 @@
       <Button x:Name="AddCallout" Click="AddPointClick">Add photo callout</Button>
       <TextBlock x:Name="CaptureHint" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" Margin="0,10,0,0"/>
      </StackPanel>
-    </ScrollViewer>
+     </ScrollViewer>
+    </DockPanel>
    </Border>
   </Grid>
 
   </Grid>
-  <Grid x:Name="StatusStrip" Grid.Row="1" Grid.Column="1" Margin="20,8" SizeChanged="ArrangeFooter">
+  </ScrollViewer>
+  <Grid x:Name="StatusStrip" Grid.Row="1" Grid.Column="1" Margin="12,0,12,8" SizeChanged="ArrangeFooter">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <TextBlock x:Name="Status" VerticalAlignment="Center" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>

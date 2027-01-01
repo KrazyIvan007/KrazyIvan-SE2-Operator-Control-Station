@@ -28,6 +28,7 @@ internal sealed class ImportBindingsWindow : Window
     private readonly Profile source;
     private readonly CheckBox loadProfile=new() { Content="Load this profile after import", VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(0,0,14,0) };
     private Profile? prepared;
+    private bool refreshingSlots;
     public bool LoadAfterImport => loadProfile.IsChecked==true;
 
     public string? SavedPath { get; private set; }
@@ -57,8 +58,13 @@ internal sealed class ImportBindingsWindow : Window
         var hardware=new Button { Content="Hardware setup…",HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,8,0,4) };
         hardware.Click+=(_,_)=>{
             if(!editHardware(this,draft)) return;
-            foreach(var selector in slots.Values)
-                if(selector.SelectedItem is SlotChoice current) UpdateSlotChoices(selector,current.Slot.Id);
+            refreshingSlots=true;
+            try
+            {
+                foreach(var selector in slots.Values)
+                    UpdateSlotChoices(selector,(selector.SelectedItem as SlotChoice)?.Slot.Id);
+            }
+            finally { refreshingSlots=false; }
             MatchControls();
         };
         body.Children.Add(hardware);
@@ -168,7 +174,15 @@ internal sealed class ImportBindingsWindow : Window
 
     private void MatchControls()
     {
-        if (proposed==null || proposed.Inputs.Any(item=>!slots.TryGetValue(item.Device,out var box) || box.SelectedItem is not SlotChoice)) return;
+        if (refreshingSlots || proposed==null) return;
+        if (proposed.Inputs.Any(item=>!slots.TryGetValue(item.Device,out var box) || box.SelectedItem is not SlotChoice))
+        {
+            prepared=null;
+            preview.ItemsSource=null;
+            status.Text="Choose a hardware slot for each device to continue.";
+            UpdateSave();
+            return;
+        }
         var rows=proposed.Inputs.Select(item=>(((SlotChoice)slots[item.Device].SelectedItem).Slot.Id,item)).ToArray();
         prepared=Profile.ImportControllers(source,draft,rows);
         var lines=new List<string>();
@@ -186,16 +200,17 @@ internal sealed class ImportBindingsWindow : Window
         preview.ItemsSource=lines;
         status.Text=rows.Length==0 ? "This scheme has no supported controller mappings."
             : $"{ready} matched automatically · {rows.Length-ready} to detect · {proposed.Skipped} skipped (unsupported or duplicate).";
+        UpdateSave();
     }
 
-    private void UpdateSlotChoices(ComboBox selector,string selected)
+    private void UpdateSlotChoices(ComboBox selector,string? selected)
     {
-        var options=Catalog.Slots.Select(slot=>{
+        var options=Catalog.SlotsFor(draft).Select(slot=>{
             var model=draft.HardwareFor(slot).Model;
             return new SlotChoice(slot,$"{slot.Label}  ·  {(model=="None" ? "Choose hardware in setup" : model)}");
         }).ToArray();
         selector.ItemsSource=options;
-        selector.SelectedItem=options.Single(item=>item.Slot.Id==selected);
+        selector.SelectedItem=options.SingleOrDefault(item=>item.Slot.Id==selected);
     }
 
     private void UpdateSave()

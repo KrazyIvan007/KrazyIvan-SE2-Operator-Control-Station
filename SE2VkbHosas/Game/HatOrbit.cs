@@ -75,18 +75,18 @@ internal static class HatOrbit
     }
 
     public static Frame? Read(HosasSettings settings,IEnumerable<VkbDevices.Device> devices,bool focused,bool inCockpit,
-        IReadOnlySet<string> buttons)
+        IReadOnlySet<string> buttons,string? panel=null)
     {
         CameraZoomRate.SetInput(0);
         var now=Environment.TickCount64;
         var seconds=Math.Clamp((now-previousFrame)/1000f,.002f,.04f);
         previousFrame=now;
-        if (feature == null || !feature.On || !focused || camera==null
+        if (feature == null || !feature.On || (!focused && panel is not ("ThirdPersonZoomIn" or "ThirdPersonZoomOut")) || camera==null
             || definition.GetValue(camera) is not ThirdPersonCameraDefinition config
             || config.FreeLookModifier==null || config.FreeLookDelta==null)
         { active=false; freeLookRequested=false; return null; }
         var delta=Vector2.Zero;
-        foreach (var hat in inCockpit ? settings.HatOrbits.Values.AsEnumerable() : [])
+        foreach (var hat in inCockpit && focused ? settings.HatOrbits.Values.AsEnumerable() : [])
         {
             var motion = Vector2.Zero;
             if (hat.Analog)

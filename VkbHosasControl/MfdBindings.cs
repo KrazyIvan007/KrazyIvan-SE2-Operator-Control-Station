@@ -90,7 +90,7 @@ internal sealed record MfdBinding(int Display, string Action, int[] Keys, MfdBut
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string Caption => string.Join(" + ", Keys.Select(KeyName).Concat(
-        Buttons.Select(button => $"{Catalog.Slots.FirstOrDefault(slot => slot.Id == button.Device)?.Label ?? button.Device} · {button.ControlName}")));
+        Buttons.Select(button => $"{Catalog.LabelFor(button.Device)} · {button.ControlName}")));
 
     internal bool RepeatWhileHeld => Action.StartsWith("OrbitDocking", StringComparison.Ordinal);
 

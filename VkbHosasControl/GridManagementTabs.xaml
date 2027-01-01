@@ -3,29 +3,42 @@
     <DataTemplate x:Key="CargoGridName">
         <TextBlock Text="{Binding Name}"/>
     </DataTemplate>
+    <DataTemplate x:Key="CargoContainerName">
+        <StackPanel Orientation="Horizontal">
+            <TextBlock Text="{Binding Name}" MaxWidth="320" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}"/>
+            <TextBlock x:Name="Connection" Margin="6,0,0,0" FontWeight="Bold"
+                       Text="(No Conveyors Connected)" Foreground="LightPink"/>
+        </StackPanel>
+        <DataTemplate.Triggers>
+            <DataTrigger Binding="{Binding Connected}" Value="True">
+                <Setter TargetName="Connection" Property="Text" Value="(Conveyors - OK)"/>
+                <Setter TargetName="Connection" Property="Foreground" Value="PaleGreen"/>
+            </DataTrigger>
+        </DataTemplate.Triggers>
+    </DataTemplate>
     <Style x:Key="GridManagementTab" TargetType="{x:Type TabItem}">
         <Setter Property="Foreground" Value="White"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Margin" Value="0,0,0,6"/>
+        <Setter Property="Margin" Value="0,0,0,2"/>
         <Setter Property="MinHeight" Value="38"/>
-        <Setter Property="Padding" Value="8,7"/>
+        <Setter Property="Padding" Value="12,9"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type TabItem}">
-                    <Border x:Name="ButtonFace" Background="#192D43" BorderBrush="#4B739A"
-                            BorderThickness="1" CornerRadius="5" Padding="{TemplateBinding Padding}">
+                    <Border x:Name="ButtonFace" Background="Transparent" BorderBrush="Transparent"
+                            BorderThickness="3,0,0,0" CornerRadius="0" Padding="{TemplateBinding Padding}">
                         <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
-                                          HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                          HorizontalAlignment="Left" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="ButtonFace" Property="Background" Value="#294F75"/>
-                            <Setter TargetName="ButtonFace" Property="BorderBrush" Value="#79BCFF"/>
+                            <Setter TargetName="ButtonFace" Property="Background" Value="#10293B"/>
+                            <Setter TargetName="ButtonFace" Property="BorderBrush" Value="#65E4FC"/>
                         </Trigger>
                         <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="ButtonFace" Property="Background" Value="#23466B"/>
-                            <Setter TargetName="ButtonFace" Property="BorderBrush" Value="#79BCFF"/>
+                            <Setter TargetName="ButtonFace" Property="Background" Value="#133347"/>
+                            <Setter TargetName="ButtonFace" Property="BorderBrush" Value="#65E4FC"/>
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
                             <Setter TargetName="ButtonFace" Property="BorderBrush" Value="#A4EDFA"/>
@@ -42,10 +55,10 @@
                 <ControlTemplate TargetType="{x:Type TabControl}">
                     <DockPanel Background="{TemplateBinding Background}" TextElement.Foreground="{TemplateBinding Foreground}"
                                KeyboardNavigation.TabNavigation="Local">
-                        <Border DockPanel.Dock="Left" Width="204" Background="#101E2F" BorderBrush="#34506A" BorderThickness="0,0,1,0">
+                        <Border DockPanel.Dock="Left" Width="204" Background="{DynamicResource NavigationSurface}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <StackPanel Margin="12,14">
-                                    <TextBlock Text="{Binding Path=(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" FontWeight="SemiBold" Foreground="#8AC9DE" Margin="3,0,0,8"/>
+                                <StackPanel Margin="0,14">
+                                    <TextBlock Text="{Binding Path=(AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" FontWeight="SemiBold" Foreground="#8AC9DE" Margin="15,0,0,10"/>
                                     <StackPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" KeyboardNavigation.TabNavigation="Once"/>
                                     <ContentPresenter Content="{TemplateBinding Tag}"/>
                                 </StackPanel>

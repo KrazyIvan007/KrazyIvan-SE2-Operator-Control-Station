@@ -84,6 +84,9 @@ function Test-PluginDependencies($Project, $Game, $StageFolders) {
     }
 }
 
+foreach ($edition in $StandardGame,$PlaytestGame) {
+    & "$PSScriptRoot/Test-BuildingShortcuts.ps1" -Game $edition
+}
 $stages = @{}
 if (!$SourceOnly) {
     $stages['SE2VkbHosas'] = $stages['SE2DamageMfd'] = @($StandalonePayload)

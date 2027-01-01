@@ -40,6 +40,8 @@ internal sealed class TopoViewSettings
         else GravityRangeMeters = meters;
     }
 
+    // Command Panel tiles are recreated on tab changes and have no persistent MFD slot.
+    public Dictionary<string,DockingCameraView> PanelDockingBySeat { get; set; } = new(StringComparer.Ordinal);
     public TopoOrbit Default { get; set; } = new();
     public Dictionary<string,TopoOrbit> Grids { get; set; } = new(StringComparer.Ordinal);
 

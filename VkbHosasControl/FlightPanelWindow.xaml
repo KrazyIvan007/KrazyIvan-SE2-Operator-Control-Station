@@ -1,0 +1,121 @@
+<Window x:Class="VkbHosasControl.FlightPanelWindow" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Command Panel" Icon="Assets/ControlStation.ico"
+ Width="1510" Height="610" MinWidth="860" MinHeight="490"
+ WindowStartupLocation="CenterScreen" Background="#040C14" Foreground="#EDF7FF"
+ FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="ProgressBar">
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ProgressBar">
+      <Grid ClipToBounds="True">
+       <Border x:Name="PART_Track" Background="#213B50"/>
+       <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left"/>
+       <Rectangle>
+        <Rectangle.Fill>
+         <DrawingBrush TileMode="Tile" Viewport="0,0,12,8" ViewportUnits="Absolute" Viewbox="0,0,12,8" ViewboxUnits="Absolute">
+          <DrawingBrush.Drawing>
+           <GeometryDrawing Brush="#0B1927" Geometry="M0,0 H2 V8 H0 Z"/>
+          </DrawingBrush.Drawing>
+         </DrawingBrush>
+        </Rectangle.Fill>
+       </Rectangle>
+      </Grid>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="BuildingSlot" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Tile" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+             BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
+      <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#8CE9FF"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#FFFFFF"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Tile" Property="Background" Value="#2E607A"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Touch" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Margin" Value="3,0"/>
+   <Setter Property="Padding" Value="12,6"/>
+   <Setter Property="MinWidth" Value="42"/>
+   <Setter Property="MinHeight" Value="42"/>
+   <Setter Property="FontSize" Value="14"/>
+   <Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Background" Value="#102639"/>
+   <Setter Property="BorderBrush" Value="#345570"/>
+  </Style>
+  <Style x:Key="PanelTab" TargetType="Button" BasedOn="{StaticResource Touch}">
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="BorderBrush" Value="Transparent"/>
+   <Setter Property="Foreground" Value="#B3CCDE"/>
+   <Setter Property="MinHeight" Value="46"/>
+   <Setter Property="Margin" Value="1,0"/>
+   <Setter Property="Padding" Value="14,6"/>
+   <Setter Property="Template" Value="{StaticResource OcsInstrumentTab}"/>
+  </Style>
+ </Window.Resources>
+ <DockPanel Margin="4">
+  <DockPanel x:Name="Navigation" Background="#0B1722" DockPanel.Dock="Top" Margin="0,1,0,7">
+   <StackPanel x:Name="Logo" Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="6,0,12,0">
+    <Path Data="M 0 19 L 0 7 11 0 22 7 22 19 17 22 M 5 22 L 0 19 M 6 16 L 11 6 16 16 11 13 Z"
+        Stroke="#74E6FF" StrokeThickness="1.8"/>
+    <TextBlock Text="OCS" Foreground="#74E6FF" FontWeight="Bold" FontSize="19" Margin="9,0,0,0"/>
+   </StackPanel>
+   <StackPanel x:Name="WindowTools" DockPanel.Dock="Right" Orientation="Horizontal" Margin="6,0,0,0">
+    <Button x:Name="NewTab" Style="{StaticResource Touch}" Content="＋ New screen" Click="AddClick" ToolTip="Design a new screen with sample readings" AutomationProperties.Name="Add panel"/>
+    <Button x:Name="Edit" Style="{StaticResource Touch}" Click="EditClick" Content="Edit layout"/>
+    <Button Style="{StaticResource Touch}" Content="⛶" Click="MaximizeClick" ToolTip="Maximize or restore on this monitor (F11)" AutomationProperties.Name="Maximize or restore"/>
+    <Button x:Name="CancelFlight" Style="{StaticResource Touch}" Content="Cancel Autopilot"
+        Click="CancelFlightClick" Background="#321F2B" BorderBrush="#995058" Foreground="#FFADAC" Visibility="Collapsed"/>
+    <Button x:Name="PanelCustomizer" Style="{StaticResource Touch}" Click="CustomizerClick"
+        Content="Customizer"
+        ToolTip="Design shared screens using sample readings, even with SE2 closed."/>
+    <Button x:Name="PanelOptions" Style="{StaticResource Touch}" Click="OptionsClick" Content="Options" ToolTip="Command Panel Options"/>
+   </StackPanel>
+   <Button DockPanel.Dock="Left" x:Name="Previous" Style="{StaticResource Touch}" Content="‹" Click="PreviousClick" ToolTip="Scroll to earlier panels" Visibility="Collapsed"/>
+   <Button DockPanel.Dock="Right" x:Name="Next" Style="{StaticResource Touch}" Content="›" Click="NextClick" ToolTip="Scroll to later panels" Visibility="Collapsed"/>
+   <ScrollViewer x:Name="Strip" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
+        PanningMode="HorizontalOnly" ScrollChanged="TabsScrolled" Focusable="False">
+    <StackPanel x:Name="Tabs" Orientation="Horizontal"/>
+   </ScrollViewer>
+  </DockPanel>
+  <Border x:Name="Footer" DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="#31536A" Margin="2,7,2,0" Padding="0,6,0,0">
+   <DockPanel>
+    <Button x:Name="Mode" DockPanel.Dock="Right" Style="{StaticResource Touch}" Click="BackClick" Content="Back to Options"/>
+    <StackPanel VerticalAlignment="Center" Margin="5,0">
+     <TextBlock x:Name="Status" Foreground="#FFC574" FontWeight="SemiBold" TextWrapping="Wrap"/>
+     <TextBlock x:Name="Hint" Foreground="#AFCDDF" FontSize="12" TextTrimming="CharacterEllipsis"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <Border x:Name="Editor" DockPanel.Dock="Top" Background="#102536" Padding="7" CornerRadius="5" Margin="2,0,2,5" Visibility="Collapsed">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button x:Name="AddPanel" Style="{StaticResource Touch}" Content="＋ Add panel" Click="AddPanelClick"
+         Background="#144F67" BorderBrush="#50B3D1" ToolTip="Add an instrument to this screen (up to four)."/>
+     <Button x:Name="EqualWidths" Style="{StaticResource Touch}" Content="Equal widths" Click="EqualWidthsClick"
+         ToolTip="Give each panel in a row the same width."/>
+     <Button x:Name="Duplicate" Style="{StaticResource Touch}" Content="Duplicate" Click="CopyClick"/>
+     <Button Style="{StaticResource Touch}" Content="Discard" Click="DiscardClick"/>
+     <Button x:Name="Commit" Style="{StaticResource Touch}" Content="Save design" Click="SaveClick" Background="#105672" BorderBrush="#61D8F0"/>
+    </StackPanel>
+    <TextBlock Text="Screen name" VerticalAlignment="Center" Margin="6,0,10,0" DockPanel.Dock="Left"/>
+    <TextBox x:Name="TitleField" MaxLength="32" Padding="8,0" VerticalContentAlignment="Center" FontSize="15" Margin="0,1,8,1"/>
+   </DockPanel>
+  </Border>
+  <Grid x:Name="Viewport" SizeChanged="ViewportChanged" ClipToBounds="True">
+   <Grid x:Name="Tiles"/>
+   <Border x:Name="Toast" Background="#F0192B3C" CornerRadius="4" Padding="12,7" Margin="8" HorizontalAlignment="Center" VerticalAlignment="Bottom" IsHitTestVisible="False" Visibility="Collapsed">
+    <TextBlock x:Name="ToastText" TextWrapping="Wrap" Foreground="#FFDA9D"/>
+   </Border>
+  </Grid>
+ </DockPanel>
+</Window>

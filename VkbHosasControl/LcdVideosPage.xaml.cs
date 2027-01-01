@@ -398,7 +398,7 @@ internal partial class LcdVideosPage : UserControl
                 if (!Valid()) cancel.Cancel();
                 else Notice.Text = $"Preparing frame {n} of {count}…";
             });
-            string directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            string directory = System.IO.Path.Combine(App.DataHome,
                 "SpaceEngineers2","AppData","OcsLcdImages","Clips");
             var ids = await Task.Run(()=>Prepare(entry.Path,start,rate,count,target,crop,directory,cancel.Token,progress));
             if (!Valid() || cancel.IsCancellationRequested) throw new OperationCanceledException();

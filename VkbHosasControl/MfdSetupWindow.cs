@@ -10,7 +10,7 @@ internal sealed class MfdSetupWindow : Window
 {
     internal const string Home = "MFD Home";
     internal const string Bindings = "MFD Bindings";
-    private readonly StackPanel menu = new() { Margin = new Thickness(12, 18, 12, 12) };
+    private readonly StackPanel menu = new() { Margin = new Thickness(0, 18, 0, 12) };
     private readonly ContentControl pane = new()
     {
         HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -39,16 +39,16 @@ internal sealed class MfdSetupWindow : Window
         MinWidth = Math.Min(800, area.Width);
         MinHeight = Math.Min(430, area.Height);
         Width = Math.Min(1140, area.Width);
-        Height = Math.Min(650, area.Height);
+        Height = Math.Min(800, area.Height);
         var layout = new DockPanel();
         menu.Children.Add(new TextBlock
         {
-            Text = "Page Settings", FontSize = 13, FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(Color.FromRgb(138, 201, 222)), Margin = new Thickness(3, 0, 0, 10)
+            Text = "PAGE SETTINGS", FontSize = 13, FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Color.FromRgb(138, 201, 222)), Margin = new Thickness(14, 0, 0, 10)
         });
         var sidebar = new Border
         {
-            Width = 204, Background = new SolidColorBrush(Color.FromRgb(16, 30, 47)),
+            Width = 204, Background = (Brush)owner.FindResource("NavigationSurface"),
             BorderBrush = (Brush)owner.FindResource("Line"), BorderThickness = new Thickness(0, 0, 1, 0),
             Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = menu }
         };
@@ -56,7 +56,7 @@ internal sealed class MfdSetupWindow : Window
         layout.Children.Add(sidebar);
         var footer = new DockPanel { Margin = new Thickness(22,9,22,12) };
         var save = new Button { Content = MainWindow.ProfileSaveLabel, Margin = new Thickness(10,0,0,0),
-            Background = new SolidColorBrush(Color.FromRgb(40,83,116)),
+            Style = (Style)owner.FindResource("StationPrimary"),
             ToolTip = "Apply this page’s options and save all current profile changes, including keybinds." };
         save.Click += (_, _) =>
         {
@@ -103,8 +103,10 @@ internal sealed class MfdSetupWindow : Window
     {
         var button = new Button
         {
-            Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center },
-            MinHeight = 38, Margin = new Thickness(0, 0, 0, 6), Padding = new Thickness(8, 7, 8, 7),
+            Content = new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Left },
+            Tag = FindResource("Station."+(key switch { Home=>"mfd",Bindings=>"key","Radar"=>"radio","Ground Radar"=>"grid","Autopilot"=>"flight",_=>"gear" })),
+            Style = (Style)FindResource("StationNav"), HorizontalContentAlignment=HorizontalAlignment.Left,
+            MinHeight = 38, Margin = new Thickness(0, 0, 0, 2), Padding = new Thickness(10, 7, 6, 7),
             FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Stretch
         };
         AutomationProperties.SetName(button, title);
@@ -134,13 +136,11 @@ internal sealed class MfdSetupWindow : Window
         if (active != null)
         {
             var previous = pages[active].Button;
-            previous.ClearValue(BackgroundProperty);
-            previous.ClearValue(BorderBrushProperty);
+            System.Windows.Controls.Primitives.Selector.SetIsSelected(previous,false);
             AutomationProperties.SetItemStatus(previous, "");
         }
         active = key;
-        button.Background = new SolidColorBrush(Color.FromRgb(49, 84, 118));
-        button.BorderBrush = new SolidColorBrush(Color.FromRgb(121, 188, 255));
+        System.Windows.Controls.Primitives.Selector.SetIsSelected(button,true);
         AutomationProperties.SetItemStatus(button, "Selected");
         pane.Content = page;
         saveStatus.Text = "";

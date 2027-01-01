@@ -21,7 +21,7 @@ using SE2Core;
 namespace SE2DamageMfd.Game;
 
 [FeatureDeclarations]
-internal static class CargoManager
+internal static partial class CargoManager
 {
     private static readonly Guid CargoContainerKind = new("39699122-1fe4-4ed4-a9e2-9f2797067398");
     private static readonly HashSet<Guid> DedicatedCargoDefinitions =
@@ -32,11 +32,43 @@ internal static class CargoManager
     ];
     private sealed record Rule(string[] Categories, string[] Items, bool PlayerManaged = false, bool Dump = false, bool All = false,
         Dictionary<string, decimal>? Quotas = null);
-    private sealed record GridRules(bool Enabled, Dictionary<string, Rule> Containers);
+    private sealed record GridRules(bool Enabled, Dictionary<string, Rule> Containers, Ocs.Production.Plan? Production = null, string[]? Refilling = null);
     private sealed record Edit(Guid World, int ProcessId, string CommandId, string Context, int Grid, string? Container,
         bool? Enabled, string[]? Categories, string[]? Items, string? Name, bool PlayerManaged = false, bool Dump = false,
         bool All = false, Dictionary<string, decimal>? Quotas = null);
     private sealed record Container(int Grid, string Id, string Name, InventoryComponent Inventory, FunctionalBlockComponent Block);
+    // Persist indexes only. Re-discover live blocks and check ownership, routes and stock on every pass.
+    private sealed class SortCursor
+    {
+        internal int Root, Remaining, PushStack, Source, PullStack;
+        internal bool Pulling, FoundRule, HasPeer, NeedsMove, Rejected, Incomplete;
+        private (bool Pull, int Source, int Index)? retry;
+
+        // A route or stock count can straddle the deadline. Give that stack a fresh slice,
+        // but do not let one consistently expensive route starve all the later stacks.
+        internal void RetryStack()
+        {
+            var current = (Pulling, Source, Pulling ? PullStack : PushStack);
+            if (retry == current)
+            {
+                Incomplete = true;
+                retry = null;
+                return;
+            }
+            retry = current;
+            if (Pulling) PullStack--;
+            else PushStack--;
+        }
+
+        internal void Next(int count)
+        {
+            Root = (Root + 1) % count;
+            Remaining--;
+            PushStack = Source = PullStack = 0;
+            Pulling = false;
+            retry = null;
+        }
+    }
     private sealed class SortDiscovery(CubeGridComponent root, int id)
     {
         private readonly HashSet<CubeGridComponent> seen = [root];
@@ -134,7 +166,8 @@ internal static class CargoManager
     private static string[] catalogCategories = [];
     private static string? lastEdit, status;
     private static int cursor;
-    private static readonly Dictionary<int, uint> ContainerCursors = new();
+    private static readonly Dictionary<int, SortCursor> ContainerCursors = new();
+    private static readonly Dictionary<int, string> sortReports = new();
     private static bool writable;
     private static Feature? playerProtection;
     private static HashSet<InventoryComponent> protectedInventories = new();
@@ -162,16 +195,21 @@ internal static class CargoManager
         if (Sessions.Server == null || id == Guid.Empty)
         {
             if (world != Guid.Empty) Volatile.Write(ref protectedInventories, new());
+            production.Clear();
+            productionSession = null;
             world = Guid.Empty;
             sortDiscovery = null;
             return;
         }
         if (world != id)
         {
+            production.Clear();
+            productionSession = null;
             world = id;
             Volatile.Write(ref protectedInventories, new());
             rules = new();
             ContainerCursors.Clear();
+            sortReports.Clear();
             sortDiscovery = null;
             lastEdit = status = null;
             writable = true;
@@ -187,6 +225,7 @@ internal static class CargoManager
         }
 
         if (!writable) return;
+        RunProduction();
         RefreshProtection();
         var active = rules.Where(pair => pair.Value.Enabled && pair.Value.Containers.Values.Any(IsSorted)).Select(pair => pair.Key).ToArray();
         if (active.Length == 0) { sortDiscovery = null; return; }
@@ -203,12 +242,15 @@ internal static class CargoManager
                 break;
             }
         }
-        if (sortDiscovery is not { } pass || !pass.Advance(started) || OutOfTime(started)) return;
+        // Let expensive discovery finish without starving transfers of their entire time slice.
+        if (sortDiscovery is not { } pass || !pass.Advance(started) ||
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds >= SortBudgetMs / 2) return;
         sortDiscovery = null;
         Sort(pass, started);
     }
 
-    private static bool OutOfTime(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 8;
+    private const double SortBudgetMs = 8;
+    private static bool OutOfTime(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds >= SortBudgetMs;
 
     private static void RefreshProtection()
     {
@@ -247,7 +289,10 @@ internal static class CargoManager
                         rule?.Quotas);
                 }).ToArray());
         }).ToArray();
-        return new(world, Environment.ProcessId, context, result, catalog!, lastEdit, status);
+        return new(world, Environment.ProcessId, context, result, catalog!, lastEdit, status,
+            ReadProduction(grids, inventories, telemetry + ".production-command.json", context),
+            grids.Select(grid => GridHelper.GetGridId(grid.Data)).Distinct().Where(sortReports.ContainsKey)
+                .ToDictionary(id => id, id => sortReports[id]));
     }
 
     private static void EnsureCatalog()
@@ -415,6 +460,11 @@ internal static class CargoManager
     private static double? Quota(Rule? rule, ItemDefinition item) =>
         rule?.Quotas?.TryGetValue(ItemId(item), out var quota) == true ? (double)quota : null;
 
+    // A finite target can draw from equally specific ordinary storage. Without a target,
+    // equal rules must never trade stacks back and forth. Keep exact item assignments ahead of categories.
+    private static bool CanPull(int match, int sourceMatch, double? targetQuota, double? sourceQuota) =>
+        match > 0 && (match > sourceMatch || (targetQuota.HasValue && (match == sourceMatch || sourceQuota.HasValue)));
+
     private static double AllowedByQuota(double amount, double? quota, double stored) =>
         quota.HasValue ? Math.Min(amount, Math.Max(0, quota.Value - stored)) : amount;
 
@@ -433,31 +483,49 @@ internal static class CargoManager
         var amounts = new Dictionary<(InventoryComponent, ItemDefinition), double>();
         int gridId = discovery.Id;
         var candidates = discovery.RootContainers;
-        if (candidates.Count == 0) return;
-        var index = ContainerCursors.GetValueOrDefault(gridId);
-        ContainerCursors[gridId] = index + 1;
-        for (int step = 0; step < candidates.Count; step++)
+        if (!ContainerCursors.TryGetValue(gridId, out var progress))
+            ContainerCursors[gridId] = progress = new();
+        if (candidates.Count == 0)
+        {
+            ContainerCursors.Remove(gridId);
+            sortReports[gridId] = "No accessible cargo containers found.";
+            return;
+        }
+        if (progress.Remaining <= 0)
+        {
+            progress.Remaining = candidates.Count;
+            progress.FoundRule = progress.HasPeer = progress.NeedsMove = progress.Rejected = progress.Incomplete = false;
+        }
+        while (progress.Remaining > 0)
         {
             if (Expired()) return;
-            var container = candidates[(int)((index + (uint)step) % (uint)candidates.Count)];
-            if (!Available(container) || Find(container) is not { } rule || !IsSorted(rule)) continue;
-            var stored = container.Inventory.Items;
-            for (int stackIndex = 0; stackIndex < stored.Length; stackIndex++)
+            var container = candidates[progress.Root % candidates.Count];
+            if (!Available(container) || Find(container) is not { } rule || !IsSorted(rule))
             {
-                var stack = stored[stackIndex];
+                progress.Next(candidates.Count);
+                continue;
+            }
+            progress.FoundRule = true;
+            var stored = container.Inventory.Items;
+            while (!progress.Pulling && progress.PushStack < stored.Length)
+            {
                 if (Expired()) return;
+                int stackIndex = progress.PushStack++;
+                var stack = stored[stackIndex];
                 if (Match(rule, stack.Definition) >= 0) continue;
+                progress.NeedsMove = true;
                 List<Container> fallbacks = [];
                 foreach (var peer in ConveyorSystemComponent.IterateReachableInventories(container.Inventory, stack.Definition, true, false))
                 {
-                    if (Expired()) return;
+                    if (Expired()) { progress.RetryStack(); return; }
                     if (!discovery.ByInventory.TryGetValue(peer, out var target) || target == container || !Available(target)) continue;
                     var targetRule = Find(target);
                     int match = Match(targetRule, stack.Definition);
                     if (match > 0)
                     {
                         var amount = ReceiveAmount(amounts, stack.Amount, peer, stack.Definition, targetRule, started);
-                        if ((double)amount > 0 && (double)container.Inventory.TransferByIdx(peer, stackIndex, null, amount, true) > 0) return;
+                        if (Expired()) { progress.RetryStack(); return; }
+                        if ((double)amount > 0 && Transfer(container, target, stackIndex, amount)) return;
                     }
                     var targetAssignment = rules.GetValueOrDefault(target.Grid)?.Containers.GetValueOrDefault(target.Id);
                     if (match == 0 && (target.Grid == gridId || rule.Dump || IsAll(targetAssignment)) && targetAssignment?.Dump != true)
@@ -465,38 +533,73 @@ internal static class CargoManager
                 }
                 foreach (var target in fallbacks)
                 {
-                    if (Expired()) return;
-                    if ((double)container.Inventory.TransferByIdx(target.Inventory, stackIndex, null, stack.Amount, true) > 0) return;
+                    if (Expired()) { progress.RetryStack(); return; }
+                    if (Transfer(container, target, stackIndex, stack.Amount)) return;
                 }
             }
 
-            foreach (var source in discovery.Containers)
+            progress.Pulling = true;
+            while (progress.Source < discovery.Containers.Count)
             {
                 if (Expired()) return;
-                if (source == container || !Available(source)) continue;
-                var stacks = source.Inventory.Items;
-                for (int stackIndex = 0; stackIndex < stacks.Length; stackIndex++)
+                var source = discovery.Containers[progress.Source];
+                if (source != container && Available(source))
                 {
-                    var stack = stacks[stackIndex];
-                    if (Expired()) return;
-                    int match = Match(rule, stack.Definition);
-                    if (match <= 0) continue;
+                    progress.HasPeer = true;
                     var sourceRule = Find(source);
-                    int sourceMatch = Match(sourceRule, stack.Definition);
-                    var sourceQuota = Quota(sourceRule, stack.Definition);
-                    if (match <= sourceMatch && (!sourceQuota.HasValue || !Quota(rule, stack.Definition).HasValue))
-                        continue;
-                    var available = stack.Amount;
-                    if (sourceQuota.HasValue)
+                    var stacks = source.Inventory.Items;
+                    while (progress.PullStack < stacks.Length)
                     {
-                        if (AmountOf(amounts, source.Inventory, stack.Definition, started) is not { } sourceStored) return;
-                        available = (FixedPoint)Math.Min((double)stack.Amount, Math.Max(0, sourceStored - sourceQuota.Value));
+                        if (Expired()) return;
+                        int stackIndex = progress.PullStack++;
+                        var stack = stacks[stackIndex];
+                        int match = Match(rule, stack.Definition);
+                        if (match <= 0) continue;
+                        int sourceMatch = Match(sourceRule, stack.Definition);
+                        var sourceQuota = Quota(sourceRule, stack.Definition);
+                        if (!CanPull(match, sourceMatch, Quota(rule, stack.Definition), sourceQuota)) continue;
+                        var available = stack.Amount;
+                        if (sourceQuota.HasValue)
+                        {
+                            if (AmountOf(amounts, source.Inventory, stack.Definition, started) is not { } sourceStored)
+                            { progress.RetryStack(); return; }
+                            available = (FixedPoint)Math.Min((double)stack.Amount, Math.Max(0, sourceStored - sourceQuota.Value));
+                        }
+                        var amount = ReceiveAmount(amounts, available, container.Inventory, stack.Definition, rule, started);
+                        if (Expired()) { progress.RetryStack(); return; }
+                        if ((double)amount <= 0) continue;
+                        progress.NeedsMove = true;
+                        if (!Reachable(container.Inventory, source.Inventory, stack.Definition, false, started))
+                        {
+                            if (Expired()) { progress.RetryStack(); return; }
+                            continue;
+                        }
+                        if (Transfer(source, container, stackIndex, amount)) return;
                     }
-                    var amount = ReceiveAmount(amounts, available, container.Inventory, stack.Definition, rule, started);
-                    if ((double)amount <= 0 || !Reachable(container.Inventory, source.Inventory, stack.Definition, false, started)) continue;
-                    if ((double)source.Inventory.TransferByIdx(container.Inventory, stackIndex, null, amount, true) > 0) return;
                 }
+                progress.Source++;
+                progress.PullStack = 0;
             }
+            progress.Next(candidates.Count);
+        }
+        sortReports[gridId] = !progress.FoundRule ? "No active rule on a connected container. Check the assignments and conveyors." :
+            !progress.HasPeer ? "No second eligible cargo container. Check connections and Player Managed settings." :
+            progress.Rejected ? "SE2 declined the transfer. Check free space and inventory restrictions." :
+            progress.Incomplete ? "A conveyor or stock check took too long. Retrying on the next scan." :
+            progress.NeedsMove ? "No usable destination found. Check conveyor paths, filters and stocking targets." :
+            "No items need moving under the current rules.";
+
+        bool Transfer(Container source, Container target, int stackIndex, FixedPoint amount)
+        {
+            if ((double)source.Inventory.TransferByIdx(target.Inventory, stackIndex, null, amount, true) <= 0)
+            {
+                progress.Rejected = true;
+                return false;
+            }
+            sortReports[gridId] = $"Moved cargo from {source.Name} to {target.Name}.";
+            progress.Next(candidates.Count);
+            progress.Remaining = 0;
+            return true;
         }
         bool Expired() => OutOfTime(started);
         bool Available(Container c) => ReferenceEquals(c.Block.Entity.Scene, Sessions.Server?.Scene) &&
@@ -531,7 +634,7 @@ internal static class CargoManager
             }
             var previous = rules.GetValueOrDefault(edit.Grid);
             var replacement = new GridRules(edit.Enabled ?? previous?.Enabled ?? false,
-                previous == null ? new() : new(previous.Containers));
+                previous == null ? new() : new(previous.Containers), previous?.Production, previous?.Refilling);
             if (edit.Enabled == null)
             {
                 if (edit.Container is not { } key || !containers.Any(c => c.Grid == edit.Grid && c.Id == key) || catalog == null)
@@ -557,12 +660,10 @@ internal static class CargoManager
                 if (!rule.PlayerManaged && !rule.Dump && !rule.All && rule.Categories.Length + rule.Items.Length == 0) replacement.Containers.Remove(key);
                 else replacement.Containers[key] = rule;
             }
-            var updated = new Dictionary<int, GridRules>(rules) { [edit.Grid] = replacement };
-            var file = RulesFile(world);
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(updated));
-            File.Move(file + ".tmp", file, overwrite: true);
-            rules = updated;
+            SaveRules(edit.Grid, replacement);
+            ContainerCursors.Remove(edit.Grid);
+            sortReports.Remove(edit.Grid);
+            sortDiscovery = null;
             RefreshProtection();
             status = edit.Enabled is bool enabled ? enabled ? "Cargo sorting enabled." : "Cargo sorting disabled." : "Container assignments saved.";
         }

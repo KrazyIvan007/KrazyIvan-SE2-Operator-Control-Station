@@ -4,6 +4,10 @@
 
 These tools have yet to be built.
 
+### Native Stream Deck support
+
+Explore popular Stream Deck models with built-in layouts and customizable keys, icons and pages.
+
 ### 3D Mesh Flight View
 
 Toggle between normal flight and a live 3D mesh of your surroundings, like night vision.
@@ -14,27 +18,31 @@ Explore an optional SE2 mod for Android and Alien characters with native proport
 
 ### Automated Mining
 
-Automate mining on stations and ships. Send a ship to survey without mining. Review asteroid locations and ore deposits in its Ship Log. Choose which finds to add to GPS.
+Automate mining or survey only. Review asteroids and ore in the Ship Log and save finds to GPS.
 
-### Production quotas
+### Programmable Block integration
 
-Set stock targets by container or grid. Assemble shortages and optionally dismantle surplus.
+If SE2 permits, link a block for quota and settings edits by players without OCS.
 
 ### Blueprints
 
 Edit names, screenshots and Workshop listings. Use blueprints to start or update build plans.
 
-### Tablet companion
+### OCS Companion (on hold)
 
-Plan builds offline on a phone or tablet. Resume on PC. View MFDs and use touch controls.
+Use the Command Panel or an MFD on a phone or tablet. Plan builds offline and resume on PC later.
 
 ### Airtightness checker
 
-Find leaks when SE2 exposes room sealing data.
+Use SE2 leak data to group doors to breached rooms with exterior doors.
 
 ## Planned enhancements
 
 These build on tools already in OCS.
+
+### OCS Command Panel
+
+Test touch on the CORSAIR XENEON EDGE and toolbar edits in multiplayer.
 
 ### Grid Project Manager
 
@@ -42,7 +50,7 @@ Compare builds to plans, revise forecasts and check new SE2 blocks for recovery-
 
 ### Autopilot
 
-Test more docking approaches and improve fuel forecasts. Explore automatic landing and docking for multiplayer guests with server authorization.
+Test docking and fuel forecasts. Explore automatic landing and server-approved guest docking.
 
 ### LCDs and Audio Panel
 
@@ -58,7 +66,7 @@ Add mission history and track progress by sector and system as SE2 adds data.
 
 ### Multiplayer collaboration
 
-Verify host grid conversions on a second client. Explore guest requests, dedicated hosting and native faction tools.
+Check grid conversions with a guest. Explore guest requests, dedicated servers and faction tools.
 
 ### Cockpit displays
 

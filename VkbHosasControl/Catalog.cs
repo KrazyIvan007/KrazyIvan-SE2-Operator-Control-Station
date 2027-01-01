@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -15,10 +17,52 @@ internal static class Catalog
         new("pedals","Pedals","Pedals",""),
         new("wheel","Steering wheel","Steering wheel",""),
         new("sem","Panel 1","Panel","GNX SEM"),
-        new("panel2","Panel 2","Panel",""),
-        new("panel3","Panel 3","Panel",""),
+        new("panel2","Panel 2","Panel","None"),
+        new("panel3","Panel 3","Panel","None"),
+        new("panel4","Panel 4","Panel","None"),
+        new("panel5","Panel 5","Panel","None"),
+        new("panel6","Panel 6","Panel","None"),
         new("gamepad","Game controller","Game controller","")
     ];
+    private static readonly int StandardPanels = Slots.Count(s => s.Type == "Panel");
+    private static Slot Panel(int number)
+    {
+        var suffix = number.ToString(CultureInfo.InvariantCulture);
+        return new Slot("panel" + suffix, "Panel " + suffix, "Panel", "None");
+    }
+
+    private static int ExtraNumber(string id) =>
+        id.StartsWith("panel", StringComparison.Ordinal) && id.Length > 5 && id[5] != '0' &&
+        int.TryParse(id.AsSpan(5), NumberStyles.None, CultureInfo.InvariantCulture, out int n) &&
+        n > StandardPanels && Panel(n).Id == id ? n : 0;
+
+    // Each extra row lives in the profile's Hardware object, even when its model is None.
+    // Only enumerate saved keys, so a sparse imported profile can't create thousands of rows.
+    internal static Slot[] SlotsFor(Profile profile)
+    {
+        if (profile.Data["Hardware"] is not JsonObject hardware) return Slots;
+        var extra = hardware.Select(entry => ExtraNumber(entry.Key)).Where(n => n > 0).Order().Select(Panel).ToArray();
+        if (extra.Length == 0) return Slots;
+        int end = Array.FindLastIndex(Slots, s => s.Type == "Panel") + 1;
+        return [.. Slots[..end], .. extra, .. Slots[end..]];
+    }
+
+    internal static bool IsExtraPanel(Slot slot) => ExtraNumber(slot.Id) > 0;
+
+    internal static Slot AddPanel(Profile draft)
+    {
+        draft.EnsureHardware(null);
+        var hardware = draft.Data["Hardware"]!.AsObject();
+        int n = StandardPanels + 1;
+        while (hardware.ContainsKey(Panel(n).Id)) ++n;
+        var slot = Panel(n);
+        draft.SetHardware(slot, slot.Type, "None", "None", "");
+        return slot;
+    }
+
+    internal static string LabelFor(string id) =>
+        Slots.FirstOrDefault(s => s.Id == id)?.Label ?? (ExtraNumber(id) is > 0 and var n ? Panel(n).Label : id);
+
     public static readonly Model[] Models =
     [
         new("VKB","Gladiator NXT Premium + Omni adapter","Stick","left"),
@@ -73,6 +117,7 @@ internal static class Catalog
         new("MOZA","R5 Base + ES Wheel","Steering wheel","MozaES"),
         new("MOZA","AB6 Force Feedback Base","Stick",""),
         new("MOZA","AB9 Force Feedback Base","Stick",""),
+        .. Winwing.Models,
         new("VPforce","Rhino Force Feedback Base","Stick",""),
         new("Logitech","PRO Racing Wheel","Steering wheel",""),
         new("Fanatec","CSL DD","Steering wheel",""),

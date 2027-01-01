@@ -8,12 +8,19 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>KrazyIvan.SE2Controls</AssemblyName>
-    <ReleaseDate>December 23, 2026</ReleaseDate>
+    <ReleaseDate>December 29, 2026</ReleaseDate>
     <Deterministic>true</Deterministic>
     <PathMap>$(MSBuildProjectDirectory)=/_/VkbHosasControl</PathMap>
     <Product>KrazyIvan's SE2 Controls</Product>
     <Description>KrazyIvan's SE2 Controls</Description>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Developer'">
+    <DefineConstants>$(DefineConstants);OCS_DEVELOPER_SESSIONS</DefineConstants>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <Target Name="RejectDeveloperPublish" BeforeTargets="PrepareForPublish;Publish" Condition="'$(Configuration)' == 'Developer'">
+    <Error Text="Developer sessions are for local testing only. Publish Release instead." />
+  </Target>
   <PropertyGroup>
     <Game2Dir Condition="'$(Game2Dir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\SpaceEngineers2\Game2</Game2Dir>
   </PropertyGroup>
@@ -24,8 +31,11 @@
     <Resource Include="Assets\*.jpg;Assets\DashboardArtwork.png;Assets\LaunchEngineer.png;Assets\HomeEngineer*.png;Assets\LaunchStarfield.png;Assets\ControlStation.ico" />
     <None Update="PATCH NOTES.md;Operator's Manual.pdf;Operator's Manual.version" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Assets\HomeAmbience.mp3;Assets\MusicCredits.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Compile Include="../SE2DamageMfd/SamplerBinding.cs" Link="SamplerBinding.cs" />
+    <Compile Include="..\SE2DamageMfd\ProductionModels.cs" Link="ProductionModels.cs" />
     <Compile Include="..\SE2VkbHosas\VkbDevices.cs" Link="VkbDevices.cs" />
     <Compile Include="..\SE2VkbHosas\ButtonGesture.cs" Link="ButtonGesture.cs" />
+    <Compile Include="..\SE2VkbHosas\FlightPanelInput.cs" Link="FlightPanelInput.cs" />
     <Compile Include="..\SE2VkbHosas\CustomActions.cs" Link="CustomActions.cs" />
     <Compile Include="..\SE2VkbHosas\TobiiDirectSession.cs" Link="TobiiDirectSession.cs" />
     <Compile Include="..\SE2VkbHosas\HeadDeadZone.cs" Link="HeadDeadZone.cs" />
@@ -48,6 +58,7 @@
     <Compile Include="..\SE2DamageMfd\LcdVideoLoop.cs" Link="LcdVideoLoop.cs" />
     <Compile Include="..\SE2DamageMfd\RockRaster.cs" Link="RockRaster.cs" />
     <Compile Include="..\SE2DamageMfd\TopoShip.cs" Link="TopoShip.cs" />
+    <Compile Include="..\SE2DamageMfd\RadarPortIndex.cs" Link="RadarPortIndex.cs" />
     <Compile Include="..\SE2DamageMfd\TopoFrameFiles.cs" Link="TopoFrameFiles.cs" />
     <Compile Include="..\SE2DamageMfd\LcdRadarView.cs" Link="LcdRadarView.cs" />
     <Reference Include="SharpDX"><HintPath>$(Game2Dir)\SharpDX.dll</HintPath><Private>false</Private></Reference>

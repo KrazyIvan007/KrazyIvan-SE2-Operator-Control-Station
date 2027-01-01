@@ -74,6 +74,7 @@ internal sealed partial class MfdCoordinator
             [(seated && pages.Contains("Radar") ? radarArrivals.Rate() : null, RadarTrackingRate),
              (seated && pages.Contains("Landing Assist") ? landingArrivals.Rate() : null, landingRate),
              (seated && pages.Contains("Ground Radar") ? terrainArrivals.Rate() : null, TopoRadarRate),
+             (fps ? fpsRadar!.MotionRate : null, fpsSettings.StreamRate),
              (fps ? fpsRadar!.Arrivals.Rate() : null, fpsSettings.StreamRate)]);
     }
 }
@@ -155,20 +156,25 @@ public partial class MainWindow
         MusicVolume.ValueChanged += (_,_) => HomeChanged(defer:true);
         volumeSave.Tick += (_,_) => SaveAmbience();
         deviceDelay.Tick += (_,_) => { deviceDelay.Stop(); ScanHomeDevices(); };
-        foreach (string name in new[]{"Radar tracking","Landing Assist","Topo Radar","FPS Radar"})
+        foreach (string name in new[]{"Radar tracking","Landing Assist","Topo Radar","FPS Radar motion","FPS Radar scans"})
         {
             var top = new DockPanel { Margin = new Thickness(0,8,0,5) };
             var number = new TextBlock { FontFamily = new FontFamily("Consolas"), Foreground = (Brush)FindResource("Accent") };
             DockPanel.SetDock(number,Dock.Right);
             top.Children.Add(number);
-            top.Children.Add(new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap });
+            top.Children.Add(new TextBlock { Text = name, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
             StreamRows.Children.Add(top);
-            var meter = new Grid { Height = 4, Background = (Brush)FindResource("Line") };
+            var meter = new Grid { Height = 8, Background = (Brush)FindResource("Line") };
             var fill = new ColumnDefinition();
             var rest = new ColumnDefinition();
             meter.ColumnDefinitions.Add(fill);
             meter.ColumnDefinitions.Add(rest);
-            meter.Children.Add(new Border { Background = (Brush)FindResource("Accent"), CornerRadius = new CornerRadius(2) });
+            meter.Children.Add(new Border { Background = (Brush)FindResource("Accent") });
+            var ticks = new System.Windows.Controls.Primitives.UniformGrid { Columns=25,Rows=1, IsHitTestVisible=false };
+            Grid.SetColumnSpan(ticks,2);
+            for (int i=0;i<25;i++)
+                ticks.Children.Add(new Border { BorderThickness=new Thickness(0,0,2,0), BorderBrush=(Brush)FindResource("Panel") });
+            meter.Children.Add(ticks);
             StreamRows.Children.Add(meter);
             rateRows.Add((number,fill,rest));
         }
@@ -536,10 +542,12 @@ public partial class MainWindow
         var attached = controllers?.ToList();
         void Row(string name,string state,Brush color)
         {
-            var line = new DockPanel { Margin = new Thickness(0,3,0,3) };
+            var line = new DockPanel { Margin = new Thickness(0,5,0,5) };
             var status = new TextBlock { Text = state, Foreground = color, Margin = new Thickness(8,0,0,0) };
             DockPanel.SetDock(status,Dock.Right);
             line.Children.Add(status);
+            line.Children.Add(new System.Windows.Shapes.Path { Data=(Geometry)FindResource("Station.pilot"),
+                Width=16, Height=16, Stretch=Stretch.Uniform, Stroke=(Brush)FindResource("Accent"), StrokeThickness=1.3, Margin=new Thickness(0,0,9,0) });
             line.Children.Add(new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = name });
             ControllerRows.Children.Add(line);
         }
@@ -547,7 +555,7 @@ public partial class MainWindow
         if (attached == null) Row(devicesUnavailable ? "Device scan unavailable" : "Checking devices…","",CurrentGreen);
         else
         {
-            foreach (var slot in Catalog.Slots.OrderByDescending(s=>Guid.TryParse(profile.DeviceSelector(s.Id),out _)))
+            foreach (var slot in Catalog.SlotsFor(profile).OrderByDescending(s=>Guid.TryParse(profile.DeviceSelector(s.Id),out _)))
             {
                 var selector = profile.DeviceSelector(slot.Id);
                 if (string.IsNullOrWhiteSpace(selector)) continue;

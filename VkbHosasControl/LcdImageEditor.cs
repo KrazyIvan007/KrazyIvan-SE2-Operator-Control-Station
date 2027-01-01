@@ -473,7 +473,7 @@ internal static class LcdDds
     internal static void Store(BitmapSource bitmap, Action<Guid> apply)
     {
         var id = Guid.NewGuid();
-        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        string directory = Path.Combine(App.DataHome,
             "SpaceEngineers2", "AppData", "OcsLcdImages");
         Directory.CreateDirectory(directory);
         string asset = Path.Combine(directory, id.ToString("N") + ".dds");

@@ -250,10 +250,16 @@ internal static class GridMotionControl
             string? restriction = Restriction(grid, kind);
             lastFailure = null;
             string? notice = CheckAttachments(grid, ref restriction);
-            var preference=desired?.For(GridHelper.GetGridId(grid.Data));
-        if (preference!=null && preference!=kind)
-            notice=$"Saved type · {preference}. Waiting for safe conditions to restore it.";
-        return Permits.GetOrCreateValue(grid).Observe(seat, kind, restriction) with { Notice = notice };
+            var preference = desired?.For(GridHelper.GetGridId(grid.Data));
+            var status = preference == null
+                ? "Conversions save automatically. Use Remember type to keep the current type without converting."
+                : preference == kind ? $"{kind} saved for this grid in this world."
+                : $"{preference} saved. Waiting for safe conditions to restore it.";
+            return Permits.GetOrCreateValue(grid).Observe(seat, kind, restriction) with
+            {
+                Notice = notice == null ? status : $"{notice} {status}",
+                SavedKind = preference
+            };
         }
         catch (Exception error)
         {
@@ -267,24 +273,24 @@ internal static class GridMotionControl
     // Called only during the simulation-thread Control Panel capture. Read all
     // guards again here, never act on a previously published desktop report.
     internal static string? Apply(CubeGridComponent grid, string seat,
-        string? expected, string? target, string? token, TimeSpan age)
+        string? expected, string? target, string? token, TimeSpan age, bool rememberOnly=false)
     {
         if (Read(grid, seat) is not { } state ||
             !Permits.TryGetValue(grid, out var permit) || grid.Entity.TryGet<GridPhysicsComponent>() is not { } physics)
             return Unavailable;
-        if (permit.Consume(seat, state, expected, target, token, age) is { } reason) return reason;
+        if (permit.Consume(seat, state, expected, target, token, age, rememberOnly) is { } reason) return reason;
         int id=GridHelper.GetGridId(grid.Data);
         if (desired==null || id<0 || !seat.StartsWith($"{scope.World:N}/{id}/",StringComparison.Ordinal) ||
             Sessions.Client?.SessionComponents.TryGet<ClientPlayersSessionComponent>() is not { } local ||
             (long)local.LocalPlayerIdentity!=scope.Owner)
             return "Waiting for the occupied grid and owner to be verified.";
-        if (SetMotion(grid,physics,target=="Station",seat) is { } error) return error;
+        if (!rememberOnly && SetMotion(grid,physics,target=="Station",seat) is { } error) return error;
         waiting.Remove(id);
         try { desired.Remember(id,target!); }
         catch (Exception failure)
         {
             Log.Write($"Grid type preference could not be saved: {failure.Message}");
-            return "SE2 changed this grid, but OCS could not save its type for the next session.";
+            return "OCS could not save this grid’s type for the next session.";
         }
         return null;
     }

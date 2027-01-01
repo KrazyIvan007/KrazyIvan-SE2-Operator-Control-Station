@@ -43,7 +43,7 @@ internal sealed class NotesLibrary
 {
     internal sealed record Book(Guid Key, string Name, Guid? World, string? Slot);
     internal static string Folder(Guid id) => Path.Combine(Profile.Root, "PersonalNotes", id.ToString("N"));
-    internal static string SaveRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+    internal static string SaveRoot => Path.Combine(App.DataHome,
         "SpaceEngineers2","AppData","SaveGames");
     private readonly string folder;
     private readonly List<Book> books;

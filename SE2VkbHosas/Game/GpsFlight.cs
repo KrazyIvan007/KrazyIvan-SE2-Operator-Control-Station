@@ -36,7 +36,8 @@ internal sealed partial class GpsFlight
         string? Routing = null, string? Rejoined = null, DockSelection? Dock = null, string? Docked = null, Guid? Member = null, AlertSounds? Fallback = null);
     private sealed record Settings(int ProcessId, int AutopilotSpaceClearance = 500,
         int AutopilotSurfaceClearance = 75, int AutopilotMaxSpeed = 100, int AutopilotEscapeSeconds = 30,
-        bool AutopilotFaceTravel = true, double AutopilotPilotDistance = FlightPlan.PilotReach, string[]? DockingReceivers = null);
+        bool AutopilotFaceTravel = true, double AutopilotPilotDistance = FlightPlan.PilotReach, string[]? DockingReceivers = null,
+        string[]? DisabledPorts=null, Dictionary<string,double>? DockAngles=null, string[]? SavedDockPairs=null);
     private Guid handled;
     private string? flightFailure;
     private bool launching;
@@ -267,6 +268,8 @@ internal sealed partial class GpsFlight
                 Report(status);
                 return Vector3D.Zero;
             }
+            if (arrivalPending && flight?.Dock?.NearGps==true && speed>.1)
+                return Vector3D.Zero;
             if (arrivalPending && flight != null)
             {
                 var goal = ArrivalTarget ?? new Vector3D(flight.X, flight.Y, flight.Z);
@@ -284,7 +287,39 @@ internal sealed partial class GpsFlight
 #endif
                 if (arrivalPending && data.TryGet<BoundingBoxData>(out var box) &&
                     (WorldTransform.Transform((Vector3D)box.BoundingBox.Center, data.GetWorldTransform()) - goal).Length() <= 8)
+                {
+                    if (flight is { Action:"Start", Dock.NearGps:true, Home:false } trip)
+                    {
+                        // Walking applies only to the GPS leg. Never select or launch a berth
+                        // until the original pilot has returned and clearance is checked afresh.
+                        if(trip.Walk && walkingSeat!=null)
+                        {
+                            if(!Aboard(seat))
+                            {
+                                Abort("Pilot separated at GPS · Docking cancelled");
+                                return null;
+                            }
+                            Report("GPS reached · Dampeners on · Return to the original seat to dock");
+                            return Vector3D.Zero;
+                        }
+                        var at=WorldTransform.Transform((Vector3D)box.BoundingBox.Center,data.GetWorldTransform());
+                        var radius=((Vector3D)box.BoundingBox.Max-(Vector3D)box.BoundingBox.Min).Length()/2;
+                        if (FindBerth(seat,trip,at,radius) is { } pair)
+                        {
+                            ResetFlight();
+                            pending=trip with { Action="Dock", Walk=false, Dock=pair, IssuedUtc=DateTimeOffset.UtcNow };
+                            readinessAttempts=0;
+                            launching=true;
+                            expectedLock=null;
+                            retryAfter=nextRead=wakeUntil=0;
+                            retrying=false;
+                            Report("GPS reached · Checking selected berth",force:true);
+                            return Vector3D.Zero;
+                        }
+                        stopReason="GPS reached · No available enabled receiver with verified clearance within 500 m. Check Docking Manager.";
+                    }
                     Play(flight.Arrival, flight.Sounds?.Arrival);
+                }
                 else { if (arrivalPending) stopReason = "Outside arrival tolerance"; Interrupted(); }
             }
             string outcome = recoveryResult;
@@ -472,6 +507,8 @@ internal sealed partial class GpsFlight
                 ? "Route estimate · 10 km enemy avoidance" :
                     leavingPort!=null ? "Route estimate · Unlock and clear the deck on engagement" :
                 requestedDock is { LocalCheck:false } ? "Route estimate · Port clearance checked on approach" :
+                requestedDock is { SearchApproach:true } ? "Approach obstructed · Search required on engagement" :
+                requestedDock is { ApproachPath:not null } ? "Route estimate · Hull-checked docking approach" :
                 requestedDock is { Lift:true } ? "Clear the deck first · Automatic" :
                 requestedDock is { Resume:true } ? "Resume from current connector position" :
                 "Route estimate · Live clearance checked on engagement");
@@ -480,6 +517,12 @@ internal sealed partial class GpsFlight
             launching = false;
             flight = ResolveAlerts(command);
             dock = requestedDock;
+            shipWait=default;
+            provisionalPort=null;
+            nextPortPreview=0;
+            nextShipCheck=0;
+            localRoute = dock is { ApproachPath:not null } or { SearchApproach:true }
+                ? new LocalRoute(dock.Approach,now) { Points=dock.ApproachPath?.Append(dock.Approach).ToArray() } : null;
             departure=leavingPort;
         brakingAxis=default;
         directionalBraking=false;
@@ -496,7 +539,7 @@ internal sealed partial class GpsFlight
             gridBrakes=0;
             descentCorridor=0;
             physicalTurn = false;
-            startAlertPending = true;
+            startAlertPending = command.Action!="Dock" || command.Dock?.NearGps!=true;
             yieldTurnUntil = 0;
             if (contacts.Count > 0)
             {
@@ -588,6 +631,7 @@ internal sealed partial class GpsFlight
                 (added || !EnemyClear(center, waypoint ?? (legs.TryPeek(out var viaPoint) ? viaPoint : ArrivalTarget ?? goal))))
             {
                 if (!PlanRoute(center, goal, hull, accel)) return Hold(seat, now, toggle, "Enemy blocks route · Braking");
+                localRoute=null;
                 SurveyGravity(center, goal, gravity);
                 if (!routeKnown || !FlightPlan.CanSustain(accel, peakGravity.Length()))
                     return Hold(seat, now, toggle, "Enemy detour unverified · Braking");
@@ -632,6 +676,20 @@ internal sealed partial class GpsFlight
             target = center + escapeDirection * 10000;
         }
         double remaining = (target - center).Length();
+        bool gpsMission = flight?.Action=="Start" && dock==null && !escaping;
+        bool canFit = gpsMission && !allowWalk && walkingSeat==null && legs.Count==0 &&
+            destination is { } nearby && (nearby-center).Length()<=Math.Max(1500,hull*12);
+        if ((dock!=null || gpsMission) && destination is { } markerGoal)
+        {
+            var aim = localRoute?.Aim ?? waypoint ?? target;
+            if (dock is { Lift:true,LiftPoint:{ } lift }) aim=lift;
+            else if (dock is { Final:true } finalDock)
+                aim=center+finalDock.Position-finalDock.Ship.Port.WorldSpacePivotTransform.Position;
+            if (WaitForTraffic(seat,now,toggle,center,aim,dock?.Position ?? markerGoal,hull) is { } waitingInput)
+                return waitingInput;
+        }
+        if (localRoute is { } routing && legs.Count==0)
+            return FollowLocal(routing,seat,now,toggle,center,velocity,new Vector3D(body.AngularVelocity),accel,gravity,hull,cruiseSpeed);
         if (dock is { Lift:true } lifting)
         {
             if (legs.Count != 0) return Hold(seat,now,toggle,"Deck departure route changed · Braking");
@@ -720,6 +778,8 @@ internal sealed partial class GpsFlight
             if (initialClearance && remaining>=3 && (exitPoint!=null ||
                 !Clear(physics,seat.Grid,center,Vector3D.UnitY*.15,clearance)))
             {
+                if (exitPoint==null && (canFit || dock!=null && legs.Count==0 && remaining<=1000))
+                    return BeginLocal(destination!.Value,seat,now,toggle);
                 var up=inGravity ? -gravity/g : Vector3D.UnitY;
                 bool SafeExit(Vector3D leg)
                 {
@@ -807,6 +867,7 @@ internal sealed partial class GpsFlight
                         bool Reachable(Vector3D point) => (point-center).LengthSquared()<9 ||
                             Clear(physics,seat.Grid,center,point-center,clearance);
                         gridApproach = FlightPath.GridView(center,gps,clearance,range,previousApproach,Visible,Reachable);
+                        if (gridApproach==null && canFit) return BeginLocal(gps,seat,now,toggle);
                         if (gridApproach == null)
                             return Hold(seat,now,toggle,"No clear view of destination grid · Braking");
                         if (previousApproach != gridApproach)
@@ -825,11 +886,13 @@ internal sealed partial class GpsFlight
                         bestGridRange = remaining;
                     }
                     else if (now-gridProgressTime > 1000*Math.Max(20, 4*clearance/Math.Max(5, speed)))
-                        return Hold(seat,now,toggle,"No progress around destination grid · Braking");
+                        return canFit ? BeginLocal(gps,seat,now,toggle) : Hold(seat,now,toggle,"No progress around destination grid · Braking");
                 }
                 else
                 {
                     gridProgressTime = 0;
+                    if (surface != null && Vector3D.Dot(target - center, toGps) <= 0 && canFit)
+                        return BeginLocal(gps,seat,now,toggle);
                     if (surface != null && Vector3D.Dot(target - center, toGps) <= 0)
                         return Hold(seat, now, toggle, "Already inside approach margin");
                 }
@@ -858,6 +921,7 @@ internal sealed partial class GpsFlight
                 var nominal = FindSurface(physics,center,marker,final,down,hull);
                 if (nominal==null) return Hold(seat,now,toggle,"Hover surface unavailable · Braking");
                 var alternative=AlternateHover(nominal,marker,down);
+                if (alternative==null && canFit) return BeginLocal(marker,seat,now,toggle);
                 if (alternative==null) return Hold(seat,now,toggle,"No clear hover position near GPS · Braking");
                 surface=alternative;
                 target=surface.Target;
@@ -866,7 +930,7 @@ internal sealed partial class GpsFlight
                 Log.Write($"GPS alternate hover · offset={(target-nominal.Target).Length():F1} m");
             }
             if (surface != null && !Clear(physics, seat.Grid, center, Vector3D.UnitY * .15, final))
-                return Hold(seat, now, toggle, "Surface margin lost · Braking");
+                return canFit ? BeginLocal(destination!.Value,seat,now,toggle) : Hold(seat,now,toggle,"Surface margin lost · Braking");
             // A departure from inside a catalog bound must move away and
             // pass an independent hull sweep before ignoring the starting overlap.
             var rocks = new Dictionary<DEntity, FlightZone>();
@@ -904,6 +968,11 @@ internal sealed partial class GpsFlight
                     departing: leaving ? Inside : null).Clear;
             }
             bool Corridor(Vector3D leg) => CheckLeg(leg, false);
+            // Long flights can first see the back of the receiving grid here.
+            // Brake in the measured corridor before attempting a lateral move.
+            if (dock is { Final:false } && legs.Count==0 && remaining>=3 &&
+                remaining<=Math.Max(250,4*DockGuidance.StandOff(hull)) && !Corridor(target-center))
+                return BeginLocal(target,seat,now,toggle);
             if (!EnemyClear(center, center + velocity * (stop / Math.Max(speed, .1)), speed / brake + 1))
                 return Hold(seat, now, toggle, "Enemy closing · Braking");
             // A near-grid stop is a neutral braking phase, not a new
@@ -911,7 +980,7 @@ internal sealed partial class GpsFlight
             // replan from the measured position. Never thrust into a hit.
             bool stopBlocked=speed>1 && !CheckLeg(velocity/speed*stop,true);
             if (stopBlocked && measuredGrid && !escaping && !inGravity && gridBrakeSince==0 &&
-                gridBrakes<2 && waypoint.HasValue && ArrivalTarget==null)
+                gridBrakes<2 && (waypoint.HasValue || dock!=null || gpsMission) && ArrivalTarget==null)
             {
                 gridBrakeSince=now;
                 gridBrakes++;
@@ -935,10 +1004,15 @@ internal sealed partial class GpsFlight
             }
             if (stopBlocked)
             {
+                if (canFit && (measuredGrid || corridorReason is "Asteroid inside flight path" or "Terrain inside clearance"))
+                    return BeginLocal(destination!.Value,seat,now,toggle);
                 Log.Write($"GPS brake: {corridorReason}, speed={speed:F1}, stop={stop:F0}, brake={brake:F2}, hull={hull:F1}, sweep radius={clearance:F1}.");
                 return Hold(seat, now, toggle, (corridorReason ?? "Obstacle ahead") + " · Braking");
             }
 
+            if (canFit && ArrivalTarget!=null && remaining<3 &&
+                !(flight?.Dock?.NearGps==true && (destination!.Value-center).Length()<=500))
+                return BeginLocal(destination!.Value,seat,now,toggle);
             if (!escaping && remaining < 3 && legs.Count == 0)
                 return Arrive(seat, now, toggle);
             corridorGap = null;
@@ -971,6 +1045,8 @@ internal sealed partial class GpsFlight
             bypassProbe = plan.Probe;
             if (plan.Failure != null)
             {
+                if (canFit || dock!=null && legs.Count==0 && remaining<=1000)
+                    return BeginLocal(destination!.Value,seat,now,toggle);
                 Log.Write($"GPS route blocked: {plan.Failure}, direct={directBlock ?? "asteroid"}, remaining={remaining:F0} m, clearance={clearance:F1} m.");
                 return Hold(seat, now, toggle, plan.Failure + " · Braking");
             }
@@ -1309,6 +1385,13 @@ internal sealed partial class GpsFlight
                 meeting=null;
                 nextMemberCheck=0;
 #endif
+                if (command.Dock?.NearGps==true && (command.Action is not ("Start" or "Check") ||
+                    command.Walk && !FlightGuard.CanWalk || command.Home || Sessions.Server==null || string.IsNullOrWhiteSpace(command.Dock.Ship) ||
+                    command.Dock.Station!=""))
+                {
+                    Report("GPS docking requires a seated local pilot and a selected ship connector",force:true);
+                    return;
+                }
                 if (rover || Sessions.Server == null && !GuestCommand(command,seat) || memberAction && (command.Walk || command.Dock!=null))
                 {
                     string why=rover ? "Flight unavailable for a rover" :
@@ -1338,7 +1421,7 @@ internal sealed partial class GpsFlight
         if (force || status!=text) Log.Write($"Autopilot {handled} · {text} · active={Active} · failure={flightFailure ?? "-"}");
         status = text;
         nextStatus = now + 500;
-        pendingReport = JsonSerializer.Serialize(new { SeatId = seatId, Status = text, Active, Failure = flightFailure,
+        pendingReport = JsonSerializer.Serialize(new { SeatId = seatId, Status = text, Active=Active || DeparturePending, Failure = flightFailure,
                 FlightSensors = Flying ? sensorPlan : null,
             BrakingMps2=Flying ? reportedBrake : null, LegMeters=Flying ? reportedLeg : null,
             ThroughCheckpoint=Flying && flyThrough && legs.Count>0,

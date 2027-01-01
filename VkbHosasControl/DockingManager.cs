@@ -9,15 +9,18 @@ namespace VkbHosasControl;
 
 // Grid IDs are local to a save. Port addresses are grid ID / block cell.
 // Display strings are never used to choose a connector.
-internal sealed record PortAssignment(string Ship, string Station, double? Twist = null);
+internal sealed record PortAssignment(string Ship, string Station, double? Twist = null, bool NearGps=false);
 internal sealed record DockRoute(Guid Id, string Name, PortAssignment Pair, string ShipName, string GridName);
 internal sealed class DockingDirectory
 {
     public Dictionary<string,string> Receivers { get; set; } = new();
+    public HashSet<string> Disabled { get; set; } = new();
     public Dictionary<string,List<DockRoute>> Routes { get; set; } = new();
 
     internal static string Address(string grid, string port) => grid.Split('/')[0]+"/"+port;
-    internal string? Alias(string grid, string port) => Receivers.GetValueOrDefault(Address(grid,port));
+    internal bool Allowed(string grid,string port) => Receivers.TryGetValue(Address(grid,port),out var name) &&
+        !string.IsNullOrWhiteSpace(name) && !Disabled.Contains(Address(grid,port));
+    internal string? Alias(string grid, string port) => Allowed(grid,port) ? Receivers.GetValueOrDefault(Address(grid,port)) : null;
     internal bool Enabled(string grid, DockRoute route) => Routes.TryGetValue(grid,out var saved) &&
         saved.Contains(route) && grid == Address(grid,route.Pair.Ship.Split('/')[0]) &&
         !string.IsNullOrWhiteSpace(Alias(grid,route.Pair.Station));
@@ -26,7 +29,7 @@ internal sealed class DockingDirectory
 internal sealed partial class GridControlPanelWindow
 {
     private sealed record PortRow(string Key, string Grid, string Name, string State, bool Own, double Distance,
-        string? ConnectedTo=null, double? Twist=null)
+        string? ConnectedTo=null, double? Twist=null, bool Verified=false)
     {
         public string GridId => Key.Split('/')[0];
         public string Display { get; set; } = "";
@@ -37,6 +40,10 @@ internal sealed partial class GridControlPanelWindow
         Visibility=Visibility.Collapsed, Margin=new Thickness(0,6,0,0) };
     private readonly TextBox routeName = new() { MaxLength=64 }, receiveName = new() { MaxLength=64 };
     private readonly ComboBox routes = new(), destinations = new(), destinationPort = new(), outgoing = new(), receiving = new();
+    private readonly ComboBox recoverRoutes = new() { DisplayMemberPath=nameof(DockRoute.Name), Visibility=Visibility.Collapsed };
+    private readonly TextBlock recoverHint=new() { Foreground=Brushes.Gold, TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed,
+        Text="Matching connectors from another save. Choose a route to review, then Save destination to restore it here." };
+    private DockRoute? recovering;
     private readonly CheckBox allowReceiving = new() { Content="Enable this connector for auto-docking", Foreground=Text };
     private Button scanPorts = null!, saveRoute = null!, deleteRoute = null!, saveReceiver = null!, newRoute = null!;
     private TabItem dockingTab = null!;
@@ -61,18 +68,29 @@ internal sealed partial class GridControlPanelWindow
         dockHeading.Foreground=Brushes.Turquoise;
         top.Children.Add(dockHeading);
         page.Children.Add(top);
-        page.Children.Add(Note("Sit in the receiving grid first to enable a port. Then sit in the departing ship to save a destination. A grid can do both."));
+        page.Children.Add(Note("Enable and save each receiving connector on its grid. Only accessible, enabled receivers appear as destinations."));
         page.Children.Add(dockHostNotice);
         var cards=new Grid { Margin=new Thickness(0,16,0,8) };
         cards.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(1.12,GridUnitType.Star) });
         cards.ColumnDefinitions.Add(new ColumnDefinition());
         page.Children.Add(cards);
         var ship=Card(0,"Departing ship","Save a named destination for this ship’s Autopilot MFD.");
-        var station=Card(1,"Receiving grid","Choose which connectors on this grid OCS can approach. All start disabled.");
+        var station=Card(1,"Receiving grid","Only enabled ports accept auto-docking. Save each change separately.");
         Field(ship,"Saved destinations",routes,nameof(DockRoute.Name));
         newRoute=ActionButton("New destination",()=>{ routes.SelectedItem=null; LoadRoute(null); routeName.Focus(); });
         newRoute.Margin=new Thickness(0,6,0,0);
         ship.Children.Add(newRoute);
+        ship.Children.Add(recoverHint);
+        ship.Children.Add(recoverRoutes);
+        recoverRoutes.SelectionChanged+=(_,_)=>{
+            if(loadingPorts || recoverRoutes.SelectedItem is not DockRoute source) return;
+            loadingPorts=true;
+            routes.SelectedItem=null;
+            loadingPorts=false;
+            LoadRoute(source);
+            recovering=source;
+            dockFeedback.Text="Review both connectors. Save destination copies this route and its alignment to the current world.";
+        };
         Field(ship,"Destination name on MFD",routeName);
         Field(ship,"Connector on this ship",outgoing,nameof(PortRow.Display));
         Field(ship,"Receiving grid",destinations,nameof(DockGrid.Label));
@@ -225,7 +243,7 @@ internal sealed partial class GridControlPanelWindow
         bool supported=DockingSupported(snapshot);
         dockHostNotice.Visibility=Bool(snapshot,"MultiplayerPlaytest")==true ? Visibility.Visible : Visibility.Collapsed;
         dockHostNotice.Text=supported
-            ? "Experimental · As host, you must own both grids. Keep the receiving grid parked and stay seated during docking."
+            ? "Experimental · Host only. Own the departing ship. Other players’ shared ports require access and explicit enablement. Stay seated."
             : "Experimental · Auto-docking requires the Multiplayer Play Test host and a compatible plugin. Guests can use Landing Assist.";
         if (process is not > 0 || world.Length==0 || !grid.StartsWith(world+"/",StringComparison.Ordinal) ||
             !seat.StartsWith(grid+"/",StringComparison.Ordinal) || Bool(snapshot,"SeatOccupied")!=true ||
@@ -290,6 +308,7 @@ internal sealed partial class GridControlPanelWindow
 
     private void PopulatePorts(PortRow[] ports)
     {
+        ports=ports.Where(p=>p.Verified).ToArray();
         var previous=EditingRoute?.Id;
         var received=(receiving.SelectedItem as PortRow)?.Key;
         portRows=ports;
@@ -309,7 +328,7 @@ internal sealed partial class GridControlPanelWindow
         outgoing.ItemsSource=own;
         receiving.ItemsSource=own;
         receiving.SelectedItem=own.FirstOrDefault(p=>p.Key==received)??own.FirstOrDefault();
-        var stations=ports.Where(p=>!p.Own && directory.Alias(dockGrid,p.Key)!=null)
+        var stations=ports.Where(p=>!p.Own && directory.Allowed(dockGrid,p.Key))
             .GroupBy(p=>p.GridId).OrderBy(g=>g.Min(p=>p.Distance)).ToArray();
         destinations.ItemsSource=stations.Select(g=>
         {
@@ -327,9 +346,20 @@ internal sealed partial class GridControlPanelWindow
     private void ReloadRoutes(Guid? selected)
     {
         loadingPorts=true;
-        var saved=view.Docking.Routes.GetValueOrDefault(dockGrid)??[];
+        var saved=(view.Docking.Routes.GetValueOrDefault(dockGrid)??[]).Where(r=>view.Docking.Enabled(dockGrid,r) &&
+            portRows.Any(p=>p.Own && p.Key==r.Pair.Ship) && portRows.Any(p=>!p.Own && p.Key==r.Pair.Station)).ToList();
+        var matches=view.Docking.Routes.Where(kv=>kv.Key.Split('/')[0]!=dockGrid.Split('/')[0])
+            .SelectMany(kv=>kv.Value.Where(r=>view.Docking.Enabled(kv.Key,r)))
+            .Where(r=>!saved.Any(s=>s.Pair==r.Pair || string.Equals(s.Name,r.Name,StringComparison.OrdinalIgnoreCase)) &&
+                view.Docking.Allowed(dockGrid,r.Pair.Station) &&
+                portRows.Any(p=>p.Own && p.Key==r.Pair.Ship && (p.Name==r.ShipName || p.Display.Split("  ·  ")[0]==r.ShipName)) &&
+                portRows.Any(p=>!p.Own && p.Key==r.Pair.Station && p.Grid==r.GridName))
+            .DistinctBy(r=>(r.Name,r.Pair)).ToArray();
+        recoverRoutes.ItemsSource=matches;
+        recoverRoutes.SelectedIndex=-1;
+        recoverRoutes.Visibility=recoverHint.Visibility=matches.Length>0 ? Visibility.Visible : Visibility.Collapsed;
         routes.ItemsSource=saved.ToArray();
-        routes.SelectedItem=selected.HasValue?saved.FirstOrDefault(s=>s.Id==selected):saved.FirstOrDefault();
+        routes.SelectedItem=saved.FirstOrDefault(s=>s.Id==selected)??saved.FirstOrDefault();
         loadingPorts=false;
         LoadRoute(EditingRoute);
     }
@@ -337,6 +367,8 @@ internal sealed partial class GridControlPanelWindow
     private void LoadRoute(DockRoute? route)
     {
         loadingPorts=true;
+        recovering=null;
+        if(recoverRoutes.SelectedItem as DockRoute!=route) recoverRoutes.SelectedIndex=-1;
         routeName.Text=route?.Name??"";
         outgoing.SelectedItem=route==null && outgoing.Items.Count==1 ? outgoing.Items[0]:
             outgoing.Items.OfType<PortRow>().FirstOrDefault(p=>p.Key==route?.Pair.Ship);
@@ -350,7 +382,7 @@ internal sealed partial class GridControlPanelWindow
     {
         loadingPorts=true;
         var id=(destinations.SelectedItem as DockGrid)?.Key;
-        var ports=portRows.Where(p=>!p.Own && p.GridId==id && view.Docking.Alias(dockGrid,p.Key)!=null)
+        var ports=portRows.Where(p=>!p.Own && p.GridId==id && view.Docking.Allowed(dockGrid,p.Key))
             .OrderBy(p=>p.Display).ToArray();
         destinationPort.ItemsSource=ports;
         destinationPort.SelectedItem=key==null && ports.Length==1?ports[0]:ports.FirstOrDefault(p=>p.Key==key);
@@ -363,7 +395,7 @@ internal sealed partial class GridControlPanelWindow
         loadingPorts=true;
         var local=receiving.SelectedItem as PortRow;
         var alias=local==null?null:view.Docking.Alias(dockGrid,local.Key);
-        allowReceiving.IsChecked=alias!=null;
+        allowReceiving.IsChecked=local!=null && view.Docking.Allowed(dockGrid,local.Key);
         receiveName.Text=alias??local?.Name??"";
         loadingPorts=false;
         DockActions();
@@ -374,7 +406,7 @@ internal sealed partial class GridControlPanelWindow
         if(loadingPorts) return;
         scanPorts.IsEnabled=dockContext && !dockActive && requestedScan==default;
         bool edit=dockEditing && scanPorts.IsEnabled;
-        foreach(var field in new Control[]{routes,routeName,outgoing,destinations,destinationPort,receiving,newRoute})
+        foreach(var field in new Control[]{recoverRoutes,routes,routeName,outgoing,destinations,destinationPort,receiving,newRoute})
             field.IsEnabled=edit;
         deleteRoute.IsEnabled=edit && EditingRoute!=null;
         bool selected=receiving.SelectedItem is PortRow;
@@ -382,7 +414,7 @@ internal sealed partial class GridControlPanelWindow
         allowReceiving.IsEnabled=edit && selected;
         receiveName.IsEnabled=edit && selected && enabled;
         saveReceiver.IsEnabled=edit && selected && (!enabled || receiveName.Text.Trim().Length>0);
-        int count=portRows.Count(p=>p.Own && view.Docking.Alias(dockGrid,p.Key)!=null);
+        int count=portRows.Count(p=>p.Own && view.Docking.Allowed(dockGrid,p.Key));
         receiveSummary.Text=!dockContext ? "" : $"{count} enabled on this grid";
         bool duplicate=view.Docking.Routes.GetValueOrDefault(dockGrid)?.Any(p=>p.Id!=EditingRoute?.Id &&
             p.Name.Equals(routeName.Text.Trim(),StringComparison.OrdinalIgnoreCase))==true;
@@ -396,7 +428,7 @@ internal sealed partial class GridControlPanelWindow
         routeSummary.Foreground=duplicate?Brushes.Gold:Muted;
         routeSummary.Text=!dockContext ? "" : duplicate ? "Choose a different destination name." :
             !valid && EditingRoute!=null ? "A saved connector is missing or disabled. Select its replacement or refresh." :
-            destinations.Items.Count==0 ? "No enabled receiving ports on other loaded grids. Enable a port on the destination first." :
+            destinations.Items.Count==0 ? "Enable and save a receiving port on the destination grid first. Check access and refresh." :
             !valid ? "Select both connectors." :
             savedPair && current?.Pair.Twist!=null ? "Using your saved docking position for this pair." :
             outgoing.SelectedItem is PortRow {State:not "Available"} || destinationPort.SelectedItem is PortRow {State:not "Available"}
@@ -409,8 +441,8 @@ internal sealed partial class GridControlPanelWindow
         if(!saveReceiver.IsEnabled || !dockEditing || receiving.SelectedItem is not PortRow { Own:true } port) return;
         string key=DockingDirectory.Address(dockGrid,port.Key);
         bool enable=allowReceiving.IsChecked==true;
-        if(enable) view.Docking.Receivers[key]=receiveName.Text.Trim();
-        else view.Docking.Receivers.Remove(key);
+        if(enable) { view.Docking.Disabled.Remove(key); view.Docking.Receivers[key]=receiveName.Text.Trim(); }
+        else view.Docking.Disabled.Add(key);
         viewChanged();
         DockActions();
         dockFeedback.Text=enable?"Receiving port saved. Other ships in this profile can now select it.":"Port disabled. Saved destinations using it cannot auto-dock.";
@@ -419,9 +451,9 @@ internal sealed partial class GridControlPanelWindow
     private void SaveRoute()
     {
         if (!saveRoute.IsEnabled || outgoing.SelectedItem is not PortRow {Own:true} ship ||
-            destinationPort.SelectedItem is not PortRow {Own:false} target || view.Docking.Alias(dockGrid,target.Key)==null) return;
+            destinationPort.SelectedItem is not PortRow {Own:false, Verified:true} target || !view.Docking.Allowed(dockGrid,target.Key)) return;
         var route=new DockRoute(EditingRoute?.Id??Guid.NewGuid(),routeName.Text.Trim(),
-            EditingRoute?.Pair is { } pair && pair.Ship==ship.Key && pair.Station==target.Key
+            (EditingRoute??recovering)?.Pair is { } pair && pair.Ship==ship.Key && pair.Station==target.Key
                 ? pair : new(ship.Key,target.Key),ship.Display.Split("  ·  ")[0],target.Grid);
         if(!view.Docking.Routes.TryGetValue(dockGrid,out var saved)) view.Docking.Routes[dockGrid]=saved=[];
         saved.RemoveAll(s=>s.Id==route.Id);
@@ -442,9 +474,9 @@ internal sealed partial class GridControlPanelWindow
 
     private void CheckDockingManager(Action capture)
     {
-        var station=new PortRow("2/0,4,2","Kemik Station","Connector","Available",false,180);
-        var disabled=new PortRow("2/0,1,2","Kemik Station","Connector","Available",false,174);
-        var ship=new PortRow("1/0,0,2","Scout 01","Connector","Available",true,4);
+        var station=new PortRow("2/0,4,2","Kemik Station","Connector","Available",false,180,Verified:true);
+        var disabled=new PortRow("2/0,1,2","Kemik Station","Connector","Available",false,174,Verified:true);
+        var ship=new PortRow("1/0,0,2","Scout 01","Connector","Available",true,4,Verified:true);
         var shipOther=ship with { Key="1/0,3,2" };
         var prior=view.Docking;
         view.Docking=new();
@@ -463,13 +495,21 @@ internal sealed partial class GridControlPanelWindow
             dockHostNotice.Visibility=Visibility.Collapsed;
             dockContext=true;
             dockGrid="test/1";
-            PopulatePorts([ship,shipOther,station,disabled]);
-            if(destinations.Items.Count!=0 || saveRoute.IsEnabled || ship.Display==shipOther.Display || allowReceiving.IsChecked==true)
-                throw new InvalidDataException("Ports must be opt-in and duplicate names distinguishable");
+            PopulatePorts([ship,shipOther,station,disabled,station with {Key="99/0,0,0",Verified=false}]);
+            if(destinations.Items.Count!=0 || destinationPort.Items.Count!=0 || allowReceiving.IsChecked==true || saveRoute.IsEnabled || ship.Display==shipOther.Display)
+                throw new InvalidDataException("Unconfigured ports must be off and duplicate names distinguishable");
             dockGrid="test/2";
             PopulatePorts([station with {Own=true},disabled with {Own=true}]);
             allowReceiving.IsChecked=true;
             receiveName.Text="East berth";
+            SaveReceiver();
+            receiving.SelectedIndex=1;
+            allowReceiving.IsChecked=true;
+            receiveName.Text="West berth";
+            SaveReceiver();
+            if(view.Docking.Alias(dockGrid,station.Key)!="East berth" || view.Docking.Alias(dockGrid,disabled.Key)!="West berth")
+                throw new InvalidDataException("Multiple berths on one grid lost");
+            allowReceiving.IsChecked=false;
             SaveReceiver();
             dockGrid="test/1";
             dockHeading.Text="Docking Manager  ·  Scout 01";
@@ -486,7 +526,7 @@ internal sealed partial class GridControlPanelWindow
             var route=EditingRoute ?? throw new InvalidDataException("Dock route did not save");
             var copy=JsonSerializer.Deserialize<GridManagementView>(JsonSerializer.Serialize(view))!.Docking;
             if(!copy.Enabled("test/1",route) || copy.Enabled("other/1",route) ||
-                route.Pair!=new PortAssignment(shipOther.Key,station.Key) || copy.Receivers.Count!=2)
+                route.Pair!=new PortAssignment(shipOther.Key,station.Key) || copy.Receivers.Count!=3 || copy.Allowed(dockGrid,disabled.Key))
                 throw new InvalidDataException("Docking must retain exact pair, ship, world and both roles");
             UpdateLayout();
             capture();
@@ -511,11 +551,24 @@ internal sealed partial class GridControlPanelWindow
             if(routes.Items.Count!=2 || EditingRoute?.Pair.Ship!=ship.Key) throw new InvalidDataException("Multiple routes lost");
             DeleteRoute();
             if(EditingRoute!=route) throw new InvalidDataException("Deleted a different route");
+            dockGrid="copy/1";
+            if(view.Docking.Allowed(dockGrid,station.Key))throw new InvalidDataException("Receiver leaked across worlds");
+            view.Docking.Receivers["copy/"+station.Key]="East berth";
+            PopulatePorts([ship,shipOther,station]);
+            if(recoverRoutes.Items.Count!=1 || EditingRoute!=null) throw new InvalidDataException("Cross-save route must require review");
+            recoverRoutes.SelectedIndex=0;
+            SaveRoute();
+            if (EditingRoute?.Pair!=route.Pair || !view.Docking.Enabled(dockGrid,EditingRoute) || !view.Docking.Enabled("test/1",route))
+                throw new InvalidDataException("Explicit restoration lost a matching pair");
+            dockGrid="test/1";
             PopulatePorts([ship,shipOther,disabled]);
             if(destinationPort.SelectedItem!=null || saveRoute.IsEnabled)
                 throw new InvalidDataException("Never substitute a missing port");
             view.Docking.Receivers.Remove("test/"+station.Key);
             if(view.Docking.Enabled("test/1",route)) throw new InvalidDataException("Disabled port still enabled");
+            if(routes.Items.Count!=0)throw new InvalidDataException("Inaccessible destination still offered");
+            view.Docking.Receivers["test/"+station.Key]="East berth";
+            PopulatePorts([ship,shipOther,station]);
             DeleteRoute();
             if(view.Docking.Routes[dockGrid].Count!=0) throw new InvalidDataException("Route not removed");
         }

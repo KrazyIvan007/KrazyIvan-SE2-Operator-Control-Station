@@ -96,6 +96,8 @@ public partial class MainWindow : Window
     {
         var body = new StackPanel { Margin=new Thickness(22) };
         body.Children.Add(Text(App.ProductName,27,"Accent"));
+        body.Children.Add(ScreenHelp.Content(ProfilesPage.IsVisible ? "Profiles" :
+            KeybindingsPage.IsVisible ? "OCS Keybindings" : "Home"));
         string[] details =
         [
             $"Version {VersionLabel.Text.TrimStart('v')}",
@@ -158,7 +160,7 @@ public partial class MainWindow : Window
             DashboardSidebarUtilities,DashboardPage,ProfilesPage,KeybindingsPage,StatusStrip})
             AppTextSize.Scale(element);
         ControlTitle.FontSize = 22 / factor;
-        InspectorColumn.Width = new GridLength(250 + 200 * Math.Max(0,factor-1));
+        ArrangeBindingColumns();
         AppTextSize.Grow(this,1380 + 350 * (factor-1),920 + 160 * (factor-1));
         UpdateDiagramSize();
         if (view != null) Render();
@@ -168,10 +170,21 @@ public partial class MainWindow : Window
 
     private void UpdateDiagramSize()
     {
-        var available = Math.Max(200,DiagramScroll.ActualWidth - 27);
-        var factor = AppTextSize.Factor;
-        DiagramView.Width = factor == 1 ? double.NaN : Math.Min(1070,available) * factor;
-        DiagramScroll.HorizontalScrollBarVisibility = factor > 1 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        // Reserve room for the vertical scrollbar, even when resizing changes the number of wrapped labels.
+        double available = Math.Floor(DiagramScroll.ActualWidth) - 32;
+        DiagramScroll.HorizontalScrollBarVisibility = available < 640 ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+        if (arrangePhoto != null)
+        {
+            // Keep the hardware controls at normal UI scale. Only the image needs to fit the remaining space.
+            double width = Math.Clamp(available,640,1440);
+            DiagramView.Width = Diagram.Width = width;
+            arrangePhoto(width);
+        }
+        else
+        {
+            Diagram.Width = 960;
+            DiagramView.Width = available < 640 ? 640 : double.NaN;
+        }
     }
 
     private void Se2BindingsClick(object sender,RoutedEventArgs e) => Try(() =>
@@ -214,11 +227,28 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(36) };
     private (View View, VkbHosasControl.Point Point, DateTime Start)? capture;
     private readonly Dictionary<Guid, int[]> samples = new();
-    private const double PhotoLeft = 218, PhotoTop = 61, PhotoWidth = 524, PhotoHeight = 416;
+    private Action<double>? arrangePhoto;
     private static string Preferences => Path.Combine(Profile.Root,"control-station.json");
     private string? LastProfilePath => (string?)preferences["LastActiveProfile"];
     private string BackupFolder => (string?)preferences["BackupFolder"] ?? Profile.Library;
-    private static readonly string[] DeviceNames = [.. Catalog.Slots.Select(slot => slot.Label), "Keyboard"];
+    private Slot[] deviceSlots = Catalog.Slots;
+
+    private void SyncDeviceSlots(string? selectId = null)
+    {
+        var slots = Catalog.SlotsFor(profile);
+        if (selectId == null && Device.ItemsSource != null && slots.SequenceEqual(deviceSlots)) return;
+        var previous = Device.SelectedItem as string;
+        var wasUpdating = updating;
+        updating = true;
+        try
+        {
+            deviceSlots = slots;
+            Device.ItemsSource = slots.Select(s => s.Label).Append("Keyboard").ToArray();
+            Device.SelectedItem = selectId == null ? previous : Catalog.LabelFor(selectId);
+            if (Device.SelectedIndex < 0) Device.SelectedIndex = 0;
+        }
+        finally { updating = wasUpdating; }
+    }
 
     public MainWindow()
     {
@@ -261,8 +291,7 @@ public partial class MainWindow : Window
             if (!e.Cancel) SaveWorkspaceOnExit();
         };
         updating = true;
-        Device.ItemsSource = DeviceNames;
-        Device.SelectedIndex = 0;
+        SyncDeviceSlots();
         VehicleMode.ItemsSource = new[] { "Auto","Ship","Rover" };
         VehicleMode.SelectedItem = profile.VehicleMode;
         updating = false;
@@ -308,9 +337,11 @@ public partial class MainWindow : Window
     {
         foreach (var page in new FrameworkElement[] { DashboardPage, ProfilesPage, KeybindingsPage })
             page.Visibility = ReferenceEquals(page, current) ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var button in new[] { HomeNav, ProfilesNav, BindingsNav }) button.ClearValue(BackgroundProperty);
-        var selected = (Brush)new BrushConverter().ConvertFromString("#315476")!;
-        nav.Background = selected;
+        StationRail.Visibility = current == KeybindingsPage ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var side in new[] { HomeNav, ProfilesNav, BindingsNav })
+            Selector.SetIsSelected(side,side==nav);
+        if (current==KeybindingsPage) RefreshBindingChoices();
+        else { timer.Stop(); capture=null; }
     }
 
     private void ArrangeFooter(object sender, SizeChangedEventArgs e)
@@ -328,7 +359,7 @@ public partial class MainWindow : Window
     internal void VerifyDashboardLayout()
     {
         UpdateLayout();
-        if (Math.Abs(DashboardGrid.ColumnDefinitions[1].ActualWidth-16)>1 || rateRows.Count != 4)
+        if (Math.Abs(DashboardGrid.ColumnDefinitions[1].ActualWidth-16)>1 || rateRows.Count != 5)
             throw new InvalidOperationException("Home dashboard did not load its telemetry rows.");
         foreach(var slider in new[]{AllRates,MusicVolume})
         {
@@ -342,9 +373,15 @@ public partial class MainWindow : Window
         UpdateLayout();
         void CheckFooter()
         {
-            if (LoaderLaunchButton.TranslatePoint(new(0,0), LaunchButton).Y < LaunchButton.ActualHeight ||
-                LoaderLaunchButton.ActualWidth >= LaunchButton.ActualWidth || LoaderLaunchButton.ActualHeight >= LaunchButton.ActualHeight)
-                throw new InvalidOperationException("Home launch buttons lost their order or size hierarchy.");
+            var loader = LoaderLaunchButton.TranslatePoint(new(0,0), LaunchButton);
+            if (loader.Y < LaunchButton.ActualHeight + 5 ||
+                Math.Abs(loader.X + (LoaderLaunchButton.ActualWidth - LaunchButton.ActualWidth) / 2) > 1 ||
+                LoaderLaunchButton.ActualHeight < 38 || LaunchButton.ActualHeight < 50 ||
+                LaunchButton.ActualWidth < 254 || LoaderLaunchButton.ActualWidth < 130)
+                throw new InvalidOperationException("Keep SE2PL centered below direct launch and preserve both touch targets.");
+            if (LaunchButton.ActualHeight < LoaderLaunchButton.ActualHeight + 8 ||
+                LaunchButton.ActualWidth < LoaderLaunchButton.ActualWidth + 40)
+                throw new InvalidOperationException("Direct launch must remain larger than the SE2PL button.");
             if (FeedbackLabel.TextAlignment != System.Windows.TextAlignment.Center ||
                 Math.Abs(HomePreferencesBar.TranslatePoint(new(0, HomePreferencesBar.ActualHeight), DashboardPage).Y
                     - (DashboardPage.ActualHeight - 12)) > 1 ||
@@ -396,6 +433,7 @@ public partial class MainWindow : Window
         dirty = true;
         mfdBindingProfile = shortcutProfile = null;
         bindingsWindow?.RefreshProfile();
+        RefreshBindingChoices();
         SetStatus(message + "  Choose Save changes to profile to apply.");
     }
     private bool CanDiscard(Window? owner = null)
@@ -924,7 +962,9 @@ public partial class MainWindow : Window
     {
         var edit = EditHardware(this, profile);
         if (edit == HardwareEdit.Cancelled) return;
+        mfdBindingProfile = shortcutProfile = null;
         RefreshViews();
+        mfdSetup?.RefreshBindings();
         if (edit == HardwareEdit.SaveProfile)
         {
             Change("Custom hardware added to this profile.");
@@ -949,17 +989,28 @@ public partial class MainWindow : Window
 
     private enum HardwareEdit { Cancelled, SaveHardware, SaveProfile }
 
-    private HardwareEdit EditHardware(Window owner, Profile target, bool matchOnly = false)
+    private HardwareEdit EditHardware(Window owner, Profile target, bool matchOnly = false, Action<Window>? preview = null)
     {
         // The picker and the slot controls share a draft until Hardware Setup is accepted.
         var draft = matchOnly ? target : Profile.ForImport(target);
         var result = HardwareEdit.SaveHardware;
-        int? customIndex = null;
+        string? customSlot = null;
         string? previousLeft = target.DeviceSelector("left");
         bool inheritedSem = target.DeviceSelector("sem") == null;
         var identifiedSlots = new HashSet<string>(StringComparer.Ordinal);
+        var pendingRemoval = new HashSet<Slot>();
+        var wings = new Dictionary<string,WingPicker>();
+        int sourceWidth = matchOnly ? 265 : 200;
         var selections = new List<(Slot Slot, ComboBox Type, ComboBox Brand, ComboBox Model, TextBox WindowsDevice, Action Reload)>();
         var panel = new StackPanel { Margin = new Thickness(16) };
+        var rows = new StackPanel();
+        var list = new ScrollViewer
+        {
+            Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = Math.Max(160, Math.Min(550, (SystemParameters.WorkArea.Height - 72) / AppTextSize.Factor - 175)),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
         var dialog = new Window { Owner = owner, Content = panel, Title = matchOnly ? "Match saved controllers" : "Hardware setup", Width = 1130,
             SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = (Brush)FindResource("Panel"), Foreground = (Brush)FindResource("Text"), ResizeMode = ResizeMode.NoResize };
@@ -976,33 +1027,56 @@ public partial class MainWindow : Window
             DockPanel.SetDock(add, Dock.Right);
             header.Children.Add(add);
             add.Click += (_, _) => Try(AddCustomHardware);
+            var addPanel = new Button
+            {
+                Content = "Add Panel", VerticalAlignment = VerticalAlignment.Center,
+                Background = MfdDisplayWindow.ColorBrush("#285070"), FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(12, 0, 0, 0),
+                ToolTip = "Add a panel slot to this profile. Save hardware setup to keep it."
+            };
+            DockPanel.SetDock(addPanel, Dock.Right);
+            header.Children.Add(addPanel);
+            addPanel.Click += (_, _) => Try(() =>
+            {
+                var slot = Catalog.AddPanel(draft);
+                int position = Array.IndexOf(Catalog.SlotsFor(draft), slot);
+                AddSlotRow(slot, position);
+                list.UpdateLayout();
+                selections[position].Brand.Focus();
+                ((FrameworkElement)rows.Children[position]).BringIntoView();
+            });
         }
         var instructions = new StackPanel();
         instructions.Children.Add(new TextBlock
         {
-            Text = matchOnly ? "Match saved controllers" : "Controller slots",
-            FontSize = 19, FontWeight = FontWeights.SemiBold
+            Text = matchOnly ? "Match saved controllers" : "Hardware Setup",
+            FontSize = 23, FontWeight = FontWeights.SemiBold
         });
         instructions.Children.Add(new TextBlock
         {
             Text = matchOnly
                 ? "Click Identify, then move or press a control on the matching device. Other slots keep their saved IDs and bindings."
-                : "Choose a model for each slot. Click Identify, then press a button or move an axis on that device.",
+                : "Choose a model, click Identify and use a control. Open OCS Keybindings to view the device and assign actions.",
             Foreground = (Brush)FindResource("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
         });
         header.Children.Add(instructions);
         panel.Children.Add(header);
         var labels = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,0,0,8) };
-        int sourceWidth = matchOnly ? 265 : 200;
         foreach (var (label,width) in new (string,int)[] { ("Slot",150),("Peripheral type",153),("Brand",113),("Model",288),("Windows device name or GUID",sourceWidth) })
-            labels.Children.Add(new TextBlock { Text = label, Width = width });
+            labels.Children.Add(new TextBlock { Text = label, Width = width, FontWeight=FontWeights.SemiBold, Foreground=(Brush)FindResource("Muted") });
         panel.Children.Add(labels);
-        foreach (var slot in Catalog.Slots)
+        panel.Children.Add(list);
+        foreach (var slot in Catalog.SlotsFor(draft)) AddSlotRow(slot, selections.Count);
+
+        void AddSlotRow(Slot slot, int position)
         {
             if (matchOnly && string.IsNullOrWhiteSpace(target.DeviceSelector(slot.Id)) &&
-                target.HardwareFor(slot).Model == "None") continue;
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7) };
-            row.Children.Add(new TextBlock { Text = slot.Label, Width = 150, VerticalAlignment = VerticalAlignment.Center });
+                target.HardwareFor(slot).Model == "None") return;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 7), Background=(Brush)FindResource("NavigationSurface") };
+            var label = new DockPanel { Width = 150 };
+            var controls = new StackPanel { Orientation = Orientation.Horizontal };
+            row.Children.Add(label);
+            row.Children.Add(controls);
             var type = new ComboBox { Width = 145, ItemsSource = Catalog.Types, Margin = new Thickness(0,0,8,0) };
             var brand = new ComboBox { Width = 105, Margin = new Thickness(0,0,8,0) };
             var model = new ComboBox { Width = 280, Margin = new Thickness(0,0,8,0) };
@@ -1012,9 +1086,43 @@ public partial class MainWindow : Window
                 type.IsEnabled = brand.IsEnabled = model.IsEnabled = false;
                 source.IsReadOnly = true;
             }
-            row.Children.Add(type); row.Children.Add(brand); row.Children.Add(model); row.Children.Add(source);
+            var wing=wings[slot.Id]=new WingPicker(model,brand,matchOnly);
+            controls.Children.Add(type); controls.Children.Add(brand); controls.Children.Add(wing.Model); controls.Children.Add(wing.Source(source));
             var identify = new Button { Content="Identify", Margin=new Thickness(7,0,0,0), Padding=new Thickness(7,4,7,4) };
-            row.Children.Add(identify);
+            controls.Children.Add(identify);
+            if (!matchOnly && Catalog.IsExtraPanel(slot))
+            {
+                var remove = new Button
+                {
+                    Content = "Remove", Width = 68, Margin = new Thickness(0,0,8,0), Padding = new Thickness(4),
+                    Background = MfdDisplayWindow.ColorBrush("#60313F"),
+                    ToolTip = $"Remove {slot.Label} and its bindings from this profile when you save."
+                };
+                remove.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(IsEnabled)) { Source = identify });
+                DockPanel.SetDock(remove, Dock.Right);
+                label.Children.Add(remove);
+                var notice = new TextBlock
+                {
+                    Text = $"Saving will remove {slot.Label} and its bindings from this profile.",
+                    Foreground = MfdDisplayWindow.ColorBrush("#FFCE79"), VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = Visibility.Collapsed
+                };
+                row.Children.Add(notice);
+                remove.Click += (_, _) =>
+                {
+                    // Keep the row and its unsaved edits available for Undo until the dialog commits.
+                    bool removing = pendingRemoval.Add(slot);
+                    if (!removing) pendingRemoval.Remove(slot);
+                    controls.Visibility = removing ? Visibility.Collapsed : Visibility.Visible;
+                    notice.Visibility = removing ? Visibility.Visible : Visibility.Collapsed;
+                    remove.Content = removing ? "Undo" : "Remove";
+                    remove.Background = MfdDisplayWindow.ColorBrush(removing ? "#285070" : "#60313F");
+                    remove.ToolTip = removing ? $"Keep {slot.Label} and its bindings." :
+                        $"Remove {slot.Label} and its bindings from this profile when you save.";
+                };
+            }
+            label.Children.Add(new TextBlock { Text = slot.Label, VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = slot.Label });
             identify.Click += async (_, _) =>
             {
                 identify.IsEnabled=false;
@@ -1049,6 +1157,8 @@ public partial class MainWindow : Window
                         source.Text = chosen.Info.InstanceGuid.ToString("D");
                         source.ToolTip = chosen.Info.ProductName.Trim();
                         identify.Content = "Found";
+                        if(!matchOnly && brand.SelectedItem as string==Winwing.Brand)
+                            wing.Capture(chosen);
                         return;
                     }
                     identify.Content = "Retry";
@@ -1059,6 +1169,11 @@ public partial class MainWindow : Window
             var feedback = new Button { Content = "Feedback", Margin = new Thickness(6, 0, 0, 0), ToolTip = "Test force feedback or vibration for this hardware slot" };
             feedback.Click += (_, _) =>
             {
+                if(brand.SelectedItem as string==Winwing.Brand && !Guid.TryParse(source.Text,out _))
+                {
+                    SetStatus("Identify the WINWING device before testing feedback.");
+                    return;
+                }
                 var testWindow = new Window
                 {
                     Owner = dialog, Title = "Force Feedback and Vibration",
@@ -1067,11 +1182,11 @@ public partial class MainWindow : Window
                     Background = Background, Foreground = Foreground
                 };
                 var instance = Guid.TryParse(source.Text, out var deviceId) ? deviceId : Guid.Empty;
-                testWindow.Content = new Border { Padding = new Thickness(18), Child = new HardwareFeedbackTest(testWindow, instance) };
+                testWindow.Content = new Border { Padding = new Thickness(18), Child = new HardwareFeedbackTest(testWindow, instance,brand.SelectedItem as string==Winwing.Brand) };
                 testWindow.ShowDialog();
             };
-            if (!matchOnly) row.Children.Add(feedback);
-            panel.Children.Add(row);
+            if (!matchOnly) controls.Children.Add(feedback);
+            rows.Children.Insert(position, row);
             CustomHardwareDevice? custom = null;
             void UpdateModels() {
                 model.ItemsSource = custom != null && (string?)brand.SelectedItem == CustomHardwareDevice.Brand
@@ -1097,16 +1212,17 @@ public partial class MainWindow : Window
                 bool isCustom = (string?)draft.Data["Hardware"]?[slot.Id]?["Brand"] == CustomHardwareDevice.Brand && custom != null;
                 brand.SelectedItem = isCustom ? CustomHardwareDevice.Brand : known?.Brand ?? "None";
                 model.SelectedItem = isCustom ? custom!.Name : known?.Name ?? "None";
+                wing.Load(draft,slot);
                 source.Text = draft.DeviceSelector(slot.Id) ?? (slot.Id == "sem" ? draft.DeviceSelector("left") : "") ?? "";
                 source.ToolTip = null;
                 identify.Content = "Identify";
             }
             Reload();
-            selections.Add((slot, type, brand, model, source, Reload));
+            selections.Insert(position, (slot, type, brand, model, source, Reload));
         }
         var save = new Button
         {
-            Content = matchOnly ? "Load matched profile" : "Save hardware setup",
+            Content = matchOnly ? "Load matched profile" : "Save hardware setup", Style=(Style)FindResource("StationPrimary"),
             HorizontalAlignment = HorizontalAlignment.Right
         };
         var commands = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -1117,20 +1233,26 @@ public partial class MainWindow : Window
         {
             foreach (var row in selections)
             {
+                if (pendingRemoval.Contains(row.Slot)) continue;
                 var selector = row.WindowsDevice.Text.Trim();
                 if (row.Slot.Id == "sem" && (SamePath(selector, draft.DeviceSelector("left")) ||
                     (inheritedSem && SamePath(selector, previousLeft)))) selector = "";
                 draft.SetHardware(row.Slot,(string?)row.Type.SelectedItem ?? row.Slot.Type,
                     (string?)row.Brand.SelectedItem ?? "None",(string?)row.Model.SelectedItem ?? "None",selector);
+                if(row.Brand.SelectedItem as string==Winwing.Brand)
+                    wings[row.Slot.Id].Save(draft,row.Slot,selector);
             }
         }
         void AddCustomHardware()
         {
             StageRows();
-            var initial = customIndex ?? (Device.SelectedIndex >= 0 && Device.SelectedIndex < Catalog.Slots.Length ? Device.SelectedIndex : 0);
-            if (ShowCustomHardware(dialog, draft, initial, ReferenceEquals(target, profile)) is not { } added) return;
-            customIndex = Array.IndexOf(Catalog.Slots, added.Slot);
-            selections[customIndex.Value].Reload();
+            var wanted = customSlot ?? (Device.SelectedIndex >= 0 && Device.SelectedIndex < deviceSlots.Length
+                ? deviceSlots[Device.SelectedIndex].Id : null);
+            var available = selections.Select(row => row.Slot).Where(slot => !pendingRemoval.Contains(slot)).ToArray();
+            int initial = Math.Max(0, Array.FindIndex(available, slot => slot.Id == wanted));
+            if (ShowCustomHardware(dialog, draft, available, initial, ReferenceEquals(target, profile)) is not { } added) return;
+            customSlot = added.Slot.Id;
+            selections.Single(row => row.Slot.Id == added.Slot.Id).Reload();
             if (added.SaveProfile) Commit(HardwareEdit.SaveProfile);
         }
         void Commit(HardwareEdit choice)
@@ -1154,19 +1276,45 @@ public partial class MainWindow : Window
                 return;
             }
             StageRows();
+            foreach (var slot in pendingRemoval)
+            {
+                draft.RemoveExtraPanel(slot);
+                if (customSlot == slot.Id) customSlot = null;
+            }
             target.CopyHardwareFrom(draft);
             result = choice;
             dialog.DialogResult = true;
         }
         save.Click += (_, _) => Commit(HardwareEdit.SaveHardware);
         AppTextSize.FitDialog(dialog,panel,1095);
+        if(dialog.Content==panel)
+        {
+            dialog.MaxHeight=SystemParameters.WorkArea.Height-28;
+            dialog.MaxWidth=SystemParameters.WorkArea.Width-20;
+            dialog.Content=null;
+            dialog.Content=new ScrollViewer {Content=panel,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        }
+        if (preview!=null)
+        {
+            dialog.ShowInTaskbar=false;
+            dialog.ShowActivated=false;
+            dialog.WindowStartupLocation=WindowStartupLocation.Manual;
+            dialog.Left=-3000;
+            dialog.Show();
+            try { preview(dialog); }
+            finally { dialog.Close(); }
+            return HardwareEdit.Cancelled;
+        }
         if (dialog.ShowDialog() != true) return HardwareEdit.Cancelled;
-        if (customIndex is int index && ReferenceEquals(target, profile)) Device.SelectedIndex = index;
+        if (customSlot != null && ReferenceEquals(target, profile)) SyncDeviceSlots(customSlot);
         return result;
     }
 
     private void DeviceChanged(object sender, SelectionChangedEventArgs e) { if (!updating) RefreshViews(); }
-    private void AngleChanged(object sender, SelectionChangedEventArgs e)
+    private void AngleChanged(object sender, SelectionChangedEventArgs e) => DisplayHardwareView();
+
+    private void DisplayHardwareView()
     {
         if (updating) return;
         timer.Stop();
@@ -1174,27 +1322,37 @@ public partial class MainWindow : Window
         Select(null, null);
         editingHat = null;
         view = Angle.SelectedItem as View;
+        HighlightView();
         Render();
     }
 
     private void RefreshViews()
     {
+        wingPage=0;
         if (!ReferenceEquals(profile, mfdProfile))
             RestoreHome(HomeSettings.Read(profile.Data["Home"] as JsonObject));
         SynchronizeMfdProfile();
         bindingsWindow?.RefreshProfile();
         mfd?.UpdatePlayerNotes();
+        LoadBindingDevice();
+    }
+
+    private void LoadBindingDevice()
+    {
         timer.Stop(); capture = null; adding = false; editingHat = null;
         Select(null, null);
         updating = true;
+        SyncDeviceSlots();
         View[] options = [];
-        if (Device.SelectedIndex >= 0 && Device.SelectedIndex < Catalog.Slots.Length)
+        if (Device.SelectedIndex >= 0 && Device.SelectedIndex < deviceSlots.Length)
         {
-            var slot = Catalog.Slots[Device.SelectedIndex];
+            var slot = deviceSlots[Device.SelectedIndex];
             var alias = slot.Id == "sem" && profile.DeviceSelector("sem") == null ? "left" : slot.Id;
             if (ModelFor(slot) is Model model)
                 options = model.ViewKey switch
                 {
+                    "" when model.Brand==Winwing.Brand => [Winwing.Controls(profile,slot,model),
+                        new View("winwing","Windows inputs",model.Brand + "/" + model.Name,[],slot.Id,slot.Id)],
                     "" => [new View(slot.Id,"Windows inputs",model.Brand + "/" + model.Name,[],slot.Id,alias)],
                     "keyboard" => [new View(slot.Id,"Keyboard hotkeys","",[],slot.Id,alias)],
                     "custom" when CustomHardwareDevice.Read(profile,slot) is { } custom =>
@@ -1214,7 +1372,9 @@ public partial class MainWindow : Window
         Angle.SelectedIndex = options.Length > 0 ? 0 : -1;
         Angle.IsEnabled = options.Length > 1;
         view = options.FirstOrDefault();
+        BuildViewButtons(options);
         updating = false;
+        RefreshBindingChoices();
         Render();
     }
 
@@ -1228,13 +1388,16 @@ public partial class MainWindow : Window
     };
     private void Render()
     {
+        wingLast=null;
         inputTestLabels.Clear();
         Diagram.Children.Clear();
+        arrangePhoto = null;
+        UpdateDiagramSize();
         Diagram.Height = 550;
         AddCallout.IsEnabled = view != null;
         if (view == null)
         {
-            if (Device.SelectedIndex == DeviceNames.Length - 1) DrawKeyboard();
+            if (Device.SelectedIndex == deviceSlots.Length) DrawKeyboard();
             else Place(Text("No model selected for this slot. Choose a model in Hardware setup.", 20, "Muted"), 22, 25);
             return;
         }
@@ -1248,6 +1411,11 @@ public partial class MainWindow : Window
         {
             AddCallout.IsEnabled = false;
             DrawKeyboard();
+            return;
+        }
+        if (view.Name == "WINWING inputs")
+        {
+            DrawWinwing(view);
             return;
         }
         if (view.Name == "Custom inputs")
@@ -1264,7 +1432,7 @@ public partial class MainWindow : Window
         ImageSource? asset;
         if (view.Photo.StartsWith("custom:",StringComparison.Ordinal))
         {
-            var slot = Catalog.Slots.First(item => item.Id == view.Slot);
+            var slot = deviceSlots.First(item => item.Id == view.Slot);
             asset = CustomHardwareDevice.Read(profile,slot)?.Image();
             if (asset == null)
             {
@@ -1288,7 +1456,7 @@ public partial class MainWindow : Window
         }
         if (!view.ShowCustom) AddCallout.IsEnabled = false;
         var keypad = AzeronViews.IsKeypad(view);
-        var image = new Image { Source = asset, Width = PhotoWidth, Height = PhotoHeight, Stretch = keypad ? Stretch.Uniform : Stretch.Fill,
+        var image = new Image { Source = asset, Stretch = keypad ? Stretch.Uniform : Stretch.Fill,
             Cursor = adding ? Cursors.Cross : Cursors.Arrow };
         image.MouseLeftButtonUp += (_, e) => {
             if (!adding || view == null || !view.ShowCustom) return;
@@ -1296,24 +1464,52 @@ public partial class MainWindow : Window
             var name = PromptName();
             adding = false;
             if (!string.IsNullOrWhiteSpace(name)) {
-                var point = profile.Add(view, name.Trim(), position.X / PhotoWidth, position.Y / PhotoHeight);
+                var point = profile.Add(view, name.Trim(), position.X / image.ActualWidth, position.Y / image.ActualHeight);
                 Select(point, null);
                 Change("Photo callout added.");
             }
             Render();
         };
-        Place(image, PhotoLeft, PhotoTop);
-        Place(Text(view.Name.ToUpperInvariant(), 15, "Accent"), PhotoLeft, 23);
-        if (keypad)
+        var title = Text(view.Name.ToUpperInvariant(), 15, "Accent");
+        Diagram.Children.Add(image);
+        Diagram.Children.Add(title);
+        var help = keypad ? Text("Choose a view above for the other keys. The profile switch stays in Azeron.\n"+
+            "Detect a controller input or a key sent by the active Azeron profile.",13,"Muted") : null;
+        if (help!=null)
         {
-            Place(Text("Choose a view above for the other keys. The profile switch stays in Azeron.", 13, "Muted"),PhotoLeft,490);
-            Place(Text("Detect a controller input or a key sent by the active Azeron profile.",13,"Muted"),PhotoLeft,512);
+            help.TextWrapping=TextWrapping.Wrap;
+            Diagram.Children.Add(help);
         }
         var points = profile.Points(view);
         var left = points.Where(p => p.X <= .5).OrderBy(p => p.Y).ThenBy(p=>p.X).ToArray();
         var right = points.Where(p => p.X > .5).OrderBy(p => p.Y).ThenByDescending(p=>p.X).ToArray();
-        DrawCallouts(view, left, true);
-        DrawCallouts(view, right, false);
+        var leftLabels = DrawCallouts(view, left);
+        var rightLabels = DrawCallouts(view, right);
+        arrangePhoto = width =>
+        {
+            var layout = new HardwareLayout(width);
+            var sideHeight = Math.Max(MeasureCallouts(leftLabels,layout.LabelWidth),MeasureCallouts(rightLabels,layout.LabelWidth));
+            var photo = layout.Photo(sideHeight);
+            image.Width=photo.Width;
+            image.Height=photo.Height;
+            Canvas.SetLeft(image,photo.X);
+            Canvas.SetTop(image,photo.Y);
+            Canvas.SetLeft(title,photo.X);
+            Canvas.SetTop(title,photo.Y-27);
+            var bottom=photo.Bottom;
+            if (help!=null)
+            {
+                help.Width=photo.Width;
+                help.Measure(new Size(photo.Width,double.PositiveInfinity));
+                Canvas.SetLeft(help,photo.X);
+                Canvas.SetTop(help,bottom+8);
+                bottom+=8+help.DesiredSize.Height;
+            }
+            var leftBottom = ArrangeCallouts(layout,photo,left,leftLabels,true);
+            var rightBottom = ArrangeCallouts(layout,photo,right,rightLabels,false);
+            Diagram.Height=Math.Ceiling(Math.Max(bottom,Math.Max(leftBottom,rightBottom)))+3;
+        };
+        UpdateDiagramSize();
     }
 
     private void DrawWindowsInputs(View current)
@@ -1323,12 +1519,14 @@ public partial class MainWindow : Window
             DrawImportedInputs(current);
             return;
         }
-        Place(Text(ModelFor(Catalog.Slots.Single(slot => slot.Id == current.Slot))?.Name ?? current.Name,24,"Accent"),18,18);
+        Place(Text(ModelFor(deviceSlots.Single(slot => slot.Id == current.Slot))?.Name ?? current.Name,24,"Accent"),18,18);
         var alias = current.Alias ?? current.Device;
         var identified = !string.IsNullOrWhiteSpace(profile.DeviceSelector(alias));
         Place(Text(identified ? "Detect an input, then assign an SE2 function. Move a hat in one direction at a time."
             : "Open Hardware setup and use Identify to pair this peripheral with its Windows device.",14,"Muted"),18,55);
-        if (ModelFor(Catalog.Slots.Single(slot => slot.Id == current.Slot)) is { ViewKey:"" })
+        if (current.Device=="winwing")
+            Place(Text("For the complete Windows control list, select WINWING inputs and click Read inputs.",13,"Muted"),18,121);
+        else if (ModelFor(deviceSlots.Single(slot => slot.Id == current.Slot)) is { ViewKey:"" })
             Place(Text("A model-specific diagram has not been added for this peripheral yet.",13,"Muted"),18,121);
         var detect = new Button { Content="Detect new input", IsEnabled=identified };
         detect.Click += (_,_) =>
@@ -1404,36 +1602,88 @@ public partial class MainWindow : Window
         Diagram.Height=Math.Max(Diagram.Height,96+((controls.Length+2)/3)*252);
     }
 
-    private static double[] CalloutRows(View view,VkbHosasControl.Point[] points)
+    private readonly record struct HardwareLayout(double Width)
     {
-        const double step = 71;
-        var rows = points.Select(point => PhotoTop + PhotoHeight * point.Y - 12).ToArray();
-        var minimum = view.Name == "Trigger side" ? 82 : 41;
-        for (var i = 0; i < rows.Length; i++)
-            rows[i] = Math.Max(rows[i], i == 0 ? minimum : rows[i-1] + step);
-        if (rows.Length != 0)
+        public double LabelWidth => Math.Clamp(Math.Round(Width*.24),192,270);
+        public Rect Photo(double sideHeight)
         {
-            // Fit the column around the controls while retaining enough room for the binding fields.
-            var excess = Math.Min(rows[0] - minimum, Math.Max(0,rows[^1] - (PhotoTop + PhotoHeight - 45)));
-            for (var i = 0; i < rows.Length; i++) rows[i] -= excess;
+            double width=Math.Min(Width-2*(LabelWidth+14),660);
+            double height=Math.Round(width*416/524);
+            // Center short photos between the labels without moving the image down an entire long list.
+            double top=Math.Clamp(Math.Round((sideHeight-height)/2),30,96);
+            return new Rect((Width-width)/2,top,width,height);
         }
+    }
+
+    private sealed record PhotoCallout(StackPanel Panel, Polyline Line, Ellipse Pin, Polyline? Outline, Ellipse? Halo);
+    private static double CalloutGap(int count) => count>=9 ? 4 : 8;
+
+    private static double MeasureCallouts(PhotoCallout[] labels,double width)
+    {
+        double height=0;
+        var gap=CalloutGap(labels.Length);
+        foreach (var label in labels)
+        {
+            label.Panel.Width=width;
+            label.Panel.Measure(new Size(width,double.PositiveInfinity));
+            height+=Math.Ceiling(label.Panel.DesiredSize.Height)+gap;
+        }
+        return Math.Max(0,height-gap);
+    }
+
+    private static double ArrangeCallouts(HardwareLayout layout,Rect photo,Point[] points,PhotoCallout[] labels,bool left)
+    {
+        if (labels.Length==0) return 0;
+        double x=left ? 0 : layout.Width-layout.LabelWidth;
+        var heights=labels.Select(label=>Math.Ceiling(label.Panel.DesiredSize.Height)).ToArray();
+        var centers=labels.Select(label=>Math.Round(((Button)label.Panel.Children[0]).DesiredSize.Height/2)).ToArray();
+        var anchors=CalloutAnchors(photo,points);
+        var rows=CalloutRows(photo,anchors,heights,centers);
+        var starts=rows.Select((row,i)=>row+centers[i]).ToArray();
+        var routes=CalloutRoutes(left ? layout.LabelWidth : x,left ? photo.Left : photo.Right,anchors,starts,left);
+        for (int i=0;i<labels.Length;i++)
+        {
+            var label=labels[i];
+            Canvas.SetLeft(label.Panel,x);
+            Canvas.SetTop(label.Panel,rows[i]);
+            label.Line.Points=new PointCollection(routes[i]);
+            if (label.Outline!=null) label.Outline.Points=label.Line.Points;
+            void CenterPin(Ellipse pin)
+            {
+                Canvas.SetLeft(pin,anchors[i].X-pin.Width/2);
+                Canvas.SetTop(pin,anchors[i].Y-pin.Height/2);
+            }
+            CenterPin(label.Pin);
+            if (label.Halo!=null) CenterPin(label.Halo);
+        }
+        return rows[^1]+heights[^1];
+    }
+
+    private static System.Windows.Point[] CalloutAnchors(Rect photo, Point[] points) =>
+        points.Select(p=>new System.Windows.Point(photo.Left+photo.Width*p.X,photo.Top+photo.Height*p.Y)).ToArray();
+
+    private static double[] CalloutRows(Rect photo,System.Windows.Point[] anchors,double[] heights,double[] centers)
+    {
+        if (anchors.Length==0) return [];
+        // Wrapped names and multiple reverse-axis options need more room than a one-line assignment.
+        double gap=CalloutGap(anchors.Length);
+        var rows=new double[anchors.Length];
+        for (int i=0;i<rows.Length;i++)
+            rows[i]=Math.Max(i==0 ? 0 : rows[i-1]+heights[i-1]+gap,Math.Round(anchors[i].Y-centers[i]));
+        double shift=Math.Clamp(rows[^1]+heights[^1]-photo.Bottom,0,rows[0]);
+        for (int i=0;i<rows.Length;i++) rows[i]-=shift;
         return rows;
     }
 
-    private static System.Windows.Point[][] CalloutRoutes(View current,VkbHosasControl.Point[] points,bool left)
+    private static System.Windows.Point[][] CalloutRoutes(double boxEdge,double photoEdge,System.Windows.Point[] anchors,double[] starts,bool left)
     {
-        var rows = CalloutRows(current,points);
-        var boxEdge = left ? 195d : 765d;
-        var photoEdge = left ? PhotoLeft : PhotoLeft + PhotoWidth;
-        var anchors = points.Select(point => new System.Windows.Point(PhotoLeft + PhotoWidth * point.X,
-            PhotoTop + PhotoHeight * point.Y)).ToArray();
         var depths = anchors.Select(anchor => Math.Abs(anchor.X - boxEdge)).ToArray();
-        var paths = rows.Select(row => new List<System.Windows.Point> { new(boxEdge,row + 12) }).ToArray();
+        var paths = starts.Select(start => new List<System.Windows.Point> { new(boxEdge,start) }).ToArray();
         // Keep the straight path where possible. At each anchor depth, open a gap only where the
         // straight paths would be crowded or out of order. Preserve their order between stations.
         foreach (var depth in depths.Append(Math.Abs(photoEdge-boxEdge)).Distinct().Order())
         {
-            var active = Enumerable.Range(0,points.Length).Where(i => depths[i] >= depth).ToArray();
+            var active = Enumerable.Range(0,anchors.Length).Where(i => depths[i] >= depth).ToArray();
             var y = active.Select(i => paths[i][0].Y + (anchors[i].Y-paths[i][0].Y) * depth/depths[i]).ToArray();
             var pins = Enumerable.Range(0,active.Length).Where(j => depths[active[j]] == depth).ToArray();
             var lower = -1;
@@ -1466,60 +1716,65 @@ public partial class MainWindow : Window
         return paths.Select(path => path.ToArray()).ToArray();
     }
 
-    private void DrawCallouts(View current, VkbHosasControl.Point[] points, bool left)
+    private PhotoCallout[] DrawCallouts(View current,Point[] points)
     {
-        var rows = CalloutRows(current,points);
-        if (rows.Length != 0) Diagram.Height = Math.Max(Diagram.Height, rows[^1] + 71);
-        var routes=CalloutRoutes(current,points,left);
+        var labels = new PhotoCallout[points.Length];
+        var brush = (Brush)FindResource("Accent");
         for (var i = 0; i < points.Length; i++)
         {
             var point = points[i];
             var input = profile.Input(current, point);
             var isHat = profile.IsHat(current,point);
-            var row = rows[i];
-            var px = PhotoLeft + PhotoWidth * point.X;
-            var py = PhotoTop + PhotoHeight * point.Y;
-            var brush = (Brush)FindResource("Accent");
+            Polyline? outline=null;
+            Ellipse? halo=null;
             if (AzeronViews.IsKeypad(current))
             {
-                Diagram.Children.Add(new Polyline { Stroke = Brushes.Black, StrokeThickness = 3, Opacity = .78,
-                    IsHitTestVisible = false, Points = new PointCollection(routes[i]) });
-                Place(new Ellipse { Width=11, Height=11, Fill=Brushes.Black, IsHitTestVisible=false }, px-5.5,py-5.5);
+                outline=new Polyline { Stroke=Brushes.Black, StrokeThickness=3, Opacity=.78, IsHitTestVisible=false };
+                halo=new Ellipse { Width=11, Height=11, Fill=Brushes.Black, IsHitTestVisible=false };
+                Diagram.Children.Add(outline);
+                Diagram.Children.Add(halo);
             }
-            Diagram.Children.Add(new Polyline { Stroke = brush, StrokeThickness = 1.2, Opacity = .82, IsHitTestVisible = false,
-                Points = new PointCollection(routes[i]) });
-            Place(new Ellipse { Width=7,Height=7,Fill=brush,IsHitTestVisible=false },px-3.5,py-3.5);
-            var panel = new StackPanel { Width = 192 };
-            var header = new Button { Padding = new Thickness(5,2,5,2), HorizontalContentAlignment = HorizontalAlignment.Left,
-                Content = $"{point.Label}  ·  {(isHat ? "Hat" : input?.Display ?? "Detect")}", FontSize = 11, ToolTip = point.Label };
-            header.Click += (_, _) => { if (isHat) OpenHat(point); else Select(point,input); };
+            var line=new Polyline { Stroke=brush, StrokeThickness=1.2, Opacity=.82, IsHitTestVisible=false };
+            var pin=new Ellipse { Width=7,Height=7,Fill=brush,IsHitTestVisible=false };
+            Diagram.Children.Add(line);
+            Diagram.Children.Add(pin);
+            var panel = new StackPanel();
+            var header = new Button { Padding = new Thickness(4,2,4,2), MinHeight=28,
+                Content = new TextBlock { Text=point.Label, TextWrapping=TextWrapping.Wrap, TextAlignment=System.Windows.TextAlignment.Center },
+                FontSize = 15, FontWeight=FontWeights.SemiBold, ToolTip = point.Label+" · "+(isHat?"Hat":input?.Display??"Detect input") };
+            Selector.SetIsSelected(header,point==selected);
+            header.Click += (_, _) => { if (isHat) OpenHat(point); else { Select(point,input); Render(); } };
             panel.Children.Add(header);
             if (isHat)
             {
                 var directions = HatSlots.DirectionsFor(point).ToArray();
-            var hasCenter = HatSlots.HasCenter(point) || profile.Input(current,HatSlots.Part(point,"center","CenterPress"))!=null;
+                var hasCenter = HatSlots.HasCenter(point) || profile.Input(current,HatSlots.Part(point,"center","CenterPress"))!=null;
                 var inputs = directions.Select(direction =>
                     profile.HatDirection(current,point,HatSlots.Part(point,direction.Key,"Direction"),direction.Angle));
                 if (hasCenter) inputs = inputs.Append(profile.HatDirection(current,point,HatSlots.Part(point,"center","CenterPress"),-1));
                 if (HatSlots.HasAnalog(point))
                     inputs = inputs.Concat(AxisIds.Select(channel => profile.Input(current,HatSlots.Part(point,"analog-"+channel,"Axis"))));
-            if (profile.CustomHat(current,point) || profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
-                inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,profile.HatAxis(current,point,channel)))).Distinct();
+                if (profile.CustomHat(current,point) || profile.IsHatOrbit(current,point) && profile.ReadOrbitTuning(current,point).Analog)
+                    inputs = inputs.Concat(new[] { "horizontal", "vertical" }.Select(channel => profile.Input(current,profile.HatAxis(current,point,channel)))).Distinct();
                 WatchTestInput(header, inputs.Append(input));
                 var bound = inputs.Count(id => profile.HasShipHold(id) || profile.EditorAssignments(id).Length + profile.EditorAssignments(id,"Double").Length + profile.EditorAssignments(id,"Long").Length > 0);
-                var edit = new Button { Content = AzeronViews.IsKeypad(current) && point.Hat == HatLayout.MiniStick
-                    ? "Open axes, directions + click ›" : point.Hat == HatLayout.AnalogClick ? "Open axes + center click ›"
-                    : $"Open {directions.Length} directions{(hasCenter ? " + center click" : "")} ›", Padding = new Thickness(4,1,4,1), FontSize = 11 };
+                var caption = AzeronViews.IsKeypad(current) && point.Hat == HatLayout.MiniStick
+                    ? "Axes, directions + click" : point.Hat == HatLayout.AnalogClick ? "Axes + center click"
+                    : $"{directions.Length} directions{(hasCenter ? " + center click" : "")}";
+                var edit = new Button { Content=caption+" ›", ToolTip="Open "+caption,
+                    Padding=new Thickness(3,1,3,1), FontSize=14, MinHeight=25 };
                 edit.Click += (_, _) => OpenHat(point);
                 panel.Children.Add(edit);
-            panel.Children.Add(Text(profile.IsHatOrbit(current,point) ? "Whole hat · third-person orbit"
-                : profile.CustomHat(current,point) ? "Custom analog axes"
-                : HatSlots.HasAnalog(point) ? "Axes, directions and click"
-                : $"{bound} of {directions.Length + (hasCenter ? 1 : 0)} slots bound",10,"Muted"));
+                var details=Text(profile.IsHatOrbit(current,point) ? "Whole hat · third-person orbit"
+                    : profile.CustomHat(current,point) ? "Custom analog axes"
+                    : HatSlots.HasAnalog(point) ? "Axes, directions and click"
+                    : $"{bound} of {directions.Length + (hasCenter ? 1 : 0)} slots bound",13,"Muted");
+                details.TextWrapping=TextWrapping.Wrap;
+                panel.Children.Add(details);
             }
             else if (input == null)
             {
-                var detect = new Button { Content = "Detect to assign", Padding = new Thickness(4,1,4,1), FontSize = 11 };
+                var detect = new Button { Content = "Detect input", Padding = new Thickness(4,2,4,2), FontSize = 14, MinHeight=26, Foreground=(Brush)FindResource("Accent") };
                 detect.Click += (_, _) => { Select(point,null); CaptureClick(detect,new RoutedEventArgs()); };
                 panel.Children.Add(detect);
             }
@@ -1533,9 +1788,9 @@ public partial class MainWindow : Window
                 }
                 var choices = profile.EditorFunctions(input,point.Kind);
                 var assignments = profile.EditorAssignments(input);
-                var box = new ComboBox { FontSize=11, Padding=new Thickness(4,0,0,0), MinHeight=21,
+                var box = new ComboBox { FontSize=14, Padding=new Thickness(6,0,0,0), MinHeight=27,
                     ItemsSource=choices, SelectedItem=GameActions.Display(assignments.FirstOrDefault() ?? "Unassigned"), IsTextSearchEnabled=true,
-                    ToolTip=assignments.Length > 1 ? string.Join(", ",assignments) : "Assign an OCS or SE2 action" };
+                    ToolTip=assignments.Length > 0 ? string.Join(", ",assignments.Select(GameActions.Display)) : "Assign an OCS or SE2 action" };
                 SearchBindings(box);
                 box.SelectionChanged += (_, _) => {
                     if (BindingSearch.IsRestoring(box) || box.SelectedItem is not string next) return;
@@ -1547,21 +1802,24 @@ public partial class MainWindow : Window
                 panel.Children.Add(box);
                 if (input.Kind == "Axis") AddReverseChecks(panel,input);
             }
-            Place(panel,left ? 3 : 765,row);
+            Diagram.Children.Add(panel);
+            labels[i]=new PhotoCallout(panel,line,pin,outline,halo);
         }
+        return labels;
     }
 
     private void AddReverseChecks(Panel panel,InputId input)
     {
         var assignments = profile.Assignments(input);
-        var checks = new WrapPanel { Margin=new Thickness(2,4,0,0) };
+        var checks = new StackPanel { Margin=new Thickness(2,3,0,0) };
         foreach (var function in assignments.Length == 0 ? new string?[] { null } : assignments)
         {
             var checkbox = new CheckBox
             {
-                Content = assignments.Length > 1 ? "Reverse " + GameActions.Display(function!) : "Reverse axis",
+                Content = new TextBlock { Text=assignments.Length > 1 ? "Reverse " + GameActions.Display(function!) : "Reverse axis",
+                    TextWrapping=TextWrapping.Wrap },
                 IsChecked = profile.AxisReverse(input,function), Foreground = (Brush)FindResource("Text"),
-                FontSize = 11, Margin = new Thickness(0,0,8,0)
+                FontSize = 14, Margin = new Thickness(0,0,4,0)
             };
             void Update(object sender,RoutedEventArgs args)
             {
@@ -1761,11 +2019,17 @@ public partial class MainWindow : Window
     private void Select(VkbHosasControl.Point? point, InputId? input)
     {
         selected = point; selectedInput = input;
-        ControlTitle.Text = point?.Label ?? "Choose a callout";
+        if (capture is { } pending && pending.Point!=point) { timer.Stop(); capture=null; }
+        ControlTitle.Text = point?.Label ?? "Choose a control";
+        ReviewScroll.ScrollToTop();
         ControlInput.Text = input?.Display ?? (point == null ? "" : "Windows input has not been learned");
         CaptureButton.IsEnabled = point != null && view != null;
+        CaptureButton.Visibility=CaptureButton.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+        CaptureButton.Content=input==null?"Detect input":"Detect again";
         ForgetInput.IsEnabled = point != null && view != null && input != null;
         EditAsHat.IsEnabled = point != null && view != null && editingHat == null;
+        EditAsHat.Visibility=EditAsHat.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+        ForgetInput.Visibility=ForgetInput.IsEnabled?Visibility.Visible:Visibility.Collapsed;
         CaptureHint.Text = point?.Kind=="CenterPress" ? "Press the center switch or its mapped key. Returning a POV to neutral is not a click." :
             point != null && input?.Kind != "Keyboard" ? "Detect input, then move or press one physical control." : "";
         RefreshInspector();
@@ -1787,8 +2051,7 @@ public partial class MainWindow : Window
         RefreshShipBoostHint();
         LongOptions.Visibility = LongLabel.Visibility = PressHelp.Visibility =
             allowLong ? Visibility.Visible : Visibility.Collapsed;
-        CurrentBinding.Visibility=digital?Visibility.Collapsed:Visibility.Visible;
-        ClearBinding.Visibility=digital?Visibility.Collapsed:Visibility.Visible;
+        CurrentBinding.Visibility=ClearBinding.Visibility=!digital && assignments.Length>0?Visibility.Visible:Visibility.Collapsed;
         if (digital)
         {
             var input=selectedInput!;
@@ -1804,6 +2067,7 @@ public partial class MainWindow : Window
         ClearLong.IsEnabled=allowLong && profile.EditorAssignments(selectedInput,"Long").Length>0;
         updatingPress=false;
         RefreshRelatedShortcuts();
+        if (controlFirst) RefreshBindingChoices(); else RefreshBindingReview();
     }
 
     private void RefreshShipBoostHint()
@@ -1946,17 +2210,17 @@ public partial class MainWindow : Window
     }
 
     private void AddPointClick(object sender,RoutedEventArgs e) { adding = !adding; Render(); SetStatus(adding ? "Click the control location on the photo." : "Callout placement cancelled."); }
-    private string? PromptName()
+    private string? PromptName(string? current=null)
     {
         var dialog = new Window { Title="Name the control",Owner=this,Width=330,SizeToContent=SizeToContent.Height,
             WindowStartupLocation=WindowStartupLocation.CenterOwner, Background=Background, Foreground=Foreground };
         var panel = new StackPanel { Margin=new Thickness(13) };
-        var field = new TextBox { Margin=new Thickness(0,0,0,8) };
-        var accept = new Button { Content="Add callout",IsDefault=true,Foreground=Brushes.White };
+        var field = new TextBox { Margin=new Thickness(0,0,0,8),Text=current??"",MaxLength=current==null?0:50 };
+        var accept = new Button { Content=current==null?"Add callout":"Save label",IsDefault=true,Foreground=Brushes.White };
         accept.Click += (_, _) => dialog.DialogResult = true;
         panel.Children.Add(field); panel.Children.Add(accept); dialog.Content=panel;
         AppTextSize.FitDialog(dialog,panel,250);
-        dialog.Loaded += (_, _) => field.Focus();
+        dialog.Loaded += (_, _) => {field.Focus();field.SelectAll();};
         return dialog.ShowDialog() == true ? field.Text : null;
     }
 
@@ -2159,7 +2423,7 @@ public partial class MainWindow : Window
 
     public void ShowKeyboardPreview()
     {
-        Device.SelectedIndex = DeviceNames.Length - 1;
+        Device.SelectedIndex = deviceSlots.Length;
         Select(new Point("75","K",0,0,"Keyboard"),new InputId("keyboard","Keyboard","75"));
         if (LongOptions.Visibility != Visibility.Visible || LongPress.Items.Count == 0)
             throw new InvalidDataException("Long press actions missing from keyboard inspector.");
@@ -2172,6 +2436,119 @@ public partial class MainWindow : Window
     }
 
     public int CheckHardwareCount { get; private set; }
+
+    private static void CheckPanelSlots(string file)
+    {
+        var panels=Catalog.Slots.Where(s=>s.Type=="Panel").ToArray();
+        if (!panels.Select(s=>s.Id).SequenceEqual(["sem","panel2","panel3","panel4","panel5","panel6"]) ||
+            !panels.Select(s=>s.Label).SequenceEqual(Enumerable.Range(1,6).Select(n=>$"Panel {n}")))
+            throw new InvalidDataException("Unexpected controller panel order or profile keys.");
+
+        // Simulate a profile saved before Panel 4 existed, then add three
+        // identical panels. Button 1 should remain independent on every device.
+        var profile=Profile.Blank();
+        foreach(var slot in panels.Skip(3)) profile.Data["Hardware"]!.AsObject().Remove(slot.Id);
+        var model=Catalog.Models.First(m=>m.Type=="Panel" && m.Brand=="VIRPIL");
+        string[] actions=["Lights","ShipThrustersOn","ShipThrustersOff","ShipThrustersToggle","ToggleLandingGear","ToggleGearAutoLock"];
+        var ids=panels.Select(_=>Guid.NewGuid()).ToArray();
+        for(int i=0;i<panels.Length;i++)
+        {
+            if(i==3)
+            {
+                profile.Save(file);
+                profile=Profile.OpenCompatible(file,null);
+                if(panels.Skip(3).Any(s=>profile.HardwareFor(s)!=("Panel","None") || profile.DeviceSelector(s.Id)!=null))
+                    throw new InvalidDataException("Unconfigured panels inherited an assignment.");
+            }
+            var slot=panels[i];
+            profile.SetHardware(slot,slot.Type,model.Brand,model.Name,ids[i].ToString());
+            profile.Assign(new InputId(slot.Id,"Button","1"),null,actions[i]);
+        }
+        if(profile.MatchControllers(new Dictionary<string,Guid>{{"panel6",ids[0]}})==null)
+            throw new InvalidDataException("A panel device was assigned twice.");
+        ids[5]=Guid.NewGuid();
+        if(profile.MatchControllers(new Dictionary<string,Guid>{{"panel6",ids[5]}}) is {} error)
+            throw new InvalidDataException(error);
+        profile.Save(file);
+        profile=Profile.OpenCompatible(file,null);
+        for(int i=0;i<panels.Length;i++)
+        {
+            var slot=panels[i];
+            if(profile.HardwareFor(slot)!=(slot.Type,model.Name) || profile.DeviceSelector(slot.Id)!=ids[i].ToString() ||
+                !profile.Assignments(new InputId(slot.Id,"Button","1")).SequenceEqual([actions[i]]))
+                throw new InvalidDataException($"Controller or binding lost on {slot.Label}.");
+        }
+
+        var draft = Profile.ForImport(profile);
+        var extra = Enumerable.Range(7, 4).Select(_ => Catalog.AddPanel(draft)).ToArray();
+        if (!Catalog.SlotsFor(profile).SequenceEqual(Catalog.Slots) ||
+            !Catalog.SlotsFor(draft).Where(s => s.Type == "Panel").SequenceEqual(panels.Concat(extra)) ||
+            extra[^1].Id != "panel10" || Catalog.LabelFor("panel10") != "Panel 10")
+            throw new InvalidDataException("Extra panels changed the original profile or are out of order.");
+        draft.SetHardware(extra[^1], "Panel", model.Brand, model.Name, Guid.NewGuid().ToString());
+        profile.CopyHardwareFrom(draft);
+        var input = new InputId("panel10", "Button", "1");
+        profile.Assign(input, null, "Lights");
+        var rematch = Guid.NewGuid();
+        if (profile.MatchControllers(new Dictionary<string,Guid>{{"panel10", ids[0]}}) == null ||
+            profile.MatchControllers(new Dictionary<string,Guid>{{"panel10", rematch}}) != null)
+            throw new InvalidDataException("Extra panel matching did not check the existing controllers.");
+        profile.Save(file);
+        var reopened = Profile.OpenCompatible(file, null);
+        if (!Catalog.SlotsFor(reopened).SequenceEqual(Catalog.SlotsFor(draft)) ||
+            reopened.DeviceSelector("panel10") != rematch.ToString() ||
+            !reopened.Assignments(input).SequenceEqual(["Lights"]) ||
+            extra.Take(3).Any(s => reopened.HardwareFor(s).Model != "None" || reopened.DeviceSelector(s.Id) != null) ||
+            !Catalog.SlotsFor(Profile.ForImport(reopened)).SequenceEqual(Catalog.SlotsFor(draft)) ||
+            !Catalog.SlotsFor(Profile.Blank()).SequenceEqual(Catalog.Slots))
+            throw new InvalidDataException("Optional panels did not survive reload or leaked to another profile.");
+        var sparse = Profile.ForImport(reopened);
+        var hardware = sparse.Data["Hardware"]!.AsObject();
+        hardware.Remove("panel8");
+        hardware["panel07"] = new JsonObject();
+        hardware["panel99999999"] = new JsonObject();
+        if (Catalog.SlotsFor(sparse).Length != Catalog.Slots.Length + 4 || Catalog.AddPanel(sparse).Id != "panel8")
+            throw new InvalidDataException("Unexpected panel numbering in an imported profile.");
+
+        // Remove a middle slot, commit to the live and saved copies, then reuse the gap.
+        var removed = extra[1];
+        var button = new InputId(removed.Id, "Button", "1");
+        var axis = new InputId(removed.Id, "Axis", "X");
+        reopened.SetHardware(removed, "Panel", model.Brand, model.Name, Guid.NewGuid().ToString());
+        reopened.Assign(button, null, "Dampeners");
+        reopened.Assign(axis, null, "Pitch");
+        reopened.Data["AxisDefaults"] = new JsonObject { ["panel8:X"] = true, ["panel80:X"] = true };
+        reopened.Data["VisualControls"] = new JsonObject { ["panel8:test"] = JsonSerializer.SerializeToNode(button) };
+        reopened.Data["CustomDevices"] = new JsonObject { ["panel8"] = new JsonObject() };
+        reopened.StageImport(removed.Id, new ImportInput("Device", "1", false, "Test", removed.Id, "", []));
+        reopened.SetMfdBinding(0, "ShowHide", new MfdBinding(0, "ShowHide", [], [new("panel8",2),new("panel10",3)]));
+        reopened.SetMfdBinding(1, "ShowHide", new MfdBinding(1, "ShowHide", [], [new("panel10",4)]));
+        reopened.Data["HardwareShortcuts"] = JsonSerializer.SerializeToNode(new HardwareShortcut[]
+        {
+            new(button,"Single",[65]), new(input,"Single",[66])
+        });
+        reopened.Save(file);
+        var edit = Profile.ForImport(reopened);
+        foreach (var slot in Catalog.Slots) edit.RemoveExtraPanel(slot);
+        edit.RemoveExtraPanel(removed);
+        if (reopened.DeviceSelector(removed.Id)==null || !reopened.Assignments(button).SequenceEqual(["Dampeners"]) ||
+            !Catalog.SlotsFor(edit).SequenceEqual(Catalog.SlotsFor(reopened).Where(s=>s!=removed)))
+            throw new InvalidDataException("Removing a panel changed the original profile before Save.");
+        reopened.CopyHardwareFrom(edit);
+        var saved = Profile.OpenCompatible(file,null);
+        saved.CopyHardwareFrom(reopened);
+        saved.Save(file);
+        var cleaned = Profile.OpenCompatible(file,null);
+        if (Catalog.SlotsFor(cleaned).Contains(removed) || cleaned.DeviceSelector(removed.Id)!=null ||
+            cleaned.Assignments(button).Length!=0 || cleaned.Assignments(axis).Length!=0 ||
+            cleaned.Data["CustomDevices"]?["panel8"]!=null || cleaned.Data["VisualControls"]?["panel8:test"]!=null ||
+            cleaned.Data["AxisDefaults"]?["panel8:X"]!=null || cleaned.Data["AxisDefaults"]?["panel80:X"]==null ||
+            cleaned.ImportedPoints(removed.Id).Length!=0 || cleaned.ReadMfdBindings().Single().Display!=1 ||
+            ReadHardwareShortcuts(cleaned).Single().Input!=input || cleaned.DeviceSelector("panel10")!=rematch.ToString() ||
+            !cleaned.Assignments(input).SequenceEqual(["Lights"]) || Catalog.AddPanel(cleaned)!=removed ||
+            cleaned.HardwareFor(removed).Model!="None" || cleaned.DeviceSelector(removed.Id)!=null)
+            throw new InvalidDataException("Panel removal left stale inputs or damaged another panel.");
+    }
 
     private static bool Crosses(System.Windows.Point a,System.Windows.Point b,System.Windows.Point c,System.Windows.Point d)
     {
@@ -2223,6 +2600,7 @@ public partial class MainWindow : Window
         CheckMfdSeatLayouts();
         CheckHardwareShortcuts();
         CheckAzeronCatalog();
+        CheckWinwing();
         CheckCustomHardware();
         foreach (var angle in SemViews.All.GroupBy(item => item.Photo))
         {
@@ -2283,13 +2661,28 @@ public partial class MainWindow : Window
         {
             var left=view.Points.Where(point=>point.X<=.5).OrderBy(point=>point.Y).ThenBy(point=>point.X).ToArray();
             var right=view.Points.Where(point=>point.X>.5).OrderBy(point=>point.Y).ThenByDescending(point=>point.X).ToArray();
-            var routes=CalloutRoutes(view,left,true).Concat(CalloutRoutes(view,right,false)).ToArray();
-            for (var a=0;a<routes.Length;a++)
-                for (var b=a+1;b<routes.Length;b++)
-                    for (var i=1;i<routes[a].Length;i++)
-                        for (var j=1;j<routes[b].Length;j++)
-                            if (Crosses(routes[a][i-1],routes[a][i],routes[b][j-1],routes[b][j]))
-                                throw new InvalidDataException($"Crossing callouts in {view.Photo}.");
+            foreach (var width in new[]{640d, 820d, 1150d})
+            {
+                var layout=new HardwareLayout(width);
+                var photo=layout.Photo(480);
+                System.Windows.Point[][] Paths(Point[] points,bool leftSide)
+                {
+                    var anchors=CalloutAnchors(photo,points);
+                    var heights=points.Select(p=>HatSlots.IsHat(p) ? 70d : p.Kind=="Axis" ? 77d : 55d).ToArray();
+                    var centers=Enumerable.Repeat(14d,points.Length).ToArray();
+                    var rows=CalloutRows(photo,anchors,heights,centers);
+                    var starts=rows.Select((row,i)=>row+centers[i]).ToArray();
+                    return CalloutRoutes(leftSide ? layout.LabelWidth : width-layout.LabelWidth,
+                        leftSide ? photo.Left : photo.Right,anchors,starts,leftSide);
+                }
+                var routes=Paths(left,true).Concat(Paths(right,false)).ToArray();
+                for (var a=0;a<routes.Length;a++)
+                    for (var b=a+1;b<routes.Length;b++)
+                        for (var i=1;i<routes[a].Length;i++)
+                            for (var j=1;j<routes[b].Length;j++)
+                                if (Crosses(routes[a][i-1],routes[a][i],routes[b][j-1],routes[b][j]))
+                                    throw new InvalidDataException($"Crossing callouts in {view.Photo} at {width}.");
+            }
         }
         new DeadZoneEditor(new HeadDeadZone()).VerifyLocks();
         if (GameActions.Available.Count == 0) throw new InvalidOperationException("No SE2 action definitions found.");
@@ -2327,6 +2720,7 @@ public partial class MainWindow : Window
                 throw new InvalidDataException("Creating a duplicate profile overwrote an existing file.");
             }
             catch (IOException) when (File.Exists(file)) { }
+            CheckPanelSlots(file);
             var sample = Profile.Empty();
             var activePath=file+".active";
             try

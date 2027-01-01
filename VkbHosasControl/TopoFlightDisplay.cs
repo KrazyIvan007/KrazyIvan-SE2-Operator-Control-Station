@@ -65,6 +65,7 @@ internal sealed partial class GroundRadarView
         const double width = 192;
         double heightPx = showGravity ? 104 : 88;
         double scale = Math.Min(1, Math.Min((ActualWidth - 12) / width, (ActualHeight - 12) / 160));
+        if (CompactInstruments) scale = Math.Min(scale, (ActualWidth * .44 - 6) / width);
         if (scale <= 0) return;
         dc.PushTransform(new TranslateTransform(ActualWidth - width * scale - 6, 6));
         dc.PushTransform(new ScaleTransform(scale, scale));

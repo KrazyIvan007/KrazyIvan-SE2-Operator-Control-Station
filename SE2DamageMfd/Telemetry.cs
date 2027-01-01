@@ -3,7 +3,7 @@ using SE2DamageMfd.Game;
 namespace SE2DamageMfd;
 
 internal readonly record struct CellBox(int X, int Y, int Z, int MaxX, int MaxY, int MaxZ);
-internal readonly record struct BlockSample(CellBox Box, float Health, string? Name);
+internal readonly record struct BlockSample(CellBox Box, float Health, string? Name, int[]? Pane = null);
 internal sealed record CargoItem(string Name, double Amount);
 internal sealed record ContainerReport(string Name, string Location, double Used, double Capacity, CargoItem[] Items, string Kind, bool InTotals);
 internal sealed record CargoReport(string Status, double Used, double Capacity, ContainerReport[] Containers,
@@ -13,6 +13,8 @@ internal sealed record CargoReport(string Status, double Used, double Capacity, 
     public bool Loading { get; init; }
 }
 internal sealed record SystemStatus(string Name, string Detail, double? Percent);
+internal sealed record BridgeSwitches(string Thrusters,string Lights,string Gear,string AutoLock);
+internal sealed record BridgeFault(int Index,string Name,double Integrity);
 internal sealed record RadarContact(double X, double Y, double Z, string Relation, string Kind = "Grid", string? Name = null, double? LengthMeters = null, bool? Static = null, bool LockedTarget = false, bool HasSeatedPlayer = false, string[]? PlayerNames = null);
 internal sealed record WorldPosition(double X, double Y, double Z);
 internal sealed record RadarReport(double Range, WorldPosition WorldPosition, RadarContact[] Contacts, double? AltitudeAgl = null, bool? InGravity = null, string? System = null, string? Sector = null, string? Planet = null, bool? PlanetKnown = null, TargetScan? CombatScan = null, WorldPosition? Right = null, WorldPosition? Backward = null, WorldPosition? Up = null, double? SpeedMetersPerSecond = null);
@@ -24,7 +26,15 @@ internal sealed record Frame(string Status, string Ship, int Blocks, int Damaged
     string[] Damage, string[] Top, string[] Side, float[]? Thrust, CargoReport Cargo, RadarReport? Radar, SystemStatus[]? Systems, DetailReport? Details = null, string? GridId = null, string? SeatId = null, string? Seat = null, TargetReport? Target = null, ConnectedReport? Connected = null, bool? TargetTelemetryAvailable = null, string? WorldId = null, RadioReport? Radio = null, GpsReport? Gps = null, BoostReport? Boost = null, ControlPanelReport? ControlPanel = null, LandingReport? Landing = null)
 {
     public int[]? HullCells { get; init; }
+    // Sparse HullCells row index -> triangles, in thousandths of the block extents.
+    public Dictionary<int,int[]>? HullPanes { get; init; }
+    public bool HullScanIncomplete { get; init; }
     public bool? SpeedLimitEnabled { get; init; }
+    public double? FlightSpeed { get; init; }
+    public GroundFlight? BridgeFlight { get; init; }
+    public BridgeSwitches? BridgeControls { get; init; }
+    public double? BridgeOxygen { get; init; }
+    public BridgeFault[]? BridgeFaults { get; init; }
     public CargoManagerReport? CargoManager { get; init; }
     public string? GridManagementUnavailable { get; init; }
     public PlayerActivity? Player { get; init; }
@@ -57,7 +67,7 @@ internal sealed record PlayerActivity(string Identity, long Sample, string? Grid
 }
 internal sealed record PlayerObjective(string Id, string State);
 internal sealed record PowerStorage(long Sample, ResourceStorage Battery, ResourceStorage Hydrogen, ResourceStorage Oxygen,
-    GridElectricalPower? Electricity = null, GridPowerScope[]? Grids = null);
+    GridElectricalPower? Electricity = null, GridPowerScope[]? Grids = null, Ocs.Production.PowerSource[]? Sources = null);
 internal sealed record GridPowerScope(int Id, string Name, string[] Blocks);
 internal sealed record GridElectricalPower(double Generation, double BatteryDischarge, double Demand, double Served,
     double Available, double Spare, string? Unit);
@@ -72,7 +82,8 @@ internal sealed record LandingReport(LandingPair? Nearest, LandingPair? Parking,
         : !string.IsNullOrEmpty(SelectedConnectorId) ? null : namedOnly ? Parking : Nearest;
 }
 internal sealed record LandingConnector(string Id, string Name);
-internal sealed record CargoManagerReport(Guid World, int ProcessId, string Context, CargoSortGrid[] Grids, CargoSortItem[] Catalog, string? CommandId, string? Status);
+internal sealed record CargoManagerReport(Guid World, int ProcessId, string Context, CargoSortGrid[] Grids, CargoSortItem[] Catalog, string? CommandId, string? Status, Dictionary<int,Ocs.Production.Monitor>? Production = null,
+    Dictionary<int, string>? Sorting = null);
 internal sealed record CargoSortGrid(int Id, string Name, bool Enabled, CargoSortContainer[] Containers);
 internal sealed record CargoSortContainer(string Id, string Name, bool Connected, string[] Categories, string[] Items,
     bool PlayerManaged = false, bool Dump = false, bool All = false, Dictionary<string, decimal>? Quotas = null);
@@ -99,11 +110,13 @@ internal sealed class DamageTracker
     private const int Height = 28;
     private HashSet<CellBox> _previous = [];
     private readonly Dictionary<CellBox, long> _missing = [];
+    private readonly Dictionary<CellBox,int[]> _panes = [];
     private long _baselineUntil;
 
     internal void Clear()
     {
         _previous.Clear();
+        _panes.Clear();
         _missing.Clear();
         _baselineUntil = Environment.TickCount64 + 3000;
     }
@@ -120,6 +133,8 @@ internal sealed class DamageTracker
         foreach (var block in blocks)
         {
             present.Add(block.Box);
+            if (block.Pane != null) _panes[block.Box] = block.Pane;
+            else _panes.Remove(block.Box);
             _missing.Remove(block.Box);
             if (block.Name != null)
             {
@@ -137,13 +152,32 @@ internal sealed class DamageTracker
             if (now - pair.Value > 90000)
                 _missing.Remove(pair.Key);
         _previous = present;
+        foreach (var box in _panes.Keys.ToArray())
+            if (!present.Contains(box) && !_missing.ContainsKey(box)) _panes.Remove(box);
+        Dictionary<int,int[]>? panes = null;
+        if (_panes.Count != 0)
+        {
+            panes = [];
+            int index = 0, remaining = 73728;
+            void AddPane(CellBox box)
+            {
+                if (_panes.TryGetValue(box,out var coords) && coords.Length <= remaining)
+                {
+                    panes[index] = coords;
+                    remaining -= coords.Length;
+                }
+                index++;
+            }
+            foreach (var block in blocks) AddPane(block.Box);
+            foreach (var box in _missing.Keys) AddPane(box);
+        }
 
         string[] top = Project(blocks, side: false);
         string[] side = Project(blocks, side: true);
         return new("", ship, blocks.Count, count, _missing.Count,
             damage.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key)
                 .Take(30).Select(pair => $"{pair.Value} x {pair.Key}").ToArray(),
-            top, side, thrust, cargo, radar, systems) { HullCells = Hull(blocks, true) };
+            top, side, thrust, cargo, radar, systems) { HullCells = Hull(blocks, true), HullPanes = panes };
     }
 
     // The old two silhouettes cannot be inverted into a solid. Share one compact

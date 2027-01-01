@@ -77,10 +77,10 @@ internal sealed partial class FpsRadarWindow
             return unchecked((int)0xff000000) | (Channel(color.R) << 16) | (Channel(color.G) << 8) | Channel(color.B);
         }
 
-        internal void Begin(Rect bounds, int meters)
+        internal void Begin(Rect bounds, int meters, int pixelBudget=540000)
         {
             // Bound work on maximized displays, including multi-monitor setups.
-            double scale = Math.Min(1, Math.Sqrt(540000 / (bounds.Width * bounds.Height)));
+            double scale = Math.Min(1, Math.Sqrt(pixelBudget / (bounds.Width * bounds.Height)));
             int w = Math.Max(1, (int)Math.Round(bounds.Width * scale));
             int h = Math.Max(1, (int)Math.Round(bounds.Height * scale));
             if (w != width || h != height)
@@ -168,13 +168,14 @@ internal sealed partial class FpsRadarWindow
         }
 
         internal void GridTriangle((ScreenPoint Screen, double Depth) a, (ScreenPoint Screen, double Depth) b,
-            (ScreenPoint Screen, double Depth) c, Vector3 u, Vector3 v, bool mobile, bool damaged = false, int[]? tint = null, byte opacity = 0)
+            (ScreenPoint Screen, double Depth) c, Vector3 u, Vector3 v, bool mobile, bool damaged = false, int[]? tint = null, byte opacity = 0, float shade=1)
         {
             if (gridFade == 100 && !damaged && tint == null) return;
             // Hard normals on machinery preserve steps, sloped panels and corners.
             var normal = Vector3.Cross(u,v);
             float light = 82 + 114 * Math.Abs(Vector3.Dot(normal, new(-.48f, -.33f, .81f))) /
                 Math.Max(1e-6f, normal.Length());
+            light*=shade;
             Triangle(Project(a, light), Project(b, light), Project(c, light), tint ?? (damaged ? warning : mobile ? ship : station), opacity:opacity);
         }
 
@@ -213,12 +214,34 @@ internal sealed partial class FpsRadarWindow
                 float vChest = (chestX-a.X)*dv + (chestY-a.Y)*ux/det;
                 cutaway = a.InvDepth + uChest*(b.InvDepth-a.InvDepth) + vChest*(c.InvDepth-a.InvDepth) > chestDepth;
             }
+            // Wide triangles can cover a narrow diagonal sliver. Intersect the
+            // three half-planes per row before doing depth and material tests.
+            bool trim=x1-x0>=32;
+            float invU=1/du,invV=1/dv,invW=1/(-du-dv);
+            static void Clip(float value,float slope,float inv,ref float left,ref float right)
+            {
+                if(slope>0)left=Math.Max(left,-value*inv);
+                else if(slope<0)right=Math.Min(right,-value*inv);
+                else if(value<0)right=-2;
+            }
             for (int y = y0; y <= y1; y++)
             {
                 float u = (x0+.5f-a.X)*du - (y+.5f-a.Y)*vx/det;
                 float v = (x0+.5f-a.X)*dv + (y+.5f-a.Y)*ux/det;
-                int k = y*width+x0;
-                for (int x = x0; x <= x1; x++, k++, u+=du, v+=dv)
+                int start=x0,end=x1;
+                if(trim)
+                {
+                    float left=0,right=x1-x0;
+                    Clip(u+epsilonU,du,invU,ref left,ref right);
+                    Clip(v+epsilonV,dv,invV,ref left,ref right);
+                    Clip(1+epsilonW-u-v,-du-dv,invW,ref left,ref right);
+                    if(right<left-1)continue;
+                    int offset=Math.Max(0,(int)left-1);
+                    start+=offset;end=Math.Min(end,x0+(int)right+2);
+                    u+=du*offset;v+=dv*offset;
+                }
+                int k = y*width+start;
+                for (int x = start; x <= end; x++, k++, u+=du, v+=dv)
                 {
                     if (u < -epsilonU || v < -epsilonV || u+v > 1+epsilonW) continue;
                     float z = a.InvDepth + u*(b.InvDepth-a.InvDepth) + v*(c.InvDepth-a.InvDepth);

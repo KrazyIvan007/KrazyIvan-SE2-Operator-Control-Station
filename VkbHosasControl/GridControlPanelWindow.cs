@@ -98,7 +98,7 @@ internal sealed partial class GridControlPanelWindow : Window
     private sealed record Footprint(int MinX, int MinZ, int MaxX, int MaxZ, int MinY = 0, int MaxY = 0);
     private sealed record Report(string GridId, string SeatId, Equipment[] Items, EquipmentGroup[] Groups,
         string? LastCommandId, string? LastCommandError, Footprint[]? Footprint = null, ToolbarAction[]? ToolbarActions = null,
-        string? RemoteToken = null, MotionReport? Motion = null);
+        string? RemoteToken = null, MotionReport? Motion = null, Ocs.Production.GasBlock[]? Gas = null);
 
     private static readonly Brush Shell = (Brush)Application.Current.FindResource("Shell");
     private static readonly Brush Panel = (Brush)Application.Current.FindResource("Panel");
@@ -375,7 +375,9 @@ internal sealed partial class GridControlPanelWindow : Window
         if (current != null && report != null && !sameSeat) feedback = null;
         if (sameSeat && pending == null && report?.Motion?.Kind is "Ship" or "Station" &&
             current?.Motion?.Kind is "Ship" or "Station" && current.Motion.Kind != report.Motion.Kind)
-            feedback = $"SE2 changed this grid back to {current.Motion.Kind}. Check its terrain support.";
+            feedback = current.Motion.SavedKind == current.Motion.Kind
+                ? $"OCS restored this grid’s saved type of {current.Motion.Kind}."
+                : $"SE2 changed this grid back to {current.Motion.Kind}. Check its terrain support.";
         report = current;
         if (current != null && current.GridId != controlViewGrid)
         {
@@ -412,6 +414,8 @@ internal sealed partial class GridControlPanelWindow : Window
             Rebuild(sameSeat);
         }
         SynchronizeActions();
+        if (gasPage.IsVisible) RefreshGas();
+        if (powerPage.IsVisible) RefreshPowerBlocks();
         if (lcdImages.IsVisible) UpdateLcdScreens();
     }
 
@@ -742,14 +746,7 @@ internal sealed partial class GridControlPanelWindow : Window
         if (icons.TryGetValue(path, out var cached)) return cached;
         try
         {
-            using var stream = File.OpenRead(path);
-            var icon = new BitmapImage();
-            icon.BeginInit();
-            icon.CacheOption = BitmapCacheOption.OnLoad;
-            icon.DecodePixelWidth = 32;
-            icon.StreamSource = stream;
-            icon.EndInit();
-            icon.Freeze();
+            var icon = Se2ToolbarIcon.Read(path,32);
             icons[path] = icon;
             return icon;
         }

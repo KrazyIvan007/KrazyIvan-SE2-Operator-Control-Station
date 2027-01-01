@@ -32,6 +32,57 @@ internal sealed class MfdNavigation
 
     internal Dictionary<string, HashSet<string>> Frequencies { get; set; } = new(StringComparer.Ordinal);
     internal Dictionary<string, GpsDestination> GpsHomes { get; set; } = new(StringComparer.Ordinal);
+    internal Func<string,string,string,bool>? OwnsLegacyHome { get; init; }
+
+    // SE2 can replace both the world ID and all GPS handles when loading a
+    // save. The profile owns this dictionary. Never share Home across pilots.
+    internal static string? HomeKey(JsonElement? frame)
+    {
+        var player = MfdDisplayWindow.Member(frame,"Player");
+        string id = MfdDisplayWindow.String(player,"Identity");
+        string world = MfdDisplayWindow.String(MfdDisplayWindow.Member(frame,"Gps"),"WorldId");
+        string save = MfdDisplayWindow.String(player,"SaveName").Trim();
+        if (world.Length == 0 || id.Length == 0 || id == "0") return null;
+        return "pilot/" + id + (save.Length == 0 ? "/world/" + world : "/save/" + save);
+    }
+
+    private IEnumerable<string> LegacyHomes(JsonElement? frame)
+    {
+        var player = MfdDisplayWindow.Member(frame,"Player");
+        string id = MfdDisplayWindow.String(player,"Identity");
+        string save = MfdDisplayWindow.String(player,"SaveName").Trim();
+        string current = MfdDisplayWindow.String(MfdDisplayWindow.Member(frame,"Gps"),"WorldId");
+        foreach (var world in GpsHomes.Keys)
+            if (!world.Contains('/') && (world == current || save.Length > 0) &&
+                OwnsLegacyHome?.Invoke(world,id,world == current ? "" : save) == true)
+                yield return world;
+    }
+
+    internal GpsDestination? SavedHome(JsonElement? frame)
+    {
+        if (HomeKey(frame) is not { } key) return null;
+        if (GpsHomes.TryGetValue(key,out var saved)) return saved;
+        var gps = MfdDisplayWindow.Member(frame,"Gps");
+        string current = MfdDisplayWindow.String(gps,"WorldId");
+        var legacy = LegacyHomes(frame).ToArray();
+        if (legacy.Contains(current)) return GpsHomes[current];
+        if (legacy.Length == 0) return null;
+        var points = MfdDisplayWindow.Items(MfdDisplayWindow.Member(gps,"Points"))
+            .Select(MfdDisplayWindow.Destination).OfType<GpsDestination>().ToArray();
+        // No default based on name alone, or on the first dictionary entry.
+        var candidates = legacy.Select(world => GpsHomes[world]?.Resolve(points))
+            .OfType<GpsDestination>().Distinct().Take(2).ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
+    internal bool SetHome(JsonElement? frame,GpsDestination? target)
+    {
+        if (HomeKey(frame) is not { } key) return false;
+        foreach (var alias in LegacyHomes(frame).ToArray()) GpsHomes.Remove(alias);
+        if (target == null) GpsHomes.Remove(key);
+        else GpsHomes[key] = target;
+        return true;
+    }
     internal Dictionary<string, HashSet<string>> GpsSectors { get; set; } = new(StringComparer.Ordinal);
 
     internal HashSet<string> SelectedGpsSectors(string world, IEnumerable<string> available)

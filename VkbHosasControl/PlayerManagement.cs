@@ -16,7 +16,15 @@ internal sealed partial class MfdCoordinator
 {
     private readonly PlayerHistory playerHistory = new(Path.Combine(Path.GetDirectoryName(Profile.Active)!, "player-history.json"));
     private Window? playerWindow;
-    private TabItem? gpsTab;
+    private TabItem? gpsTab, toolbarTab;
+    internal void OpenToolbarStates(Window window)
+    {
+        OpenPlayerManagement(Application.Current.MainWindow is MainWindow main ? main : window);
+        if(playerWindow is not {} player || toolbarTab==null)return;
+        if(player.WindowState==WindowState.Minimized)player.WindowState=WindowState.Normal;
+        toolbarTab.IsSelected=true;
+        player.Activate();
+    }
     private PlayerGps? playerGps;
     private PlayerToolbarStates? toolbarStates;
     private bool gpsFresh;
@@ -37,7 +45,7 @@ internal sealed partial class MfdCoordinator
         playerWindow = new Window
         {
             Title = "SE2OCS Player Management", Owner = owner, Width = 940, Height = 640,
-            MinWidth = 565, MinHeight = 335, Background = new SolidColorBrush(Color.FromRgb(17, 24, 34)),
+            MinWidth = 565, MinHeight = 335, Background = (Brush)Application.Current.FindResource("Shell"),
             Content = BuildPlayerPages()
         };
         playerWindow.Closing += (_, e) => e.Cancel = !FlushPlayerNotes();
@@ -46,6 +54,7 @@ internal sealed partial class MfdCoordinator
             playerWindow = null;
             playerGps = null;
             toolbarStates = null;
+            toolbarTab=null;
             gpsTab = null;
             playerText = null; liveStatus=null;
             journalKey = null;
@@ -83,8 +92,8 @@ internal sealed partial class MfdCoordinator
         playerGps = new PlayerGps(Navigation, () => Changed?.Invoke());
         gpsTab = AddTab("GPS", playerGps.Host);
         playerGps.Host.IsVisibleChanged += (_,_) => playerGps?.Refresh(playerFrame,gpsFresh);
-        AddTab("Toolbar States", toolbarStates = new PlayerToolbarStates(saveRoot ?? Profile.Root,
-            Path.GetDirectoryName(telemetryPath)!));
+        toolbarTab=AddTab("Toolbar States", toolbarStates = new PlayerToolbarStates(saveRoot ?? Profile.Root,
+            saveRoot ?? Path.GetDirectoryName(telemetryPath)!));
         AddTab("Session History", sessions = new StackPanel());
         AddTab("Exploration Journal", journal = new StackPanel());
         AddTab("Death Log", deaths = new StackPanel());
@@ -323,6 +332,16 @@ internal sealed class PlayerHistory
 
     internal IEnumerable<(string Id, string? Name)> KnownWorlds() =>
         saves.Select(item => (item.Key.Split('/')[0], item.Value.SaveName));
+
+    // Legacy Home records did not include the character. Only recover one
+    // when the journal identifies a single owner for that world.
+    internal bool OwnsHome(string world, string identity, string save)
+    {
+        string key = world + "/" + identity;
+        return saves.TryGetValue(key, out var entry) &&
+            (save.Length == 0 || entry.SaveName == save) &&
+            !saves.Keys.Any(other => other != key && other.StartsWith(world + "/", StringComparison.Ordinal));
+    }
 
     internal Activity? Observe(string world, JsonElement? player)
     {

@@ -1,6 +1,7 @@
 namespace SE2DamageMfd.Game;
 
-internal sealed record GridMotionReport(string Kind, string? Blocked, string? Token, string? Notice = null);
+internal sealed record GridMotionReport(string Kind, string? Blocked, string? Token, string? Notice = null,
+    string? SavedKind = null);
 
 // A ticket belongs to a live grid object, not a grid name or a saved profile.
 // Never replay a request when a world is reloaded or the seat or motion changes.
@@ -18,12 +19,13 @@ internal sealed class GridMotionPermit
     }
 
     internal string? Consume(string seatId, GridMotionReport report, string? expected, string? target,
-        string? requestToken, TimeSpan age)
+        string? requestToken, TimeSpan age, bool rememberOnly=false)
     {
         if (report.Blocked != null) return report.Blocked;
         if (age < TimeSpan.Zero || age > TimeSpan.FromSeconds(3) || requestToken == null ||
             seat != seatId || token != requestToken || report.Token != token || kind != report.Kind ||
-            expected != kind || (expected, target) is not (("Ship", "Station") or ("Station", "Ship")))
+            expected != kind || (rememberOnly ? expected != target || expected is not ("Ship" or "Station") :
+                (expected, target) is not (("Ship", "Station") or ("Station", "Ship"))))
             return "The grid or its state changed, or the request expired. Check the grid type and try again.";
         token = null;
         return null;
@@ -61,13 +63,14 @@ internal sealed class SavedGridMotion
     internal void Remember(int id,string kind)
     {
         if (id<0 || kind is not ("Ship" or "Station")) throw new ArgumentException("Invalid grid type");
-        choices[id]=kind;
+        var updated=new Dictionary<int,string>(choices) { [id]=kind };
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            File.WriteAllText(temp,System.Text.Json.JsonSerializer.Serialize(choices));
+            File.WriteAllText(temp,System.Text.Json.JsonSerializer.Serialize(updated));
             File.Move(temp,path,true);
+            choices[id]=kind;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }

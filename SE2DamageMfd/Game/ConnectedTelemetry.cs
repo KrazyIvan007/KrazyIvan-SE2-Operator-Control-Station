@@ -208,6 +208,7 @@ internal static class ConnectedTelemetry
 
     internal static GridElectricalPower? ReadAssemblyElectricalPower(CubeGridComponent[] grids,
         HashSet<DEntityContext> batteries, string? unit, HashSet<DEntityContext> electricalBlocks,
+        Func<DEntityContext,bool> inAssembly,
         Dictionary<DEntityContext,(double Input,double Output,double MaxIn,double MaxOut,bool Battery)>? consumers = null)
     {
         if (grids.Length == 0) return null;
@@ -216,7 +217,7 @@ internal static class ConnectedTelemetry
         long started = Stopwatch.GetTimestamp();
         foreach (var grid in grids)
         {
-            var part = ReadElectricalPower(grid, batteries, seen, started, total.Unit, electricalBlocks, consumers);
+            var part = ReadElectricalPower(grid, batteries, seen, started, total.Unit, electricalBlocks, inAssembly, consumers);
             if (part == null) return null;
             total = new(total.Generation + part.Generation, total.BatteryDischarge + part.BatteryDischarge,
                 total.Demand + part.Demand, total.Served + part.Served, total.Available + part.Available, 0, part.Unit);
@@ -226,6 +227,7 @@ internal static class ConnectedTelemetry
 
     private static GridElectricalPower? ReadElectricalPower(CubeGridComponent grid, HashSet<DEntityContext> batteries,
         HashSet<DEntityContext> seen, long started, string? unit, HashSet<DEntityContext> electricalBlocks,
+        Func<DEntityContext,bool> inAssembly,
         Dictionary<DEntityContext,(double Input,double Output,double MaxIn,double MaxOut,bool Battery)>? consumers)
     {
         var distributor = grid.Entity.TryGet<ResourceDistributorComponent>();
@@ -237,6 +239,9 @@ internal static class ConnectedTelemetry
         bool hasElectricalNodes = false;
         foreach (var (parent, entities) in index)
         {
+            // Distributor membership alone must never extend the mechanical assembly across a connector.
+            var owner = new DEntityContext(grid.Entity.Scene, parent);
+            if (!inAssembly(owner)) continue;
             foreach (var entity in entities)
             {
                 if (Expired(started)) return null;
@@ -244,7 +249,6 @@ internal static class ConnectedTelemetry
                 if (!seen.Add(node)) continue;
                 if (!node.TryGet<ResourceNode>(out var resource)) return null;
                 if (resource.ResourceType != Electricity) continue;
-                var owner = new DEntityContext(grid.Entity.Scene, parent);
                 electricalBlocks.Add(owner);
 
                 hasElectricalNodes = true;

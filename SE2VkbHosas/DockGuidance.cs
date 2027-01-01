@@ -14,6 +14,33 @@ internal readonly record struct DockMotion(FlightTurn Turn, Vector3D Velocity, d
 
 internal static class DockGuidance
 {
+    internal static bool ReceiverEnabled(string? seat,string port,string[]? enabled,string[]? disabled)
+    {
+        if(string.IsNullOrWhiteSpace(seat) || seat.IndexOf('/')<=0 || string.IsNullOrWhiteSpace(port) ||
+            enabled==null || disabled==null)return false;
+        string key=seat.Split('/')[0]+"/"+port;
+        return enabled.Contains(key,StringComparer.Ordinal) && !disabled.Contains(key,StringComparer.Ordinal);
+    }
+
+    internal static IOrderedEnumerable<(T Port,double Distance)> RankBerths<T>(
+        IEnumerable<(T Port,double Distance)> candidates,Func<T,string> key,Func<T,bool> saved) =>
+        candidates.Where(p=>InsideSearch(p.Distance)).OrderByDescending(p=>saved(p.Port))
+            .ThenBy(p=>p.Distance).ThenBy(p=>key(p.Port),StringComparer.Ordinal);
+
+    internal static bool InsideSearch(double distanceSquared) => distanceSquared is >=0 and <=500*500;
+
+    // Rotate about the ship-side connector, including any taught roll. Verify
+    // both axes before the resulting transform can be used in a collider cast.
+    internal static bool FitRotation(Quaternion port,Vector3D normal,Vector3D up,out Quaternion rotation)
+    {
+        rotation=default;
+        if (!(Math.Abs(normal.LengthSquared()-1)<.001 && Math.Abs(up.LengthSquared()-1)<.001 &&
+            Math.Abs(Vector3D.Dot(normal,up))<.001)) return false;
+        rotation=Quaternion.CreateFromForwardUp((Vector3)(-normal),(Vector3)up)*Quaternion.Inverse(port);
+        return (Vector3D.Transform(new Vector3D(port.GetForward()),rotation)+normal).LengthSquared()<1e-6 &&
+            (Vector3D.Transform(Vector3D.Transform(Vector3D.UnitY,port),rotation)-up).LengthSquared()<1e-6;
+    }
+
     // Ignore numerical jitter only. The port's absolute position and facing
     // are checked separately for cumulative drift throughout the approach.
     internal static bool Parked(Vector3D velocity, Vector3D spin) =>
@@ -124,9 +151,15 @@ internal static class DockGuidance
         if (nativeReady && speed + 2*hull*spin <= .17 && spin <= .006 && side <= .08)
             return new(default, default, gap, side, degrees, DockMotion.Lock, true, false);
 
-        double limit = Math.Min(2, Math.Sqrt(brake * side * .5));
-        var recenter = side > .002 ? -offset * Math.Min(.72, limit / side) : default;
         double sideways = (velocity - normal * Vector3D.Dot(velocity, normal)).Length();
+        double limit = Math.Min(2, Math.Sqrt(brake * side * .5));
+        // At rest the normal proportional correction for a 57 mm error can
+        // lose every velocity component to SE2's 5 mm/s simulation cutoff.
+        // Give just the stalled centering phase a bounded start, never closure.
+        double correction = side*.72;
+        if (side > .055 && sideways < .005 && spin < .001)
+            correction = Math.Max(correction,.30);
+        var recenter = side > .002 ? -offset * (Math.Min(correction,limit)/side) : default;
         if (side > .055 || sideways > .08)
             return new(default, recenter, gap, side, degrees, DockMotion.Center, false, gap < .25 && side > .25);
 

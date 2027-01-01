@@ -6,7 +6,11 @@ namespace Ocs.Lcd;
 internal sealed record LcdReading(string Value, double? Percent = null, LcdDevice[]? Devices = null, string[]? Details = null, bool Warning = false, double? Amount=null);
 internal sealed record LcdLine(string Function, string Label, string Style = "Text",
     string Color = "#C1EEFF", string Font = "Segoe UI", int Size = 28,
-    string Condition = "Always", int Limit = 20, bool Bar = false, LcdScope? Scope = null, LcdPick? Mirror = null, double Reference=0);
+    string Condition = "Always", int Limit = 20, bool Bar = false, LcdScope? Scope = null, LcdPick? Mirror = null, double Reference=0)
+{
+    // Center a group of left-aligned lines using the width of its longest line.
+    internal int CenterGroupWidth { get; init; }
+}
 internal sealed record LcdRenderedLine(LcdLine Source, string Text, bool Warning, double? Fill = null, string? Gauge = null);
 internal sealed record LcdLayout(string Name, LcdLine[] Lines, string Ink = "#B9EDFF", int FontSize = 24)
 {
@@ -229,8 +233,9 @@ internal sealed record LcdLayout(string Name, LcdLine[] Lines, string Ink = "#B9
                 return Format(row with { Gauge = null }) + "\n\n" + Format(new(new("Text", ""), row.Gauge[1..], false));
             string text = row.Text + row.Gauge;
             // SE2 has one alignment per panel. Preserve approximate column offsets with nonbreaking spaces.
-            if (Math.Min(columns,130) > text.Length && row.Source.Function is "Centered text" or "Right text")
-                text = new string('\u00a0', (Math.Min(columns,130) - text.Length) / (row.Source.Function == "Right text" ? 1 : 2)) + text;
+            int span=Math.Max(text.Length,row.Source.CenterGroupWidth);
+            if (Math.Min(columns,130) > span && row.Source.Function is "Centered text" or "Right text")
+                text = new string('\u00a0', (Math.Min(columns,130) - span) / (row.Source.Function == "Right text" ? 1 : 2)) + text;
             string escaped = string.Concat(text.Select(c => char.IsAscii(c) && char.IsPunctuation(c) ? "\\" + c : c.ToString()));
             return row.Source.Style switch
             {

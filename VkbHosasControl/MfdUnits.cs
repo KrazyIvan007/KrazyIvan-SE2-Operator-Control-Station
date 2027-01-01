@@ -5,7 +5,7 @@ namespace VkbHosasControl;
 
 internal sealed record MfdUnits(string SpeedUnit, string DistanceUnit, string MassUnit)
 {
-    private static readonly string Options = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+    private static readonly string Options = Path.Combine(App.DataHome,
         "SpaceEngineers2", "AppData", "EngineOptions", "GUIOptions");
     private static long nextRead;
     private static DateTime lastWrite;

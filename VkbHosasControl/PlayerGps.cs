@@ -61,7 +61,7 @@ internal sealed class PlayerGps(MfdNavigation navigation, Action changed)
         var selected = navigation?.SelectedGpsSectors(world, sectors) ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var signature = JsonSerializer.Serialize(new
         {
-            World = world, Home = navigation?.GpsHomes.GetValueOrDefault(world), CanAddCurrent = Member(gps, "CurrentPosition") is { ValueKind: JsonValueKind.Object },
+            World = world, Pilot = MfdNavigation.HomeKey(snapshot), Home = navigation?.SavedHome(snapshot), CanAddCurrent = Member(gps, "CurrentPosition") is { ValueKind: JsonValueKind.Object },
             CanEdit = Bool(gps, "CanEdit"), FactionSharing = Bool(gps, "FactionSharing"),
             Groups = Member(gps, "Groups"), CanManageGroups = Bool(gps, "CanManageGroups"),
             Sectors = sectors, Selected = selected.OrderBy(name => name, StringComparer.Ordinal),
@@ -186,7 +186,7 @@ internal sealed class PlayerGps(MfdNavigation navigation, Action changed)
         var filtered = points.Where(point => matches.Contains(point) ||
             matchingGroups.Contains(String(point, "GroupId"))).ToArray();
         if (filtered.Length == 0) Add(body, "No GPS points match the current filters.", Muted);
-        var savedHome = navigation?.GpsHomes.GetValueOrDefault(world);
+        var savedHome = navigation?.SavedHome(frame);
         var currentHome = savedHome?.Resolve(points.Select(Destination).OfType<GpsDestination>());
         var groupNames = (groups ?? []).ToDictionary(group => String(group, "Id"), group => String(group, "Name"));
         foreach (var section in filtered.GroupBy(point => String(point, "GroupId")))
@@ -209,7 +209,8 @@ internal sealed class PlayerGps(MfdNavigation navigation, Action changed)
                 row.Children.Add(visible);
                 bool home = currentHome?.Id == id;
                 var setHome = NavigationButton(home ? "Clear Home" : "Set as Home", () => UpdateHome(world, id, home));
-                setHome.IsEnabled = ready && (home || Bool(point, "Visible") == true && Destination(point) != null);
+                setHome.IsEnabled = ready && MfdNavigation.HomeKey(frame)!=null &&
+                    (home || Bool(point, "Visible") == true && Destination(point) != null);
                 setHome.ToolTip = home ? "Remove this Home from OCS." : HomeTooltip(savedHome);
                 if (home) visible.Foreground = Accent;
                 row.Children.Add(setHome);

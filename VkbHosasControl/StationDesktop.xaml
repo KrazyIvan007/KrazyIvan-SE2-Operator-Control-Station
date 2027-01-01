@@ -1,0 +1,107 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Geometry x:Key="Station.logo">M8 22 2 18V7L12 1l10 6v11l-6 4 M6 17l6-12 6 12-6-4Z</Geometry>
+    <Geometry x:Key="Station.home">M3 10l9-8 9 8v11h-6v-7H9v7H3Z</Geometry>
+    <Geometry x:Key="Station.user">M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a8 6 0 0 1 16 0v2</Geometry>
+    <Geometry x:Key="Station.gear">M3 6h5m4 0h9M3 12h11m4 0h3M3 18h6m4 0h8 M8 4h4v4H8zM14 10h4v4h-4zM9 16h4v4H9z</Geometry>
+    <Geometry x:Key="Station.grid">M12 2 2 7v10l10 5 10-5V7z M2 7l10 5 10-5M12 12v10M7 4.5l10 5</Geometry>
+    <Geometry x:Key="Station.mfd">M2 4h20v14H2zM8 22h8M12 18v4M6 13l3-3 3 2 5-5</Geometry>
+    <Geometry x:Key="Station.pilot">M5 18h14v3H5z M11 18l1-8-3-3V3h7l1 4-2 4v7M5 13h2 M3 10h4</Geometry>
+    <Geometry x:Key="Station.key">M2 5h20v14H2zM6 9h1m4 0h1m4 0h1M6 12h1m4 0h1m4 0h1M9 15h6</Geometry>
+    <Geometry x:Key="Station.bolt">M14 2 4 14h7l-1 8 10-13h-7Z</Geometry>
+    <Geometry x:Key="Station.plug">M6 8h12v3a6 6 0 0 1-12 0ZM9 8V3m6 5V3m-3 14v5</Geometry>
+    <Geometry x:Key="Station.pulse">M1 13h5l3-9 5 16 3-10 2 3h4</Geometry>
+    <Geometry x:Key="Station.star">M12 2v20M2 12h20M5 5l14 14m0-14L5 19</Geometry>
+    <Geometry x:Key="Station.play">M6 3l14 9-14 9Z</Geometry>
+    <Geometry x:Key="Station.file">M5 3h10l4 4v14H5ZM9 11h6m-6 4h6</Geometry>
+    <Geometry x:Key="Station.watch">M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2</Geometry>
+    <Geometry x:Key="Station.tools">M3 20l11-11a5 5 0 0 1 6-6l-4 4 2 2 4-4a5 5 0 0 1-6 6L5 22z</Geometry>
+    <Geometry x:Key="Station.flight">M3 21 12 2l9 19-9-5ZM12 17v-5</Geometry>
+    <Geometry x:Key="Station.list">M4 5h2m4 0h10M4 12h2m4 0h10M4 19h2m4 0h10</Geometry>
+    <Geometry x:Key="Station.radio">M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6 M7 6a8 8 0 0 0 0 12M17 6a8 8 0 0 1 0 12M3 3a13 13 0 0 0 0 18M21 3a13 13 0 0 1 0 18</Geometry>
+    <Geometry x:Key="Station.folder">M2 5h8l2 3h10v12H2zM2 10h20</Geometry>
+    <Geometry x:Key="Station.battery">M2 6h18v12H2zM23 10v4M6 9v6m4-6v6m4-6v6</Geometry>
+    <Geometry x:Key="Station.heart">M12 21 3 12C-2 5 7-1 12 6c5-7 14-1 9 6Z</Geometry>
+    <Geometry x:Key="Station.build">M12 2L21 7V17L12 22L3 17V7ZM3 7L12 12L21 7M12 12V22M7.5 4.5L16.5 9.5</Geometry>
+    <Geometry x:Key="Station.plan">M3 3h18v18H3ZM9 3v10h12M3 16h6M15 13v8</Geometry>
+    <SolidColorBrush x:Key="NavigationSurface" Color="#0A1722"/>
+    <SolidColorBrush x:Key="NavigationText" Color="#BED3E5"/>
+    <SolidColorBrush x:Key="NavigationActive" Color="#133346"/>
+    <SolidColorBrush x:Key="NavigationHover" Color="#10293B"/>
+    <Style x:Key="StationCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Panel}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="16,14"/>
+    </Style>
+    <Style x:Key="StationHeading" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontSize" Value="15"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+    <Style x:Key="StationNav" TargetType="Button">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{StaticResource NavigationText}"/>
+        <Setter Property="Padding" Value="13,6"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="MinHeight" Value="38"/>
+        <Setter Property="BorderThickness" Value="3,0,0,0"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Face" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+                        <DockPanel VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}">
+                            <Viewbox x:Name="Glyph" Width="18" Height="18" Stretch="Uniform" Margin="0,0,10,0">
+                                <Canvas Width="24" Height="24">
+                                    <Path Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.65" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                </Canvas>
+                            </Viewbox>
+                            <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                        </DockPanel>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="{x:Null}"><Setter TargetName="Glyph" Property="Visibility" Value="Collapsed"/></Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Face" Property="Background" Value="{StaticResource NavigationHover}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Background" Value="#20485D"/></Trigger>
+                        <Trigger Property="Selector.IsSelected" Value="True">
+                            <Setter TargetName="Face" Property="Background" Value="{StaticResource NavigationActive}"/>
+                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Face" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                            <Setter TargetName="Face" Property="Background" Value="#193E54"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="StationListItem" TargetType="ListBoxItem">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+         <Border x:Name="Row" BorderThickness="3,0,0,0" BorderBrush="Transparent" Background="Transparent" Padding="8,7">
+          <ContentPresenter/>
+         </Border>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{StaticResource NavigationHover}"/></Trigger>
+          <Trigger Property="IsSelected" Value="True">
+           <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+           <Setter TargetName="Row" Property="Background" Value="{StaticResource NavigationActive}"/>
+           <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+          </Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate></Setter.Value></Setter>
+       </Style>
+</ResourceDictionary>

@@ -13,12 +13,13 @@ internal sealed record TopoShip(byte[] Cells)
     internal static double MarkerScale(double zoom) =>
         double.IsFinite(zoom) && zoom > 0 ? 1 + Math.Clamp(Math.Log2(zoom), -2, 6) / 9 : 1;
 
-    internal static TopoShip Build(IEnumerable<(Vector3 Low, Vector3 High)> boxes)
+    internal static TopoShip Build(IEnumerable<(Vector3 Low, Vector3 High)> boxes,
+        IEnumerable<(Vector3 A,Vector3 B,Vector3 C)>? triangles=null)
     {
         byte[] mask = new byte[Bytes];
+        static int Cell(float x) => Math.Clamp((int)((x+.5f)*N),0,N-1);
         foreach (var (low,high) in boxes)
         {
-            int Cell(float x) => Math.Clamp((int)((x+.5f)*N),0,N-1);
             // Nudge faces inwards so two adjacent boxes share one boundary.
             var a = low + (high-low)*.001f;
             var b = high - (high-low)*.001f;
@@ -28,6 +29,22 @@ internal sealed record TopoShip(byte[] Cells)
             {
                 int bit = x+N*(y+N*z);
                 mask[bit/8] |= (byte)(1<<(bit%8));
+            }
+        }
+        // Sample faces at half-cell spacing. Filling their bounding boxes
+        // turns even a single diagonal pane into a solid rectangular block.
+        if(triangles!=null)
+        foreach(var (a,b,c) in triangles)
+        {
+            float length=MathF.Max(Vector3.Distance(a,b),MathF.Max(Vector3.Distance(a,c),Vector3.Distance(b,c)));
+            if(!float.IsFinite(length)) continue;
+            int steps=Math.Clamp((int)MathF.Ceiling(length*N*2),1,N*4);
+            for(int i=0;i<=steps;i++)
+            for(int j=0;j<=steps-i;j++)
+            {
+                Vector3 p=a+((b-a)*i+(c-a)*j)/steps;
+                int bit=Cell(p.X)+N*(Cell(p.Y)+N*Cell(p.Z));
+                mask[bit/8]|=(byte)(1<<(bit%8));
             }
         }
         return new(mask);

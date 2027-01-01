@@ -2,6 +2,29 @@ using System.Text.Json;
 
 namespace SE2VkbHosas;
 
+// Discrete cockpit commands shared by OCS bindings, macros and the game plugins.
+internal readonly record struct ShipControls(bool Toggle,bool On,bool Off,bool Gear,bool AutoLock)
+{
+    internal static readonly Dictionary<string,string> Labels=new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["ShipThrustersToggle"]="SHIP THRUSTERS TOGGLE ON/OFF",
+        ["ShipThrustersOn"]="SHIP THRUSTERS ON",
+        ["ShipThrustersOff"]="SHIP THRUSTERS OFF",
+        ["ToggleLandingGear"]="Toggle Landing Gear On/Off (Lock/Unlock)",
+        ["ToggleGearAutoLock"]="Toggle Landing Gear AutoLock On/Off"
+    };
+    internal static ShipControls Read(IReadOnlySet<string> pressed,IReadOnlySet<string> held)
+    {
+        bool Edge(string token)=>pressed.Contains(token) && !held.Contains(token);
+        return new(Edge("ShipThrustersToggle"),Edge("ShipThrustersOn"),Edge("ShipThrustersOff"),
+            Edge("ToggleLandingGear"),Edge("ToggleGearAutoLock"));
+    }
+    internal bool Engines=>On!=Off || Toggle && !On;
+    internal bool? Power(bool allEnabled)=>!Engines ? null : On || !Off && !allEnabled;
+    internal static bool? Lock(bool anyLocked,bool locked,bool ready)=>
+        anyLocked ? locked ? false : null : ready ? true : null;
+}
+
 internal static class NativeButton
 {
     // Unsuffixed GUIDs are existing positive bindings. A zero value can step
@@ -34,7 +57,7 @@ internal static class NativeButton
 // run in the desktop app. Each sequence uses a single clock and executor.
 internal sealed record CustomStep(string Action, int DelayMs, int[]? Keys = null)
 {
-    internal bool GameAction => NativeButton.Parse(Action, out _, out _) || Action is
+    internal bool GameAction => NativeButton.Parse(Action, out _, out _) || ShipControls.Labels.ContainsKey(Action) || Action is
         "Dampeners" or "ToggleSpeedLimit" or "Lights" or "ParkingBrake" or "Power" or "GridPowerOn" or
         "GridPowerOff" or "ExitSeat" or "Target" or "TobiiRecenter" or "TobiiToggle" or
         "ThirdPersonZoomIn" or "ThirdPersonZoomOut" or "MoveForward" or "MoveBack" or "StrafeLeft" or

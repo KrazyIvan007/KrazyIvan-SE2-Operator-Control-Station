@@ -35,6 +35,7 @@ internal static class Hooks
     private static readonly NativeActions nativeActions = new();
     private static readonly PressBindings pressBindings = new();
     private static readonly CustomRun gameMacro = new();
+    private static readonly FlightPanelInput? panelInput=FlightPanelInput.Open(Environment.ProcessId,true);
     private static readonly BoostShortcutSignal boostSignal = new();
     private static bool lastActive, lastBackgroundTracker;
     private static HashSet<string> previousPresses = new(StringComparer.OrdinalIgnoreCase);
@@ -87,6 +88,7 @@ internal static class Hooks
 
     private static void Seat(CockpitInputHandlerComponent __instance)
     {
+        panelInput?.Reset();
         gpsFlight.Reseat(observedBlock.GetValue(__instance) as CubeBlockComponent);
         cockpit = __instance;
         nextGridCheck = 0;
@@ -103,6 +105,7 @@ internal static class Hooks
     {
         if (ReferenceEquals(cockpit, __instance))
         {
+            panelInput?.Reset();
             gpsFlight.Leave(observedBlock.GetValue(__instance) as CubeBlockComponent,
                 () => actions["Dampeners"].Invoke(__instance, [true, ControlActivation.Start]));
             cockpit = null;
@@ -144,6 +147,12 @@ internal static class Hooks
         bool focused=active && !windows.Window.ShowCursor;
         if (focused && cockpit != null) RefreshVehicleMode(cockpit);
         var seat = cockpit;
+        // A click on the other monitor can focus OCS. Only admit that
+        // explicit panel action, never background keyboard or stick input.
+        string? panel=null;
+        if (Sessions.Client==null || active && windows.Window.ShowCursor)
+            panelInput?.Reset();
+        else panel=panelInput?.Poll(seat!=null,Environment.TickCount64);
         bool seatEnabled = seat != null && observedCockpit.GetValue(seat) is CockpitControllableComponent { IsEnabled: true };
         bool flightSeat = !rover && seatEnabled;
         var seatBlock = seat == null ? null : observedBlock.GetValue(seat) as CubeBlockComponent;
@@ -164,6 +173,7 @@ internal static class Hooks
             virtualKey => (GetAsyncKeyState(virtualKey) & 0x8000) != 0,Environment.TickCount64,350,
             active ? null : TrackerCamera.Toggle, reserveBoost, flightWasActive)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (panel!=null) triggered.Add(panel);
         if (settings.CustomActions.Count > 0)
         {
             if (!focused) gameMacro.Cancel();
@@ -178,9 +188,9 @@ internal static class Hooks
         }
         var edges=triggered.Except(previousPresses,StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         previousPresses=triggered;
-        TrackerCamera.Tick(settings,windows.WindowHandle,focused,backgroundTracker,cockpit != null,rover,edges);
-        var orbit=HatOrbit.Read(settings,devices,focused,cockpit!=null,triggered);
-        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,active,triggered,orbit,focused && cockpit == null));
+        TrackerCamera.Tick(settings,windows.WindowHandle,focused || panel is "TobiiToggle" or "TobiiRecenter",backgroundTracker,cockpit != null,rover,edges);
+        var orbit=HatOrbit.Read(settings,devices,focused,cockpit!=null,triggered,panel);
+        Main.Run(() => nativeActions.Update(inputProcessor,settings,devices,active,triggered,orbit,focused && cockpit == null,panel));
         if (settings.LogControls && windows.Window.IsActive)
         {
             foreach (var device in devices)
@@ -203,12 +213,15 @@ internal static class Hooks
             return;
         }
         var enabled = focused && seatEnabled;
-        var pressed = enabled ? new HashSet<string>(triggered,StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+        bool panelSeat=panel!=null && seatEnabled;
+        bool readDevices=enabled && (!panelSeat || armed);
+        var pressed = readDevices ? new HashSet<string>(triggered,StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase);
+        if (panelSeat) pressed.Add(panel!);
         Axes next = default;
-        if (enabled)
+        if (enabled || panelSeat)
         {
             float Axis(string axis, string positive, string negative)
-                => Math.Clamp(settings!.ReadAxis(axis, devices) + (pressed.Contains(positive) ? 1 : 0)
+                => Math.Clamp((readDevices ? settings!.ReadAxis(axis, devices) : 0) + (pressed.Contains(positive) ? 1 : 0)
                     - (pressed.Contains(negative) ? 1 : 0), -1, 1);
 
             var forward = Axis("Forward", "MoveForward", "MoveBack");
@@ -217,7 +230,8 @@ internal static class Hooks
                 : new Axes(Axis("Strafe", "StrafeRight", "StrafeLeft"), forward, Axis("Lift", "LiftUp", "LiftDown"),
                     Axis("Pitch", "PitchUp", "PitchDown"), Axis("Yaw", "YawRight", "YawLeft"), Axis("Roll", "RollRight", "RollLeft"));
             pressed.RemoveWhere(action => action.Equals("Power", StringComparison.OrdinalIgnoreCase) ||
-                !actions.ContainsKey(action) && !action.Equals("ToggleSpeedLimit",StringComparison.OrdinalIgnoreCase) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
+                !actions.ContainsKey(action) && !ShipControls.Labels.ContainsKey(action) &&
+                !action.Equals("ToggleSpeedLimit",StringComparison.OrdinalIgnoreCase) && !action.Equals("Boost", StringComparison.OrdinalIgnoreCase));
         }
         // Require centered sticks after seating, focus loss, or a menu. Treat already held switches as the baseline.
         if (!enabled)
@@ -225,13 +239,13 @@ internal static class Hooks
             armed = false;
             boostReady = false;
         }
-        else if (!armed && next == default)
+        else if (!armed && !panelSeat && next == default)
         {
             armed = true;
             held.Clear();
             held.UnionWith(pressed);
         }
-        if (!armed)
+        if (!armed && !panelSeat)
         {
             next = default;
             pressed.Clear();
@@ -252,11 +266,25 @@ internal static class Hooks
             boostMappings.Any(binding => settings.FindDevice(binding.Device, devices)?.State != null);
         if (!enabled || !boostInputAvailable) boostReady = false;
         else if (!triggered.Contains("Boost")) boostReady = true;
+        bool panelBoost=panel=="Boost" && flightSeat;
         BoostThrusters.Queue(seatBlock,
-            settings.EnableBoostThrusters, flightSeat && boostInputAvailable,
-            reserveBoost && armed && boostReady && pressed.Contains("Boost"), native);
+            settings.EnableBoostThrusters, flightSeat && (boostInputAvailable || panelBoost),
+            reserveBoost && (panelBoost || armed && boostReady && pressed.Contains("Boost")), native);
 
-        ApplyGridPower(seat, focused, triggered);
+        ApplyGridPower(seat, focused, triggered, panel);
+        var ship=ShipControls.Read(pressed,held);
+        if (seatBlock!=null && (ship.Engines || ship.Gear || ship.AutoLock))
+        {
+            long issued=Environment.TickCount64;
+            Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+            {
+                if (Environment.TickCount64-issued>500 || !ReferenceEquals(cockpit,seat) ||
+                    !ReferenceEquals(observedBlock.GetValue(seat),seatBlock) ||
+                    observedCockpit.GetValue(seat) is not CockpitControllableComponent { IsEnabled:true }) return;
+                try { ShipEquipment.Apply(seatBlock,ship); }
+                catch(Exception ex) { Log.Write($"Ship controls unavailable. {ex.Message}"); }
+            });
+        }
         foreach (var action in pressed.Except(held, StringComparer.OrdinalIgnoreCase).ToArray())
         {
             if (!ReferenceEquals(cockpit, seat))
@@ -289,11 +317,11 @@ internal static class Hooks
         held.UnionWith(pressed);
     }
 
-    private static void ApplyGridPower(CockpitInputHandlerComponent seat, bool focused, HashSet<string> triggered)
+    private static void ApplyGridPower(CockpitInputHandlerComponent seat, bool focused, HashSet<string> triggered,string? panel)
     {
         // The cockpit can stop accepting movement when the grid is powered down.
         // Keep the native power action available from the occupied seat.
-        if (!focused || !ReferenceEquals(cockpit, seat) ||
+        if ((!focused && panel is not ("GridPowerOn" or "GridPowerOff" or "Power")) || !ReferenceEquals(cockpit, seat) ||
             observedBlock.GetValue(seat) is not CubeBlockComponent block)
         {
             gridPowerArmed = false;
@@ -301,7 +329,7 @@ internal static class Hooks
             return;
         }
 
-        bool Edge(string action) => gridPowerArmed && triggered.Contains(action) && !heldGridPower.Contains(action);
+        bool Edge(string action) => (gridPowerArmed || panel==action) && triggered.Contains(action) && !heldGridPower.Contains(action);
         bool on = Edge("GridPowerOn");
         bool off = Edge("GridPowerOff");
         bool toggle = Edge("Power");

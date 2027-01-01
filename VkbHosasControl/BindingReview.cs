@@ -5,7 +5,7 @@ using System.Windows.Media;
 
 namespace VkbHosasControl;
 
-internal static class BindingReview
+internal static partial class BindingReview
 {
     private static string? ReadText(JsonObject row, string name) =>
         row[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
@@ -72,7 +72,7 @@ internal static class BindingReview
         var content = new DockPanel { Margin = new Thickness(18) };
         var heading = new TextBlock
         {
-            Text = "Actions assigned more than once in the current OCS profile. Multiple assignments can be intentional.",
+            Text = "Shared inputs across OCS and SE2. Check the action context before changing a shortcut. Native actions may also respond with extra modifiers.",
             Foreground = foreground, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
         };
         DockPanel.SetDock(heading, Dock.Top);
@@ -86,14 +86,14 @@ internal static class BindingReview
         content.Children.Add(close);
         content.Children.Add(new TextBox
         {
-            Text = Report(profile), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            Text = Review(profile), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Background = background, Foreground = foreground, Padding = new Thickness(10)
         });
         new Window
         {
             Title = "Review Bindings", Owner = owner, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false, Width = 560, Height = 420, MinWidth = 360, MinHeight = 250,
+            ShowInTaskbar = false, Width = 760, Height = 590, MinWidth = 360, MinHeight = 250,
             Background = background, Foreground = foreground, Content = content
         }.ShowDialog();
     }

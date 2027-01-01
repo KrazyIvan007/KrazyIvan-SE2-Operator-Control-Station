@@ -23,10 +23,13 @@ internal sealed record ControlPanelGroup(string Id, string Name, string[] ItemId
 internal sealed record ControlPanelFootprint(int MinX, int MinZ, int MaxX, int MaxZ, int MinY, int MaxY);
 internal sealed record ControlPanelReport(string GridId, string SeatId, ControlPanelItem[] Items,
     ControlPanelGroup[] Groups, string? LastCommandId, string? LastCommandError, ControlPanelFootprint[] Footprint,
-    ControlPanelToolbarAction[] ToolbarActions, string? RemoteToken = null, GridMotionReport? Motion = null);
+    ControlPanelToolbarAction[] ToolbarActions, string? RemoteToken = null, GridMotionReport? Motion = null, Ocs.Production.GasBlock[]? Gas = null);
 
 internal static class ControlPanelTelemetry
 {
+    private static readonly Guid Generator = new("d4dccb3f-2cce-4ce0-ab8d-381842a0b5c8");
+    private static readonly Guid OxygenTank = new("4ecfaced-4ce4-4c37-9f66-f43cd6f04a93");
+    private static readonly Guid HydrogenTank = new("fa4b36a2-d96c-44cd-bf75-fdf67289e400");
     private sealed record Command(string? CommandId, string? GridId, string? SeatId,
         string? Action, string? ItemId, string? GroupId, string? Name, string[]? ItemIds, string? Value, string[]? GroupIds,
         string? Expected, string? TargetId, string? RemoteToken = null);
@@ -153,11 +156,11 @@ internal static class ControlPanelTelemetry
                 {
                     try
                     {
-                        if (command.Action == "SetGridMotion")
+                        if (command.Action is "SetGridMotion" or "RememberGridMotion")
                         {
                             commandError = local
                                 ? GridMotionControl.Apply(serverGrid, seatId,
-                                    command.Expected, command.Value, command.TargetId, age)
+                                    command.Expected, command.Value, command.TargetId, age, command.Action=="RememberGridMotion")
                                 : "Remote grid conversion is unavailable.";
                         }
                         else
@@ -177,6 +180,7 @@ internal static class ControlPanelTelemetry
                 _lastReceipt = new(gridId, seatId, id, commandError);
             }
 
+            var gas = new List<Ocs.Production.GasBlock>();
             var items = new List<ControlPanelItem>(equipment.Count);
             foreach (var (itemId, block) in equipment)
             {
@@ -184,6 +188,16 @@ internal static class ControlPanelTelemetry
                 string type = definition.LocalizableBlockTypeDisplayName.EvaluateText();
                 string name = string.IsNullOrWhiteSpace(block.DisplayName.RawText) ? type : block.DisplayName.EvaluateText();
                 var cubeBlock = block.Entity.Get<CubeBlockComponent>();
+                var kind = definition.BlockKind?.Guid;
+                if (local && (kind == Generator || kind == OxygenTank || kind == HydrogenTank))
+                {
+                    int gridNumber = GridHelper.GetGridId(cubeBlock.Grid.Data);
+                    if (kind == Generator)
+                        gas.Add(new(itemId,"Generator",gridNumber,block.Working));
+                    else if (block.Entity.TryGet<ResourceContainerComponent>() is { } tank)
+                        gas.Add(new(itemId,kind == OxygenTank ? "O2" : "H2",gridNumber,block.Working,
+                            (double)tank.CurrentChargeValue,(double)tank.MaxChargeValue,tank.ResourceType.StorageUnits.ToString()));
+                }
                 var position = Project(cubeBlock.Grid, (Vector3D)cubeBlock.GetFirstOccupiedCell());
                 string? audioKey = access == null ? LocalAudio.Key(cubeBlock) : null;
                 items.Add(new(itemId, name, type, Icons.GetValue(definition, ReadIcon).Path,
@@ -201,7 +215,7 @@ internal static class ControlPanelTelemetry
             var receipt = _lastReceipt is { } handled && handled.GridId == gridId && handled.SeatId == seatId ? handled : null;
             return _report = new(gridId, seatId, items.ToArray(), groupRows.ToArray(), receipt?.Id, receipt?.Error,
                 footprint.ToArray(), ControlPanelToolbars.AvailableActions, remoteToken,
-                local ? GridMotionControl.Read(serverGrid, seatId) : null);
+                local ? GridMotionControl.Read(serverGrid, seatId) : null, local ? gas.ToArray() : null);
         }
         catch (Exception ex)
         {
@@ -240,7 +254,7 @@ internal static class ControlPanelTelemetry
         try
         {
             if (definition.UIData.Icon.TryGetFileHandle(out var file) &&
-                file.GetExtension().ToLowerInvariant() is ".png" or ".jpg" or ".jpeg")
+                file.GetExtension().ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".dds")
             {
                 var absolute = file.GetAbsolutePath();
                 if (File.Exists(absolute)) return new(absolute);

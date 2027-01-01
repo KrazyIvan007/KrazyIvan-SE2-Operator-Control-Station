@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
+using SE2VkbHosas;
 
 namespace VkbHosasControl;
 
@@ -106,6 +107,7 @@ internal static class GameActions
         ? action.Label : $"{action.Label} [{action.Id.ToString("N")[..8]}]";
     public static string Display(string value)
     {
+        if (ShipControls.Labels.TryGetValue(value,out var ship)) return ship;
         if (value.StartsWith("custom:",StringComparison.Ordinal)) return "Custom / " + value[7..];
         if (value=="TobiiRecenter") return "Head tracking · Recenter (Tobii / TrackIR)";
         if (value=="TobiiToggle") return "Head tracking · Toggle on/off (Tobii / TrackIR)";
@@ -133,7 +135,7 @@ internal static class GameActions
         "Toggle Grid Power Off" => "GridPowerOff",
         "Camera Distance: Zoom in (Alt + wheel up)" => "ThirdPersonZoomIn",
         "Camera Distance: Zoom out (Alt + wheel down)" => "ThirdPersonZoomOut",
-        _ => NativeToken(label)
+        _ => ShipControls.Labels.FirstOrDefault(pair=>pair.Value==label).Key ?? NativeToken(label)
     };
 }
 

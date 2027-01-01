@@ -26,6 +26,7 @@ internal static class BoostThrusters
 
     private sealed record Original(PowerableBlockComponent Block, ThrusterComponent Thruster, bool Enabled, float Override)
     {
+        public bool? ManualPower { get; set; }
         public ulong NextChangeFrame { get; set; }
     }
     private sealed record Reading(int X, int Y, int Z, string Direction, bool Engaged, float? Percent, float MaxThrust);
@@ -146,7 +147,7 @@ internal static class BoostThrusters
             var thrustDirection = block.BlockOrientation.TransformDirection(thruster.Definition.ThrustDirection);
             var facing = Base6Directions.Directions[(int)thrustDirection];
             float projected = Vector3.Dot(request.Direction, facing);
-            float amount = request.Held && block.Functional && projected > DirectionEpsilon
+            float amount = request.Held && original.ManualPower!=false && block.Functional && projected > DirectionEpsilon
                 ? Math.Clamp(projected, 0f, 1f)
                 : 0f;
             ApplyState(original, enabled: amount > 0f, amount);
@@ -205,6 +206,23 @@ internal static class BoostThrusters
         }
     }
 
+    // A reserved motor is normally off while idle. Count its armed state, not
+    // its instantaneous output, and honor a manual OFF even when Boost is held.
+    internal static bool ManualEnabled(PowerableBlockComponent block)=>
+        reserve.TryGetValue(block.Entity,out var item) ? item.ManualPower!=false :
+        restoring.TryGetValue(block.Entity,out var old) ? old.ManualPower ?? old.Enabled : block.Enabled;
+
+    internal static void SetManualPower(PowerableBlockComponent block,bool enabled)
+    {
+        if (reserve.TryGetValue(block.Entity,out var item))
+        {
+            item.ManualPower=enabled;
+            if (!enabled) ApplyState(item,false,0);
+        }
+        else if (restoring.TryGetValue(block.Entity,out var old)) old.ManualPower=enabled;
+        else if (block.Enabled!=enabled) block.Enabled=enabled;
+    }
+
     private static void RestoreReserves()
     {
         foreach (var (entity, original) in reserve) restoring[entity] = original;
@@ -216,7 +234,7 @@ internal static class BoostThrusters
     {
         if (restoring.Count == 0) return;
         foreach (var (entity, original) in restoring)
-            if (!Alive(entity) || ApplyState(original, original.Enabled, original.Override))
+            if (!Alive(entity) || ApplyState(original, original.ManualPower ?? original.Enabled, original.Override))
                 restoring.Remove(entity);
     }
 

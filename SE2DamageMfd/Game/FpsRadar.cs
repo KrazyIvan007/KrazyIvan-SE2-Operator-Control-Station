@@ -24,30 +24,78 @@ using Keen.VRage.Physics.Colliders;
 using Keen.VRage.Physics.Data;
 using Keen.VRage.Physics.Geometry;
 using SE2Core;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks.Wheels;
 
 namespace SE2DamageMfd.Game;
 
 internal static partial class Hooks
 {
-    private sealed record FpsBlock(string Category, GroundStaticPoint[] Corners, bool Mobile, bool Damaged);
-    private sealed record FpsConveyor(GroundStaticPoint Start, GroundStaticPoint End, double Radius, bool Isolated);
-    private sealed record ConveyorSegment(Vector3D Start, Vector3D End, double Radius, bool Isolated);
+    // Value-type wire vertices avoid allocating one object for every corner and triangle vertex.
+    private readonly record struct RadarVertex(double X,double Y,double Elevation);
+    private readonly record struct FpsBlock(string Category, RadarVertex[] Corners, bool Mobile, bool Damaged,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        RadarVertex[][]? Shape);
+    private sealed record FpsBody(string Category, Vector3D[] Corners, bool Mobile, bool Damaged, Vector3D[][]? Shape=null);
+    private sealed record FpsConveyor(GroundStaticPoint Start, GroundStaticPoint End, double Radius, bool Isolated,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string? Device=null);
+    private sealed record ConveyorSegment(Vector3D Start, Vector3D End, double Radius, bool Isolated, string? Device=null);
     private sealed record FpsGrid(WorldTransform Transform, (string Category, Vector3D Min, Vector3D Max, bool Damaged)[] Blocks,
         Vector3D[] AccessPoints, ConveyorSegment[] Conveyors, Vector3D[][] DetailedFaces, Vector3D[][] DamagedFaces,
-        (Vector3D Position, string Label)[] StoragePoints, bool Mobile);
+        (Vector3D Position, string Label)[] StoragePoints, bool Mobile, FpsBody[] Equipment);
     private sealed record FpsShape(Vector3D[][] Faces);
     private static readonly ConditionalWeakTable<IPhysicsCollider, FpsShape> FpsShapes = new();
     private static readonly FpsVolumeScan FpsVoxels = new();
     private static readonly FpsSurfaceScan FpsSurface = new();
     private static string FpsRadarPath => Path.Combine(Path.GetDirectoryName(Telemetry)!, "fps-radar.json");
+    // A single writer publishes only the current camera transform. Odd sequence means in progress.
+    private static System.IO.MemoryMappedFiles.MemoryMappedViewAccessor? poseView;
+    private static System.IO.MemoryMappedFiles.MemoryMappedFile? poseFile;
+    private static long poseSequence, poseRetry;
+    private static double nextPose;
+    private static void WritePose(WorldTransform pose,int range,bool seated,long now)
+    {
+        if(!OperatingSystem.IsWindows() || now<poseRetry)return;
+        try
+        {
+            if(poseView==null)
+            {
+                poseFile??=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateOrOpen(
+                    "SE2OCS.FpsPose.v1."+Environment.ProcessId,64);
+                poseView=poseFile.CreateViewAccessor(0,64);
+            }
+            var v=poseView;
+            var p=pose.Position;var q=pose.Orientation;
+            v.Write(0,++poseSequence);
+            Thread.MemoryBarrier();
+            v.Write(8,now);v.Write(16,p.X);v.Write(24,p.Y);v.Write(32,p.Z);
+            v.Write(40,(float)q.X);v.Write(44,(float)q.Y);v.Write(48,(float)q.Z);v.Write(52,(float)q.W);
+            v.Write(56,seated?-range:range);
+            Thread.MemoryBarrier();
+            v.Write(0,++poseSequence);
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or PlatformNotSupportedException or ArgumentException)
+        {
+            poseRetry=now+5000;
+            poseSequence+=poseSequence&1;
+        }
+    }
     private static double nextFpsFrame;
     private static long lastFpsRoom;
     private static int fpsWriting, fpsRange, fpsRate;
+    private static int fpsPayloadLimit=MaxStreamHz;
+    private static int PayloadLimit(long bytes,int previous)
+    {
+        // Limit repeated projection/encoding of large room scans, with hysteresis at each boundary.
+        if(bytes>=480*1024 || previous==10 && bytes>=380*1024) return 10;
+        if(bytes>=180*1024 || previous<=15 && bytes>=140*1024) return 15;
+        return MaxStreamHz;
+    }
     private static Entity? fpsCharacter;
     private sealed record FpsProjectileHit(Entity Character, Vector3D SourceDirection, long At);
     private static FpsProjectileHit? fpsProjectileHit;
     // Used only by the single frame writer.
-    private static (string Category, Vector3D[] Corners, bool Mobile, bool Damaged)[] mergedBlocks = [];
+    private static FpsBody[] mergedBlocks = [];
     private static Vector3D[] mergedAccessPoints = [];
     private static (Vector3D Position, string Label)[] mergedStoragePoints = [];
     private static ConveyorSegment[] conveyorRoutes = [];
@@ -83,7 +131,7 @@ internal static partial class Hooks
 
     private static bool FpsFrameDue(long now, int hertz)
     {
-        int rate = Math.Clamp(hertz, 5, MaxStreamHz);
+        int rate = Math.Clamp(hertz, 5, Volatile.Read(ref fpsPayloadLimit));
         if (rate == fpsRate && now < Math.Round(nextFpsFrame)) return false;
 
         // Keep fractional deadlines for rates such as 30 Hz. Skip missed frames after a stall.
@@ -100,7 +148,12 @@ internal static partial class Hooks
             if (fpsRange != 0) ResetFpsRadar();
             return;
         }
-        if (Volatile.Read(ref fpsWriting) != 0 || !FpsFrameDue(now, hertz)) return;
+        // Keep a fractional, high-resolution phase. A late pump must not shift
+        // every following deadline. Never enqueue catch-up work on the game thread.
+        double clockMs=System.Diagnostics.Stopwatch.GetTimestamp()*(1000d/System.Diagnostics.Stopwatch.Frequency);
+        bool motionDue=clockMs+.75>=nextPose;
+        bool scanDue=Volatile.Read(ref fpsWriting)==0 && FpsFrameDue(now,hertz);
+        if(!motionDue && !scanDue)return;
         var client = Sessions.Client;
         if (client == null)
         {
@@ -140,6 +193,13 @@ internal static partial class Hooks
             ResetFpsScans();
         }
         var pose = anchor.Data.GetWorldTransform();
+        if(motionDue)
+        {
+            double period=1000d/Math.Clamp(hertz,5,MaxStreamHz);
+            nextPose=(clockMs-nextPose>=period || nextPose>clockMs+period ? clockMs : nextPose)+period;
+            WritePose(pose,range,seat!=null,now);
+        }
+        if(!scanDue)return;
         var origin = pose.Position;
         var eye = seat == null ? CharacterComponent.GetEyePosition(anchor) : origin;
         var inverse = Quaternion.Inverse(pose.Orientation);
@@ -147,6 +207,23 @@ internal static partial class Hooks
         {
             var local = Vector3D.Transform(world - origin, inverse);
             return new(local.X, -local.Z, local.Y);
+        }
+        RadarVertex Vertex(Vector3D world)
+        {
+            var local=Vector3D.Transform(world-origin,inverse);
+            return new(Math.Round(local.X,4),Math.Round(-local.Z,4),Math.Round(local.Y,4));
+        }
+        RadarVertex[] ProjectFace(Vector3D[] face)
+        {
+            var points=new RadarVertex[face.Length];
+            for(int i=0;i<face.Length;i++) points[i]=Vertex(face[i]);
+            return points;
+        }
+        RadarVertex[][] Surfaces(Vector3D[][] faces)
+        {
+            var projected=new RadarVertex[faces.Length][];
+            for(int i=0;i<faces.Length;i++) projected[i]=ProjectFace(faces[i]);
+            return projected;
         }
         if (lastFpsRoom == 0 || now - lastFpsRoom >= 90)
         {
@@ -161,6 +238,31 @@ internal static partial class Hooks
         var surface = interior ? null : FpsSurface.Scan(origin, pose.Orientation, range, Project, scanFraction);
         if (interior) FpsSurface.Reset();
         var rooms = roomFrames;
+        var tires = new List<FpsBody>();
+        // Tire colliders live outside the block octree. Sample actual suspension and steering.
+        foreach(var wheel in (Sessions.Server ?? client).GetEntitiesOfType<DrivingWheelComponent>())
+        {
+            if(wheel.TryGet<WheelColliderComponent>() is not {} collider) continue;
+            var wt=wheel.Data.GetWorldTransform();
+            double radius=collider.WheelRadius;
+            if(!(radius>0 && radius<100) || (wt.Position-origin).LengthSquared()>(range+radius)*(range+radius))continue;
+            var center=Vector3D.Zero;
+            double half=radius*.36;
+            int axis=0;
+            if(wheel.Data.TryGet<BoundingBoxData>(out var bounds))
+            {
+                var ext=(Vector3D)(bounds.BoundingBox.Max-bounds.BoundingBox.Min)*.5;
+                double width=Math.Min(ext.X,Math.Min(ext.Y,ext.Z));
+                if(width>0 && width<radius)
+                {
+                    center=(Vector3D)(bounds.BoundingBox.Max+bounds.BoundingBox.Min)*.5;
+                    half=width;
+                    axis=ext.Y==width?1:ext.Z==width?2:0;
+                }
+            }
+            var size=new Vector3D(axis==0?half:radius,axis==1?half:radius,axis==2?half:radius);
+            tires.Add(new("Wheel"+axis,GroundStaticGrids.Corners(wt,center-size,center+size),true,false));
+        }
         bool seated = seat != null;
         // Sample the character on the simulation thread. Thrust is a translation
         // command, never inferred from world velocity, turning or moving decks.
@@ -211,7 +313,8 @@ internal static partial class Hooks
                     mergedBlocks = geometry.SelectMany(grid => grid.Blocks
                         .GroupBy(block => (block.Category, block.Damaged))
                         .SelectMany(category => DockingGeometry.Merge(category.Select(block => (block.Min, block.Max)).ToList())
-                            .Select(box => (category.Key.Category, GroundStaticGrids.Corners(grid.Transform, box.Min, box.Max), grid.Mobile, category.Key.Damaged))))
+                            .Select(box => new FpsBody(category.Key.Category, GroundStaticGrids.Corners(grid.Transform, box.Min, box.Max), grid.Mobile, category.Key.Damaged)))
+                        .Concat(grid.Equipment))
                         .ToArray();
                     mergedAccessPoints = geometry.SelectMany(grid => grid.AccessPoints).ToArray();
                     mergedStoragePoints = geometry.SelectMany(grid => grid.StoragePoints).ToArray();
@@ -220,14 +323,16 @@ internal static partial class Hooks
                     mobileFaces = geometry.Where(grid => grid.Mobile).SelectMany(grid => grid.DetailedFaces).ToArray();
                     damagedFaces = geometry.Where(grid => !grid.Mobile).SelectMany(grid => grid.DamagedFaces).ToArray();
                     damagedMobileFaces = geometry.Where(grid => grid.Mobile).SelectMany(grid => grid.DamagedFaces).ToArray();
-                    gridOcclusion = new FpsGridOcclusion(mergedBlocks.Select(block => block.Corners),
-                        [.. detailedFaces, .. mobileFaces, .. damagedFaces, .. damagedMobileFaces]);
+                    gridOcclusion = new FpsGridOcclusion(mergedBlocks.Where(b=>b.Shape==null).Select(block => block.Corners),
+                        [.. detailedFaces, .. mobileFaces, .. damagedFaces, .. damagedMobileFaces,
+                            ..mergedBlocks.SelectMany(b=>b.Shape ?? [])]);
                     mergedRooms = rooms;
                 }
                 if (!seated && gridOcclusion != null)
                     voxels = gridOcclusion.Visible(voxels, eye, origin, pose.Orientation);
-                var blocks = mergedBlocks.Where(block => WithinScan(block.Corners, origin, range)).Select(block =>
-                    new FpsBlock(block.Category, block.Corners.Select(Project).ToArray(), block.Mobile, block.Damaged)).ToArray();
+                var blocks = tires.Concat(mergedBlocks).Where(block => WithinScan(block.Corners, origin, range)).Select(block =>
+                    new FpsBlock(block.Category, ProjectFace(block.Corners), block.Mobile, block.Damaged,
+                        block.Shape==null ? null : Surfaces(block.Shape))).ToArray();
                 var accessPoints = mergedAccessPoints.Where(point => (point - origin).LengthSquared() <= range * range)
                     .Select(Project).ToArray();
                 var storagePoints = mergedStoragePoints.Where(point => (point.Position - origin).LengthSquared() <= Math.Min(range, 30) * Math.Min(range, 30))
@@ -235,15 +340,14 @@ internal static partial class Hooks
                 // RoomGeometry already checked each owning block. An elbow or a
                 // long run can intersect the scan with both ports outside it.
                 var conveyors = conveyorRoutes.Select(route =>
-                    new FpsConveyor(Project(route.Start), Project(route.End), route.Radius, route.Isolated)).ToArray();
-                GroundStaticPoint[][] Surfaces(Vector3D[][] faces) => faces
-                    // RoomGeometry has already range-tested the block bounds. A
-                    // triangle can span the scan even when all vertices lie outside.
-                    .Select(face => face.Select(Project).ToArray()).ToArray();
+                    new FpsConveyor(Project(route.Start), Project(route.End), route.Radius, route.Isolated, route.Device)).ToArray();
                 string destination = FpsRadarPath;
                 string temporary = destination + "." + Environment.ProcessId + ".tmp";
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(new
+                // Stream through the serializer's pooled buffer instead of creating a large byte[] per frame.
+                using(var output=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None,32768))
+                {
+                    JsonSerializer.Serialize(output,new
                 {
                     ProcessId = Environment.ProcessId, CapturedUtc = captured,
                     Range = range, Seated = seated, WalkingSpeed = walkingSpeed,
@@ -256,7 +360,9 @@ internal static partial class Hooks
 #endif
                     Pose = new { origin.X, origin.Y, origin.Z, Qx = pose.Orientation.X, Qy = pose.Orientation.Y,
                         Qz = pose.Orientation.Z, Qw = pose.Orientation.W }
-                }));
+                    });
+                    Volatile.Write(ref fpsPayloadLimit,PayloadLimit(output.Position,fpsPayloadLimit));
+                }
                 PublishMotionFile(temporary,destination);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
@@ -266,6 +372,12 @@ internal static partial class Hooks
 
     private static void ResetFpsRadar()
     {
+        Volatile.Write(ref fpsPayloadLimit,MaxStreamHz);
+        nextPose=0;
+        poseView?.Dispose();
+        poseView=null;
+        poseFile?.Dispose();
+        poseFile=null;
         fpsRange = 0;
         fpsCharacter = null;
         Volatile.Write(ref fpsProjectileHit, null);
@@ -346,6 +458,41 @@ internal static partial class Hooks
         AdvanceRooms(now);
     }
 
+    // Structural glass kind IDs in both editions. A cabinet named "Window" is not glass.
+    private static readonly HashSet<Guid> AngledPanes = [
+        new("a12ce318-3b23-49ea-9853-babf1a7a85f4"), new("7e5f9f0b-9c0f-47f9-8bca-95347666c619"),
+        new("1d089384-f52e-4be1-ae4e-957509f5a223"), new("d2ab652c-5a06-4fdd-b970-f54134acf167"),
+        new("a9a8d431-86e3-4c28-bbb7-3e5d11535a95"), new("355678a7-f674-492a-8fda-aa40a9d22deb"),
+        new("0fe6d22e-109e-4713-8d09-393951fe99d7"), new("e6d3ac4d-99a4-4c80-bd7f-1f1587dffab0"),
+        new("5ccbe099-140e-45cf-8f60-3ec87772290c"), new("aad5fbba-0149-4d1f-8f78-8dff428753e8"),
+        new("0cecf4d2-80fb-44c5-94fd-8e787d9436a4"), new("14215ff2-b16e-4f60-bcd2-ab74c8370cac"),
+        new("ff06169b-8b6f-4923-903d-d6559d88e8eb"), new("f19638da-16e1-40cd-8505-aa8cdef63bfa"),
+        new("97639361-f4db-40d7-ae09-153be7f0bd3c") ];
+    internal static bool IsAngledPane(CubeBlockComponent block) =>
+        block.Definition.BlockKind?.Guid is Guid kind && AngledPanes.Contains(kind);
+
+    private sealed record PaneScan(Guid Definition,Vector3D Min,Vector3D Max,Vector3D[][] Faces);
+    private static readonly ConditionalWeakTable<CubeBlockComponent,PaneScan> PaneScans=new();
+
+    // Keep measured grid-local vertices, never world-space points from an earlier ship pose.
+    // An unloaded/replaced block cannot supply another block's pane.
+    internal static Vector3D[][] PaneFaces(CubeBlockComponent block,Vector3D min,Vector3D max,
+        Func<Vector3D,Vector3D> local)
+    {
+        if(PaneScans.TryGetValue(block,out var old))
+        {
+            if(old.Definition==block.Definition.Guid && old.Min==min && old.Max==max) return old.Faces;
+            PaneScans.Remove(block);
+        }
+        var faces=ReadRadarBlockFaces(block,192,true);
+        foreach(var face in faces)
+            for(int i=0;i<face.Length;i++) face[i]=local(face[i]);
+        if(faces.Length!=0 && block.BuildProgress>=1f && faces.All(face=>face.All(p=>
+            (Vector3D.Min(Vector3D.Max(p,min),max)-p).LengthSquared()<.01)))
+            PaneScans.AddOrUpdate(block,new PaneScan(block.Definition.Guid,min,max,faces));
+        return faces;
+    }
+
     internal static Vector3D[][] ReadRadarBlockFaces(CubeBlockComponent block, int capacity, bool allowRead)
     {
         if (capacity <= 0 || block.Entity.TryGet<ModelComponent>() is not { Collider: { } collider } model) return [];
@@ -412,10 +559,10 @@ internal static partial class Hooks
     }
 
     private static ConveyorSegment[] ReadConveyorRoute(CubeBlockComponent block, WorldTransform grid,
-        Vector3D center, out bool isolated)
+        Vector3D center, out bool isolated, string? device=null, Vector3D min=default, Vector3D max=default)
     {
         var conveyor=block.Entity.TryGet<ConveyorComponent>();
-        isolated=IsolatedConveyor(conveyor);
+        isolated=device==null && IsolatedConveyor(conveyor);
         var model=conveyor?.Model ?? block.Entity.TryGet<ModelComponent>();
         if (model==null || !DefinitionManager.Instance.TryGetConfiguration<ConveyorSystemConfiguration>(out var config))
             return [];
@@ -431,7 +578,24 @@ internal static partial class Hooks
             double radius=Math.Clamp(Math.Max(dummy.Scale.X,Math.Max(dummy.Scale.Y,dummy.Scale.Z))*.36,.075,.45);
             ports.Add((point,radius));
         }
-        return ConveyorBranches(center,ports,isolated);
+        if(device==null) return ConveyorBranches(center,ports,isolated);
+        // Short inward sockets normal to the measured face. Never invent an
+        // internal through-route between separate inventories on a machine.
+        var sockets=new List<ConveyorSegment>(ports.Count);
+        foreach(var port in ports)
+        {
+            var p=port.Point;
+            var delta=p-center;
+            var edge=(max-min)*.5;
+            double x=Math.Abs(Math.Abs(delta.X)-edge.X),y=Math.Abs(Math.Abs(delta.Y)-edge.Y),
+                z=Math.Abs(Math.Abs(delta.Z)-edge.Z);
+            if(!double.IsFinite(delta.LengthSquared()) || Math.Min(x,Math.Min(y,z))>.12) continue;
+            Vector3D inward=x<=y && x<=z ? new(-Math.Sign(delta.X)*edge.X,0,0)
+                : y<=z ? new(0,-Math.Sign(delta.Y)*edge.Y,0) : new(0,0,-Math.Sign(delta.Z)*edge.Z);
+            double length=Math.Sqrt(inward.LengthSquared());
+            if(length>.001) sockets.Add(new(p,p+inward*Math.Min(.85,Math.Max(.18,port.Radius*2)/length),port.Radius,false,device));
+        }
+        return sockets.ToArray();
     }
 
     private static ConveyorSegment[] ConveyorBranches(Vector3D center,

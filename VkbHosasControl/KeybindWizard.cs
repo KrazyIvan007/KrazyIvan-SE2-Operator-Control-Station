@@ -110,7 +110,7 @@ public partial class MainWindow
         }
         string Caption(InputId? id) => id==null ? "Waiting for a control" : id.Kind=="Keyboard" ?
             "Keyboard · "+MfdBinding.KeyName(int.Parse(id.Value)) :
-            (Catalog.Slots.FirstOrDefault(s=>s.Id==id.Device)?.Label ?? id.Device)+" · "+id.Display;
+            Catalog.LabelFor(id.Device)+" · "+id.Display;
         void Options()
         {
             ResetReview();

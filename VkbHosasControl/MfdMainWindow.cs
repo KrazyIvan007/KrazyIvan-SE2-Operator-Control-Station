@@ -59,6 +59,7 @@ public partial class MainWindow
 
     private void LoadMfdProfile(MfdCoordinator mfd)
     {
+        mfd.CloseFlightPanel();
         mfdProfile = profile;
         mfd.Navigation.RadarProfile = Guid.TryParseExact(ReadLayoutString("MfdRadarProfileId"), "N", out var radarId)
             ? radarId.ToString("N") : Guid.NewGuid().ToString("N");
@@ -145,6 +146,10 @@ public partial class MainWindow
         var node = source.Data["DockingDirectory"] as JsonObject ?? viewNode?["Docking"] as JsonObject;
         if (node == null) return view;
         var directory = new DockingDirectory();
+        if(node["Disabled"] is JsonArray excluded)
+            foreach(var item in excluded)
+                if(item is JsonValue key && key.TryGetValue<string>(out var address) && !string.IsNullOrWhiteSpace(address))
+                    directory.Disabled.Add(address);
         if (node["Receivers"] is JsonObject receivers)
             foreach (var (address,alias) in receivers)
                 if (alias is JsonValue value && value.TryGetValue<string>(out var label) && !string.IsNullOrWhiteSpace(label))
@@ -289,17 +294,24 @@ public partial class MainWindow
         if(alertsEdited) profile.Data["MfdFlightAlerts"]=crew;
         profile.Data["MfdRadioFrequencies"] = JsonSerializer.SerializeToNode(mfd.Navigation.Frequencies);
         profile.Data["MfdGpsSectors"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsSectors);
-        profile.Data["MfdGpsHomes"] = JsonSerializer.SerializeToNode(mfd.Navigation.GpsHomes);
+        var homes = JsonSerializer.SerializeToNode(mfd.Navigation.GpsHomes);
+        bool homeEdited = !JsonNode.DeepEquals(profile.Data["MfdGpsHomes"],homes);
+        if (homeEdited) profile.Data["MfdGpsHomes"] = homes;
         bool gridEdited=CaptureGridPreferences(profile,mfd.GridView,mfd.LandingSettingsByGrid);
         profile.Data["EnableBoostThrusters"] = mfd.BoostPreferences.Enabled;
         profile.Data.Remove("BoostSpaceBrake");
         mfdLayoutPending = true;
         // Do not let continuous map/geometry updates postpone a safety setting.
-        if ((gridEdited || alertsEdited) && !Environment.GetCommandLineArgs().Contains("--check"))
+        if ((gridEdited || alertsEdited || homeEdited) && !Environment.GetCommandLineArgs().Contains("--check"))
         {
             FlushMfdLayout();
             if (!mfdLayoutPending) return;
         }
+        ScheduleMfdLayoutSave();
+    }
+
+    private void ScheduleMfdLayoutSave()
+    {
         if (mfdSaveTimer == null)
         {
             mfdSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
@@ -478,7 +490,7 @@ public partial class MainWindow
     private static void SaveLayout(Profile source, string path)
     {
         string[] fields = [
-            "MfdDisplays", "MfdDefaultDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName",
+            "FlightPanels", "MfdGridNames", "MfdDisplays", "MfdDefaultDisplays", "MfdSeatDisplays", "MfdLastSeat", "MfdLastSeatName",
             "MfdRadarPalette", "MfdRadarDiscoveryRate", "MfdRadarTrackingRate", "MfdTopoRadarRate", "MfdTopoViews", "MfdSideTabWidths",
             "MfdDefaultLandingRate", "MfdDisableWhenUnseated", "MfdLockedSeats", "MfdHiddenFlightGrids",
             "MfdAutopilotSpaceClearance", "MfdAutopilotSurfaceClearance", "MfdAutopilotPilotDistance", "MfdAutopilotEscapeSeconds", "MfdAutopilotMaxSpeed",
@@ -555,18 +567,21 @@ public partial class MainWindow
             new MfdBindingsPage(profile, ReadMfdControllerButtons, ShortcutsChanged, done));
         foreach (var (key, option) in coordinator.PageOptions)
             setup.AddPage(key, option.Title, done => WithShortcuts(key, option.Build(done)));
-        void Section(string title) => layout.Children.Add(new TextBlock
+        StackPanel Section(string title)
         {
-            Text = title, FontSize = 17, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 6)
-        });
-        Section("Displays");
+            var body=new StackPanel();
+            body.Children.Add(new TextBlock { Text=title, Style=(Style)FindResource("StationHeading") });
+            layout.Children.Add(new Border { Style=(Style)FindResource("StationCard"), Margin=new Thickness(0,8,0,4), Child=body });
+            return body;
+        }
+        var displays=Section("FLIGHT DISPLAYS");
         var toggleAll = new Button
         {
             MinWidth = 145, Margin = new Thickness(0, 0, 0, 9), HorizontalAlignment = HorizontalAlignment.Left,
             ToolTip = "Hide every open MFD, or show all four when none are open."
         };
         toggleAll.Click += (_, _) => coordinator.ToggleAll();
-        layout.Children.Add(toggleAll);
+        displays.Children.Add(toggleAll);
         var disableWhenUnseated = new CheckBox
         {
             Content = "Disable MFDs when not in a seat",
@@ -615,30 +630,29 @@ public partial class MainWindow
             (MfdPageButtonPosition.Right, "Right"),
             (MfdPageButtonPosition.BothSides, "Both sides")
         };
-        var checks = new (CheckBox Show, CheckBox Top, CheckBox Bezel, ComboBox Style, ComboBox PageButtons)[4];
+        var checks = new (CheckBox Show, CheckBox Top, ComboBox Style, ComboBox PageButtons)[4];
         bool refreshing = false;
         for (int i = 0; i < checks.Length; i++)
         {
             int index = i;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 5, 0, 5) };
-            var show = new CheckBox { Content = $"Show MFD {i + 1}", Foreground = Brushes.White, MinWidth = 133, VerticalAlignment = VerticalAlignment.Center };
-            var top = new CheckBox { Content = "Always on top", Foreground = Brushes.White, MinWidth = 130, VerticalAlignment = VerticalAlignment.Center };
+            var show = new CheckBox { Content = $"Show MFD {i + 1}", Foreground = Brushes.White, MinWidth = 113, VerticalAlignment = VerticalAlignment.Center };
+            var top = new CheckBox { Content = "Always on top", Foreground = Brushes.White, MinWidth = 123, VerticalAlignment = VerticalAlignment.Center };
             var opacity = new Slider { Minimum = 0.35, Maximum = 1, Width = 115, Value = coordinator.Settings[i].Opacity,
                 ToolTip = "Window opacity", VerticalAlignment = VerticalAlignment.Center };
             show.Click += (_, _) => coordinator.Show(index, show.IsChecked == true);
             top.Click += (_, _) => coordinator.Topmost(index, top.IsChecked == true);
             opacity.ValueChanged += (_, _) => coordinator.Opacity(index, opacity.Value);
-            var bezel = new CheckBox { Content = "Cockpit bezel", Foreground = Brushes.White,
-                Margin = new Thickness(16, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = "Uncheck for No Boundary, the original Flight MFD outline." };
             var style = new ComboBox { Width = 116, ToolTip = $"MFD {i + 1} bezel style" };
+            var bezel = new Label { Content = "Bezel", Target=style, Margin = new Thickness(16,0,8,0),
+                VerticalAlignment=VerticalAlignment.Center };
             foreach (var option in bezelStyles) style.Items.Add(option.Name);
             void ApplyBezel()
             {
                 if (refreshing || style.SelectedIndex < 0) return;
-                coordinator.SetBezel(index, bezel.IsChecked == true, bezelStyles[style.SelectedIndex].Style);
+                var choice=bezelStyles[style.SelectedIndex].Style;
+                coordinator.SetBezel(index,choice!=MfdBezelStyle.Borderless,choice);
             }
-            bezel.Click += (_, _) => ApplyBezel();
             style.SelectionChanged += (_, _) => ApplyBezel();
             var pageButtons = new ComboBox { Width = 97, ToolTip = $"MFD {i + 1} page button placement" };
             foreach (var option in positions) pageButtons.Items.Add(option.Name);
@@ -647,7 +661,7 @@ public partial class MainWindow
                 if (!refreshing && pageButtons.SelectedIndex >= 0)
                     coordinator.SetPageButtonPosition(index, positions[pageButtons.SelectedIndex].Position);
             };
-            checks[i] = (show, top, bezel, style, pageButtons);
+            checks[i] = (show, top, style, pageButtons);
             row.Children.Add(show);
             row.Children.Add(top);
             row.Children.Add(new TextBlock { Text = "Opacity", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
@@ -656,7 +670,7 @@ public partial class MainWindow
             row.Children.Add(style);
             row.Children.Add(new TextBlock { Text = "Page buttons", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 8, 0) });
             row.Children.Add(pageButtons);
-            layout.Children.Add(row);
+            displays.Children.Add(row);
         }
         void RefreshChecks()
         {
@@ -671,9 +685,7 @@ public partial class MainWindow
                 checks[i].Show.IsEnabled = !coordinator.FlightSetHidden;
                 checks[i].Top.IsChecked = coordinator.Settings[i].AlwaysOnTop;
                 var bezel = coordinator.Settings[i];
-                checks[i].Bezel.IsChecked = bezel.ShowBezel;
-                checks[i].Style.SelectedIndex = Math.Max(0, Array.FindIndex(bezelStyles, option => option.Style == bezel.BezelStyle));
-                checks[i].Style.IsEnabled = bezel.ShowBezel;
+                checks[i].Style.SelectedIndex = MfdBezel.Index(bezel.ShowBezel,bezel.BezelStyle);
                 checks[i].PageButtons.SelectedIndex = Math.Max(0, Array.FindIndex(positions, option => option.Position == bezel.PageButtonPosition));
             }
             refreshing = false;
@@ -685,19 +697,22 @@ public partial class MainWindow
             coordinator.Changed -= RefreshChecks;
             mfdSetup = null;
         };
-        Section("On-Foot Display");
-        var fps = new Button { Content = "Show FPS MFD", HorizontalAlignment = HorizontalAlignment.Left };
-        fps.Click += (_, _) => coordinator.ShowFpsMfd(this);
-        layout.Children.Add(fps);
-        Section("Seat Layouts");
-        layout.Children.Add(new TextBlock
+        var onFoot=Section("ON-FOOT DISPLAY");
+        var fps = new Button { Content = coordinator.FpsToggleLabel, HorizontalAlignment = HorizontalAlignment.Left };
+        void RefreshFpsButton()=>fps.Content=coordinator.FpsToggleLabel;
+        coordinator.FpsEnabledChanged+=RefreshFpsButton;
+        setup.Closed+=(_,_)=>coordinator.FpsEnabledChanged-=RefreshFpsButton;
+        fps.Click += (_, _) => coordinator.ToggleFpsMfd(this);
+        onFoot.Children.Add(fps);
+        var seats=Section("SEAT LAYOUTS");
+        seats.Children.Add(new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(currentMfdSeatName)
                 ? "No named seat selected. New seats inherit the profile default."
                 : $"Layout for {currentMfdSeatName}. New seats inherit the profile default.",
             TextWrapping = TextWrapping.Wrap
         });
-        layout.Children.Add(seatControls);
+        seats.Children.Add(seatControls);
         var saveDefault = new Button
         {
             Content = "Save Current Layout as New Seat Default",
@@ -714,8 +729,8 @@ public partial class MainWindow
             FlushMfdLayout();
             defaultStatus.Text = mfdLayoutPending ? "Could not save the default layout." : "Default layout saved for new seats.";
         };
-        layout.Children.Add(saveDefault);
-        layout.Children.Add(defaultStatus);
+        seats.Children.Add(saveDefault);
+        seats.Children.Add(defaultStatus);
         if (Environment.GetCommandLineArgs().Contains("--check"))
         {
             setup.ShowActivated = false;

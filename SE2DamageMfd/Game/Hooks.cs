@@ -60,6 +60,7 @@ internal static partial class Hooks
     private static long _nextSlowFrameWarning;
     private static long _nextCockpitWarning;
     private static bool _damageSampling;
+    private static long _nextHullScanNotice;
     private static (CubeGridComponent Grid, BlockOctreeComponent? Storage, string Id)? _landingSource;
     private static int _landingPublishing;
     private static double _nextRadarFrame, _nextLandingFrame, _nextRadarSample;
@@ -182,6 +183,7 @@ internal static partial class Hooks
             feature.Postfix(typeof(CockpitInputHandlerComponent), "Deactivate", typeof(Hooks), nameof(Leave));
         });
         DeclareFpsHitIndicator();
+        PlayerToolbars.DeclareSampler();
         NativeLcdImages.Declare();
         LocalAudio.Declare();
     }
@@ -212,6 +214,7 @@ internal static partial class Hooks
 #endif
         MediaFeed.Poll(now, NativeLcdImages.RefreshImages);
         PlayerToolbars.Tick(Telemetry, now);
+        PlayerToolbars.SampleInput(now);
         if (!OptionsFeed.Poll(now, ReadOptions))
         {
             _holdingDisplay = false;
@@ -492,6 +495,11 @@ internal static partial class Hooks
             // LCD-only demand does not write desktop frames or raise a low desktop file rate.
             if (!desktop || desktopHz < hz && now < Math.Round(_nextDesktopGround)) return;
             _nextDesktopGround = NextMotion(now,_nextDesktopGround,desktopHz);
+            // Retain the full cockpit scan in _lastTopo, but don't serialize
+            // an LCD-only docking mesh to every ordinary desktop Topo view.
+            if (sample.Docking is { } mesh && (_rates.GroundRadarDockingMeters<=0 ||
+                !mesh.Automatic && !_rates.GroundRadarManualDocking))
+                sample=sample with { Docking=null };
             var captured = DateTimeOffset.UtcNow;
             Volatile.Write(ref _groundRadarPublishing, 1);
             _ = Task.Run(() =>
@@ -644,6 +652,8 @@ internal static partial class Hooks
         ProjectRecipes.ReadOnce(worldId,Telemetry);
         try { CargoManager.Tick(worldId); }
         catch (Exception error) { Log.Write($"Cargo sorting: {error.Message}"); }
+        try { CockpitStreams.RefreshProductionDisplays(worldId); }
+        catch (Exception error) { Log.Write($"Grid production displays: {error.Message}"); }
         timing.Cargo = Stopwatch.GetElapsedTime(phaseStarted).TotalMilliseconds;
         phaseStarted = Stopwatch.GetTimestamp();
         var player = ReadPlayer(occupiedSeat, null, save);
@@ -741,7 +751,7 @@ internal static partial class Hooks
         Log.Write($"Cockpit display: {error.Message}");
     }
 
-    private static CubeBlockComponent? ReadOccupiedSeat()
+    internal static CubeBlockComponent? ReadOccupiedSeat()
     {
         var controller = Sessions.Client?.SessionComponents.TryGet<ClientPlayersSessionComponent>()?.LocalPlayerController;
         if (controller == null) return null;
@@ -836,6 +846,9 @@ internal static partial class Hooks
     {
         bool Wants(string page) => pages == null || pages.Contains(page);
         bool damage = Wants("Damage"), boost = Wants("Boost"), systemsPage = Wants("Systems");
+        bool bridge=seatOccupied && pages?.Contains("Bridge controls")==true;
+        bool bridgeResources=seatOccupied && pages?.Contains("Bridge resources")==true;
+        bool bridgeHull=seatOccupied && pages?.Contains("3D ship")==true;
         bool combat = Wants("Combat"), mining = Wants("Mining"), inventory = Wants("Cargo") || mining;
         bool ground = Wants("Ground Radar"), radarPage = Wants("Radar");
         bool lcdRadar = pages?.Contains("LCD Radar") == true;
@@ -849,6 +862,8 @@ internal static partial class Hooks
         _damageSampling = damage;
 
         var samples = new List<BlockSample>();
+        List<(int Index,CubeBlockComponent Block)>? glass = null;
+        List<BridgeFault>? faults=bridgeHull ? [] : null;
         bool scanIncomplete = false;
         var started = Stopwatch.GetTimestamp();
         var span = (damage || boost) && grid.Entity.TryGet<BlockOctreeComponent>() is { } blocks
@@ -857,11 +872,15 @@ internal static partial class Hooks
         {
             if ((i & 63) == 0 && (i >= 10000 || Stopwatch.GetElapsedTime(started).TotalMilliseconds > 5))
             {
-                if (!lcdRadar && pages?.Contains("LCD Landing") != true) return Tracker.Empty("Grid exceeds scan budget");
-                // A partial damage inventory cannot establish missing blocks.
-                // The seat, screen identities and Radar scan are still valid.
+                // Only the hull inventory ran out of time. Returning an empty
+                // grid here also drops the live seat and motion source for a
+                // second. Never feed a partial list to the damage tracker.
                 scanIncomplete = true;
-                damage = boost = false;
+                if (Environment.TickCount64 >= _nextHullScanNotice)
+                {
+                    _nextHullScanNotice = Environment.TickCount64 + 30000;
+                    Log.Write($"Hull scan deferred after {i} of {span.Length} blocks. Continuing ship telemetry.");
+                }
                 break;
             }
             if (span[i] is not { } block)
@@ -869,8 +888,44 @@ internal static partial class Hooks
 
             var box = block.AABB;
             string? name = block.HealthIntegrity < .995f ? block.Definition.LocalizableBlockTypeDisplayName.EvaluateText() : null;
+            if (name!=null && faults is { Count:<128 })
+                faults.Add(new(samples.Count,name,Math.Clamp(block.HealthIntegrity*100,0,100)));
+            if (damage && IsAngledPane(block)) (glass ??= []).Add((samples.Count,block));
             samples.Add(new BlockSample(new CellBox(box.Min.X, box.Min.Y, box.Min.Z,
                 box.Max.X, box.Max.Y, box.Max.Z), block.HealthIntegrity, name));
+        }
+
+        // Read cached local collider triangles outside the time-limited inventory pass.
+        if (!scanIncomplete && glass != null)
+        {
+            var gridPose = grid.Data.GetWorldTransform();
+            var inverse = Quaternion.Inverse(gridPose.Orientation);
+            Vector3D Local(Vector3D world) => Vector3D.Transform(world-gridPose.Position,inverse);
+            int remaining = 73728;
+            foreach (var (index,block) in glass)
+            {
+                if (remaining < 9) break;
+                var bounds = CubeGridCoords.GridToLocal(block.AABB);
+                var min = (Vector3D)bounds.Min;
+                var max = (Vector3D)bounds.Max;
+                var size = max-min;
+                if (size.X<=0 || size.Y<=0 || size.Z<=0) continue;
+                var faces = PaneFaces(block,min,max,Local);
+                if (faces.Length==0 || faces.Length*9>remaining) continue;
+                static int Axis(double v,double length) => (int)Math.Round(Math.Clamp(v/length,0,1)*1000);
+                var coords = new int[faces.Length*9];
+                int at=0;
+                foreach (var face in faces)
+                foreach (var vertex in face)
+                {
+                    var p=vertex-min;
+                    coords[at++]=Axis(p.X,size.X);
+                    coords[at++]=Axis(p.Y,size.Y);
+                    coords[at++]=Axis(p.Z,size.Z);
+                }
+                samples[index]=samples[index] with { Pane=coords };
+                remaining-=coords.Length;
+            }
         }
 
         float[]? thrust = null;
@@ -887,7 +942,7 @@ internal static partial class Hooks
             ? MechanicalGridScope.Collect(serverGrid) : [];
         var lcdBlocks = seatOccupied ? LcdBlockReadings.Create(pages) : null;
         var cargo = ReadCargo(serverBlocks, assembly, inventory, systemsPage || readPower, readPower, lcdBlocks, worldId,
-            out var systems, out var energy, out var power);
+            out var systems, out var energy, out var power,bridge,out var switches,out var oxygenLevel);
         RadarReport? radar = null;
         TargetReport? target = null;
         if ((radarPage || combat || ground) && seatOccupied)
@@ -907,8 +962,15 @@ internal static partial class Hooks
         }
         else if (radarPage || combat || ground)
             radar = ReadRadar(grid, cockpit, ContactTelemetry.LockedTarget(grid), out target, simulationGrid: serverBlocks);
+        // Reuse the seat pose and gravity calculation. Bridge needs no Topo map or radar sweep.
+        GroundFlight? bridgeFlight=null;
+        if (bridge && TryRadarPose(cockpit.Entity,out var pose))
+        {
+            double? altitude=radar?.AltitudeAgl ?? ReadAltitude(grid.Data,pose.Position,serverBlocks?.Entity.Data).Altitude;
+            bridgeFlight=ReadGroundFlight(grid,serverBlocks,pose.Orientation,altitude);
+        }
         var details = systemsPage || combat || mining ? DetailTelemetry.Capture(grid, serverBlocks, energy.Battery, energy.BatteryMax,
-            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl, systemsPage, combat, mining, lcdBlocks) : null;
+            energy.Hydrogen, energy.HydrogenMax, radar?.AltitudeAgl ?? bridgeFlight?.Altitude, systemsPage, combat, mining, lcdBlocks) : null;
         int id = GridHelper.GetGridId(grid.Data);
         string? gridId = GridKey(grid, worldId);
         if (seatOccupied && gridId != null)
@@ -917,13 +979,20 @@ internal static partial class Hooks
         var motion = LcdMotion(grid, serverBlocks, gridId, seatOccupied && pages?.Contains("LCD Motion") == true);
         var systemRows = systemsPage ? systems.Concat(ContactTelemetry.FlightStatus(grid, serverBlocks, cockpit)).ToArray() : [];
         string ship = grid.DisplayName.ToString();
-        var baseline = damage ? Tracker.Update(ship, samples, thrust, cargo, radar, systemRows)
-            : Tracker.Empty(scanIncomplete ? "Grid exceeds scan budget" : "") with
-                { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows,
-                    HullCells = boost ? Tracker.Hull(samples, false) : null };
+        var baseline = damage && !scanIncomplete ? Tracker.Update(ship, samples, thrust, cargo, radar, systemRows)
+            : Tracker.Empty("") with
+                { Ship = ship, Cargo = cargo, Radar = radar, Systems = systemRows, Thrust = thrust,
+                    HullScanIncomplete = scanIncomplete,
+                    HullCells = boost && !scanIncomplete ? Tracker.Hull(samples, false) : null };
+        var boostReport = boost ? BoostDisplayTelemetry.Read(Telemetry, id) : null;
         return baseline with
         {
             SpeedLimitEnabled = grid.Entity.TryGet<GridSpeedLimitComponent>()?.SpeedLimitEnabled,
+            BridgeFlight=bridgeFlight,BridgeControls=switches,BridgeFaults=scanIncomplete ? null : faults?.ToArray(),
+            BridgeOxygen=bridgeResources ? oxygenLevel : null,
+            // A speed dial alone must not enable contact discovery or radar tracking.
+            FlightSpeed = seatOccupied && pages?.Contains("Flight data")==true
+                ? radar?.SpeedMetersPerSecond ?? bridgeFlight?.Speed ?? ReadShipSpeed(grid,serverBlocks) : null,
             Details = details, GridId = gridId, SeatId = seatId, Target = target,
             TargetTelemetryAvailable = combat && ContactTelemetry.TargetAvailable(grid),
             Connected = Wants("Connected Grids") ? ConnectedTelemetry.Capture(serverGrid) : null,
@@ -935,7 +1004,7 @@ internal static partial class Hooks
                 ? "Grid Management requires access to the server simulation. Use the in-game terminal in this session."
                 : null,
             Radio = radio ? RadioTelemetry.Capture(serverGrid, cockpit) : null,
-            Boost = boost ? Tracker.WithBoostSilhouette(samples, BoostDisplayTelemetry.Read(Telemetry, id)) : null,
+            Boost = scanIncomplete ? boostReport : Tracker.WithBoostSilhouette(samples, boostReport),
             Seat = cockpit.Definition.LocalizableBlockTypeDisplayName.EvaluateText()
         };
     }
@@ -980,10 +1049,21 @@ internal static partial class Hooks
         return matching?.Entity.TryGet<BlockOctreeComponent>();
     }
 
+    internal static PowerStorage? ReadManagerStorage(BlockOctreeComponent blocks, CubeGridComponent grid, Guid world)
+    {
+        ReadCargo(blocks,MechanicalGridScope.Collect(grid),false,true,true,null,world,
+            out _,out _,out var power,false,out _,out _);
+        return power;
+    }
+
     private static CargoReport ReadCargo(BlockOctreeComponent? storage, CubeGridComponent[] assembly, bool inventoryRequested,
         bool systemsRequested, bool powerRequested, LcdBlockReadings? lcdBlocks, Guid worldId, out SystemStatus[] systems,
-        out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy, out PowerStorage? power)
+        out (double Battery, double BatteryMax, double Hydrogen, double HydrogenMax) energy, out PowerStorage? power,
+        bool bridge,out BridgeSwitches? switches,out double? oxygenLevel)
     {
+        oxygenLevel=null;
+        switches=null;
+        int gearCount=0,locked=0,auto=0,engines=0,enginesOn=0,lamps=0,lampsOn=0;
         systems = [new("Local systems", "Unavailable", null)];
         energy = default;
         power = null;
@@ -1000,7 +1080,7 @@ internal static partial class Hooks
         ResourceStorage batteryFlow = new(0, 0, 0, 0, null, null);
         ResourceStorage hydrogenFlow = batteryFlow, oxygenFlow = batteryFlow;
         var batteryNodes = new HashSet<DEntityContext>();
-        var resourceBlocks = new Dictionary<DEntityContext, (CubeGridComponent Grid, string Name, bool StoresResource)>();
+        var resourceBlocks = new Dictionary<DEntityContext, (CubeGridComponent Grid, string Name, bool StoresResource, CubeBlockComponent Block)>();
         int thrusters = 0, workingThrusters = 0, lights = 0, workingLights = 0;
         int doors = 0, openDoors = 0, movingDoors = 0;
         var electrical = Guid.Parse("bcded093-f5c0-4997-af3a-a6fbd853ad66");
@@ -1023,7 +1103,7 @@ internal static partial class Hooks
                 string? name = (block as FunctionalBlockComponent)?.DisplayName.EvaluateText();
                 resourceBlocks[block.Data] = (block.Grid,
                     string.IsNullOrWhiteSpace(name) ? block.Definition.LocalizableBlockTypeDisplayName.EvaluateText() : name,
-                    false);
+                    false, block);
             }
 
             lcdBlocks?.Equipment(block, onSeatedGrid);
@@ -1039,6 +1119,12 @@ internal static partial class Hooks
                     thruster = true;
                 if (component is LightComponent)
                     light = true;
+                if (bridge && onSeatedGrid && component is MagneticBlockComponent leg)
+                {
+                    gearCount++;
+                    if (leg.IsLocked) locked++;
+                    if (leg.AutoLock) auto++;
+                }
                 if (lcdBlocks != null)
                 {
                     if (component is ConnectorComponent connector)
@@ -1063,7 +1149,7 @@ internal static partial class Hooks
                     if (powerRequested)
                     {
                         var entry = resourceBlocks[block.Data];
-                        resourceBlocks[block.Data] = (entry.Grid, entry.Name, true);
+                        resourceBlocks[block.Data] = (entry.Grid, entry.Name, true, entry.Block);
                     }
                     if (store.ResourceType.Guid == electrical && IsBattery(block))
                     {
@@ -1128,6 +1214,12 @@ internal static partial class Hooks
                 containers.Add(new(block.Definition.LocalizableBlockTypeDisplayName.EvaluateText(),
                     $"{cell.X}, {cell.Y}, {cell.Z} / {++inventoryIndex}", current, max, items.ToArray(), kind, inTotals));
             }
+            if (bridge && onSeatedGrid && (thruster || light) &&
+                block.Entity.TryGet<PowerableBlockComponent>() is { } switchable)
+            {
+                if(thruster) { engines++; if(switchable.Enabled) enginesOn++; }
+                if(light) { lamps++; if(switchable.Enabled) lampsOn++; }
+            }
             if (thruster)
             {
                 thrusters++;
@@ -1151,7 +1243,28 @@ internal static partial class Hooks
         if (powerRequested)
         {
             var electricalBlocks = new HashSet<DEntityContext>();
-            var electricalPower = ConnectedTelemetry.ReadAssemblyElectricalPower(assembly, batteryNodes, batteryFlow.FlowUnit, electricalBlocks, lcdBlocks?.Consumers);
+            var flows = lcdBlocks?.Consumers ?? new Dictionary<DEntityContext,(double Input,double Output,double MaxIn,double MaxOut,bool Battery)>();
+            var electricalPower = ConnectedTelemetry.ReadAssemblyElectricalPower(assembly, batteryNodes, batteryFlow.FlowUnit, electricalBlocks, resourceBlocks.ContainsKey, flows);
+            var sources = new List<Ocs.Production.PowerSource>();
+            foreach (var (owner, entry) in resourceBlocks)
+            {
+                var flow = electricalPower == null ? default : flows.GetValueOrDefault(owner);
+                string? category = entry.Block.Definition.BlockKind?.Guid switch
+                {
+                    var g when g == BatteryKind => "Batteries",
+                    var g when g == SolarKind => "Solar Panels",
+                    var g when g == ReactorKind => "Reactors",
+                    var g when g == TurbineKind => "Wind Turbines",
+                    _ when flow.Battery => "Batteries",
+                    _ when flow.MaxOut > 0 || flow.Output > 0 => DefinitionKey(entry.Block).Contains("engine") ? "Engines" : "Other Sources",
+                    _ => null
+                };
+                if (category == null) continue;
+                var tank = category == "Batteries" ? entry.Block.Entity.TryGet<ResourceContainerComponent>() : null;
+                sources.Add(new(ControlPanelTelemetry.GetItemId(entry.Block.Entity),category,entry.Name,GridHelper.GetGridId(entry.Grid.Data),
+                    flow.Output,flow.Input,flow.MaxOut,tank == null ? 0 : (double)tank.CurrentChargeValue,
+                    tank == null ? 0 : (double)tank.MaxChargeValue));
+            }
             if (lcdBlocks?.Consumers is { } consumers && electricalPower != null)
             {
                 lcdBlocks.PowerRows(electricalPower.Unit,batteryFlow,battery);
@@ -1166,8 +1279,13 @@ internal static partial class Hooks
             hydrogenFlow with { Stored = fuel, Capacity = fuelMax },
             oxygenFlow with { Stored = oxygen, Capacity = oxygenMax },
             electricalPower, assembly.Select(grid => new GridPowerScope(GridHelper.GetGridId(grid.Data),
-                grid.DisplayName.EvaluateText(), byGrid[grid].Order(StringComparer.CurrentCultureIgnoreCase).ToArray())).ToArray());
+                grid.DisplayName.EvaluateText(), byGrid[grid].Order(StringComparer.CurrentCultureIgnoreCase).ToArray())).ToArray(), sources.ToArray());
         }
+        static string State(int count,int on,string yes="On",string no="Off") =>
+            count==0 ? "None fitted" : on==0 ? no : on==count ? yes : "Mixed";
+        if(bridge) switches=new(State(engines,enginesOn),State(lamps,lampsOn),
+            State(gearCount,locked,"Locked","Unlocked"),State(gearCount,auto));
+        if(oxygenMax>0 && double.IsFinite(oxygen/oxygenMax)) oxygenLevel=oxygen*100/oxygenMax;
         systems =
         [
             Stored("Battery", battery, batteryMax),
@@ -1198,7 +1316,12 @@ internal static partial class Hooks
         };
     }
 
-    private static bool IsBattery(CubeBlockComponent block) => DefinitionKey(block).Contains("battery");
+    private static readonly Guid BatteryKind = new("5743835c-a47e-4bfd-ac3c-c0f77a885586");
+    private static readonly Guid SolarKind = new("39139558-e634-4e8d-84b9-796eff712221");
+    private static readonly Guid ReactorKind = new("47df8385-d76d-4136-84eb-ec9108c5a09c");
+    private static readonly Guid TurbineKind = new("16284fd0-7737-431f-8bc5-e6b6034ad928");
+    private static bool IsBattery(CubeBlockComponent block) =>
+        block.Definition.BlockKind?.Guid == BatteryKind || DefinitionKey(block).Contains("battery");
 
     private static bool IsHydrogenTank(CubeBlockComponent block) => DefinitionKey(block).Contains("hydrogentank");
 

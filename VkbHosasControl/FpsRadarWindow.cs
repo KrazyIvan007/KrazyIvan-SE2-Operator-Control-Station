@@ -43,10 +43,13 @@ internal sealed partial class MfdCoordinator
         if (fpsSettings.Enabled ?? wasOpen) OpenFpsMfd(owner);
     }
 
-    internal void ShowFpsMfd(MainWindow owner)
+    internal event Action? FpsEnabledChanged;
+    internal string FpsToggleLabel=>fpsRadar!=null && fpsSettings.Enabled==true ? "Hide FPS MFD" : "Show FPS MFD";
+
+    private void UpdateFpsToggle()
     {
-        OpenFpsMfd(owner);
-        if (fpsRadar?.IsVisible == true) fpsRadar.Activate();
+        if(fpsToggle!=null) fpsToggle.Content=FpsToggleLabel;
+        FpsEnabledChanged?.Invoke();
     }
 
     internal void SetFpsEngineer(EngineerModel model) => fpsRadar?.SetEngineer(model);
@@ -62,7 +65,7 @@ internal sealed partial class MfdCoordinator
         // the reader, and the enabled flag keeps the next telemetry tick from reopening it.
         fpsSettings.Enabled = false;
         SaveFpsSettings();
-        if (fpsToggle != null) fpsToggle.Content = "Show FPS MFD";
+        UpdateFpsToggle();
         RefreshFpsRadar(null);
         WriteMotionOptions();
     }
@@ -74,7 +77,7 @@ internal sealed partial class MfdCoordinator
             if (fpsSettings.Enabled == true) return;
             fpsSettings.Enabled = true;
             SaveFpsSettings();
-            if (fpsToggle != null) fpsToggle.Content = "Close FPS MFD";
+            UpdateFpsToggle();
             Refresh();
             return;
         }
@@ -93,11 +96,11 @@ internal sealed partial class MfdCoordinator
                 fpsSettings.Enabled = false;
                 SaveFpsSettings();
             }
-            if (fpsToggle != null) fpsToggle.Content = "Show FPS MFD";
+            UpdateFpsToggle();
             if (fpsAvailability != null) fpsAvailability.Text = "Off";
             WriteMotionOptions();
         };
-        if (fpsToggle != null) fpsToggle.Content = "Close FPS MFD";
+        UpdateFpsToggle();
         Refresh();
     }
 
@@ -144,7 +147,7 @@ internal sealed partial class MfdCoordinator
         controls.Children.Add(new Separator { Margin = new Thickness(0,12,0,12) });
         controls.Children.Add(new TextBlock { Text="On-foot display", FontSize=13, FontWeight=FontWeights.SemiBold,
             Foreground=(Brush)Application.Current.FindResource("Accent"), Margin=new Thickness(3,0,0,8) });
-        var show = new Button { Content = fpsRadar != null && fpsSettings.Enabled == true ? "Close FPS MFD" : "Show FPS MFD", MinHeight=38 };
+        var show = new Button { Content = FpsToggleLabel, MinHeight=38 };
         fpsToggle = show;
         show.Click += (_, _) =>
         {
@@ -241,29 +244,42 @@ internal sealed record FpsCamera(double Yaw, double Pitch, double Zoom = 1, View
 internal sealed partial class FpsRadarWindow : Window
 {
     private static readonly SolidColorBrush Shell = Paint(255, 14, 25, 35);
-    private static readonly string[] Equipment = ["Conveyors", "Assemblers", "Refineries", "Doors"];
+    private static readonly Dictionary<string,string> EquipmentPalette = new()
+    {
+        ["Conveyors"]="#39C6E4", ["Assemblers"]="#DA864C", ["Refineries"]="#BC81CF", ["Doors"]="#54BC89",
+        ["Cargo"]="#E5AB32", ["Hydrogen tanks"]="#4986FF", ["Oxygen tanks"]="#76FBE2",
+        ["Water tanks"]="#A2CEFF", ["Tanks"]="#739BB9", ["Connectors"]="#FD83C4",
+        ["Ejectors"]="#FA977C", ["Collectors"]="#FFCDA1", ["Gas generators"]="#B0ED4A",
+        ["Oxygen farms"]="#79C15B", ["Hydrogen engines"]="#8879FF", ["Fuel thrusters"]="#B0AEFF",
+        ["Reactors"]="#64F678", ["Smelters"]="#F06D34", ["Fabricators"]="#DB60BB",
+        ["Gearforges"]="#FAAF94", ["Survival kits"]="#51E9AB", ["Water pumps"]="#357BC8",
+        ["Drills"]="#FBCC6B", ["Welders"]="#DCE8AC", ["Grinders"]="#C3617A", ["Weapons"]="#EA508B",
+        ["Rotors"]="#B1CA67", ["Hinges"]="#649FC0", ["Pistons"]="#CC94A1",
+        ["Other port devices"]="#E4EAF5"
+    };
+    private static readonly string[] Equipment = EquipmentPalette.Keys.ToArray();
     private static readonly Dictionary<string, string> DefaultColors = new()
     {
         // Keep the saved Grid blocks key for existing custom deck colors.
         ["Grid blocks"] = "#829FC2", ["Mobile grids"] = "#49B9A4",
         ["Voxels"] = "#637A8C", ["Storage markers"] = "#49DF85",
-        ["Conveyors"] = "#39C6E4", ["Assemblers"] = "#DA864C",
-        ["Refineries"] = "#BC81CF", ["Doors"] = "#54BC89",
         ["Disconnected conveyors"] = "#FF4D54",
         ["Damaged blocks"] = "#FFF591",
         ["Cargo access diamonds"] = "#FFE044", ["Facing indicator"] = "#84CEDD"
     };
+    static FpsRadarWindow()
+    {
+        foreach(var entry in EquipmentPalette) DefaultColors.Add(entry.Key,entry.Value);
+    }
     private readonly FpsSettings settings;
     private readonly MfdBezel bezel = new();
     private readonly Border screen = new();
 
     private void RefreshBezel()
     {
-        bool retro=settings.ShowBezel && settings.BezelStyle==MfdBezelStyle.RetroTerminal;
-        MinWidth=retro ? 400 : 350;
-        MinHeight=retro ? 300 : 260;
-        screen.Margin=new Thickness(!settings.ShowBezel ? 0 : retro ? MfdBezel.RetroDepth : MfdBezel.Depth);
-        bezel.Apply(settings.ShowBezel,settings.BezelStyle);
+        MinWidth=350;
+        MinHeight=260;
+        screen.Margin=bezel.Apply(settings.ShowBezel,settings.BezelStyle);
     }
     private readonly string path;
     private readonly DispatcherTimer timer = new();
@@ -296,7 +312,7 @@ internal sealed partial class FpsRadarWindow : Window
         ? (int)Math.Ceiling(fraction.Value * 5) : -1;
 
     internal bool Orbiting => canvas.IsMouseCaptured;
-    internal bool Streaming => IsVisible && WindowState != WindowState.Minimized && !Orbiting && TelemetryProcess.HasValue;
+    internal bool Streaming => (panelReader || IsVisible && WindowState != WindowState.Minimized) && !Orbiting && TelemetryProcess.HasValue;
 
     private readonly Action transparencyChanged;
     internal FpsRadarWindow(FpsSettings settings, string directory, Action save, Action demandChanged, Action rangeChanged, Action? transparencyChanged=null)
@@ -390,7 +406,7 @@ internal sealed partial class FpsRadarWindow : Window
             {
                 StartReader();
                 CompositionTarget.Rendering += Redraw;
-                Dispatcher.InvokeAsync(ReadFrame);
+                Dispatcher.InvokeAsync(ReadFrame, DispatcherPriority.Background);
             }
             else if (!Streaming) StopReader();
             demandChanged();
@@ -459,7 +475,7 @@ internal sealed partial class FpsRadarWindow : Window
         {
             Interlocked.Exchange(ref readQueued, 0);
             ReadFrame();
-        });
+        }, DispatcherPriority.Background);
     }
 
     internal void RestoreRange()
@@ -491,6 +507,7 @@ internal sealed partial class FpsRadarWindow : Window
                     DateTimeOffset.UtcNow - previous.CapturedUtc < TimeSpan.FromSeconds(2)) return;
                 readingFrame = true;
                 var current = await Task.Run(ReadSample);
+                await Dispatcher.Yield(DispatcherPriority.Background);
                 if (!Streaming || TelemetryProcess != process) return;
                 if (current != null && current.ProcessId == process && current.Range == settings.Range &&
                     !(settings.HideSeated && current.Seated) &&
@@ -508,7 +525,7 @@ internal sealed partial class FpsRadarWindow : Window
                 if (readAgain)
                 {
                     readAgain = false;
-                    _ = Dispatcher.InvokeAsync(ReadFrame);
+                    _ = Dispatcher.InvokeAsync(ReadFrame,DispatcherPriority.Background);
                 }
             }
         }
@@ -540,14 +557,15 @@ internal sealed partial class FpsRadarWindow : Window
         }
     }
 
+    internal double? MotionRate => RadarCanvas.MotionArrivals.Rate();
     internal ArrivalMeter Arrivals { get; } = new();
 
     private void Display(RadarSample? value)
     {
         if (value != null) Arrivals.Record(value.CapturedUtc.UtcTicks);
         sample = value;
-        canvas.SetFrame(value);
-        canvas.InvalidateVisual();
+        if (panelReader) return; // No standalone canvas to update in this reader.
+        canvas.AcceptFrame(value);
         status.Text = value == null ? "Waiting for FPS Radar telemetry" :
             value.Players is { Length: >0 } ? $"Nearby faction members · {value.Players.Length}" :
             value.Blocks.Length + value.Voxels.Length + (value.DetailedFaces?.Length ?? 0) + (value.MobileFaces?.Length ?? 0) +
@@ -559,18 +577,13 @@ internal sealed partial class FpsRadarWindow : Window
     {
         var body = new StackPanel { Margin = new Thickness(18) };
         var styles = new ComboBox { Width=160, ItemsSource=MfdBezel.Styles.Select(s=>s.Name).ToArray(),
-            SelectedIndex=Math.Max(0,Array.FindIndex(MfdBezel.Styles,s=>s.Style==settings.BezelStyle)),
-            IsEnabled=settings.ShowBezel, ToolTip="FPS Radar bezel style" };
-        var showBezel = Check("Cockpit bezel",settings.ShowBezel,enabled=>
-        {
-            settings.ShowBezel=styles.IsEnabled=enabled;
-            RefreshBezel();
-            save();
-        });
+            SelectedIndex=MfdBezel.Index(settings.ShowBezel,settings.BezelStyle), ToolTip="FPS Radar bezel style" };
+        var showBezel = new Label { Content="Bezel",Target=styles,VerticalAlignment=VerticalAlignment.Center };
         styles.SelectionChanged+=(_,_) =>
         {
             if (styles.SelectedIndex<0) return;
             settings.BezelStyle=MfdBezel.Styles[styles.SelectedIndex].Style;
+            settings.ShowBezel=settings.BezelStyle!=MfdBezelStyle.Borderless;
             RefreshBezel();
             save();
         };
@@ -611,6 +624,7 @@ internal sealed partial class FpsRadarWindow : Window
             Margin = new Thickness(0, 4, 0, 4)
         };
         body.Children.Add(rate);
+        body.Children.Add(new TextBlock { Text="The target controls player motion. Large grid scans refresh separately at 10 or 15 Hz to protect game performance.", TextWrapping=TextWrapping.Wrap,Foreground=Brushes.LightSteelBlue });
         var rateFeedback = Label("");
         rateFeedback.Foreground = Brushes.Salmon;
         body.Children.Add(rateFeedback);
@@ -628,23 +642,20 @@ internal sealed partial class FpsRadarWindow : Window
             save();
             demandChanged();
         };
-        foreach (var category in Equipment)
-        {
-            var check = Check(category, !settings.DisabledHighlights.Contains(category), enabled =>
-            {
-                if (enabled) settings.DisabledHighlights.Remove(category);
-                else settings.DisabledHighlights.Add(category);
-                canvas.InvalidateVisual();
-                save();
-            });
-            body.Children.Add(check);
-        }
         body.Children.Add(Label("Colors · choose a preset or enter #RRGGBB"));
-        foreach (var (name, fallback) in DefaultColors)
+        foreach (var (name, fallback) in DefaultColors.OrderBy(pair=>EquipmentPalette.ContainsKey(pair.Key)))
         {
+            if(name=="Conveyors")body.Children.Add(Label("Equipment · check a type to keep it visible through the grid"));
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
-            var label = Label(name == "Grid blocks" ? "Static grids" : name);
-            label.Width = 148;
+            FrameworkElement label = EquipmentPalette.ContainsKey(name)
+                ? Check(name,!settings.DisabledHighlights.Contains(name),enabled=>{
+                    if(enabled)settings.DisabledHighlights.Remove(name);
+                    else settings.DisabledHighlights.Add(name);
+                    canvas.InvalidateVisual();
+                    save();
+                }) : Label(name == "Grid blocks" ? "Static grids" : name);
+            label.Width = 178;
+            label.Margin = new Thickness(0,0,4,0);
             row.Children.Add(label);
             var swatch = new Border { Width = 24, Height = 18, Margin = new Thickness(0, 0, 8, 0) };
             row.Children.Add(swatch);
@@ -655,11 +666,10 @@ internal sealed partial class FpsRadarWindow : Window
             };
             row.Children.Add(value);
             var presets = new ComboBox { Width = 98, Margin = new Thickness(8, 0, 0, 0) };
-            foreach (string preset in new[] { fallback }.Concat(DefaultColors.Values).Append("#FFFFFF").Distinct())
-                presets.Items.Add(new ComboBoxItem { Content = preset });
+            presets.ItemsSource=new[] { fallback }.Concat(DefaultColors.Values).Append("#FFFFFF").Distinct().ToArray();
             presets.SelectionChanged += (_, _) =>
             {
-                if (presets.SelectedItem is ComboBoxItem { Content: string selected }) value.Text = selected;
+                if (presets.SelectedItem is string selected) value.Text = selected;
             };
             row.Children.Add(presets);
             swatch.Background = RadarColor(settings, name, 255);
@@ -714,8 +724,9 @@ internal sealed partial class FpsRadarWindow : Window
     }
 
     private sealed record RadarPoint(double X, double Y, double Elevation);
-    private sealed record RadarBlock(string Category, RadarPoint[] Corners, bool Mobile = false, bool Damaged = false);
-    private sealed record RadarConveyor(RadarPoint Start, RadarPoint End, double Radius, bool Isolated);
+    private sealed record RadarBlock(string Category, RadarPoint[] Corners, bool Mobile = false, bool Damaged = false,
+        RadarPoint[][]? Shape=null);
+    private sealed record RadarConveyor(RadarPoint Start, RadarPoint End, double Radius, bool Isolated, string? Device=null);
     private sealed record RadarSample(int ProcessId, DateTimeOffset CapturedUtc, int Range, bool Seated,
         RadarPoint[][] Voxels, RadarBlock[] Blocks, RadarPoint[]? AccessPoints = null, RadarConveyor[]? Conveyors = null,
         RadarPoint[][]? DetailedFaces = null, RadarPoint? IncomingFire = null, RadarStorage[]? StoragePoints = null,
@@ -749,7 +760,10 @@ internal sealed partial class FpsRadarWindow : Window
         private ScreenPoint Midpoint => new(ActualWidth/2,ActualHeight/2);
         private bool panning;
         private Dictionary<string, int[]> highlights = [];
-        private readonly ScanSurface surface = new();
+        private readonly ScanSurface stillSurface = new(), motionSurface = new();
+        private bool reduced;
+        private long heavyUntil, motionUntil;
+        private ScanSurface surface => reduced ? motionSurface : stillSurface;
         private Brush facingLight = null!, accessBright = null!, accessDim = null!,
             storageBright = null!, storageDim = null!;
         private Pen facingRim = null!;
@@ -761,9 +775,55 @@ internal sealed partial class FpsRadarWindow : Window
         private JetMode lastJet;
         private double renderMilliseconds;
         internal RadarSample? Frame { get; set; }
-        private bool hasDamage, lastPulse, hasIsolated;
+        private bool hasDamage, lastPulse, hasIsolated, lastMarkerPulse;
+        private bool MarkerPulse => (clock?.Invoke() ?? Environment.TickCount64) % 800 < 480;
         private bool DamagePhase => settings.ShowDamagedBlocks && hasDamage && (clock?.Invoke() ?? Environment.TickCount64) % 1200 < 600;
         internal FpsCamera Camera => new(yaw, pitch, zoom, pan);
+
+        // New timestamps alone don't change a stationary scene. Still accept
+        // every sample for freshness. Animation and manual camera changes keep
+        // their own redraw triggers, including damage and conveyor warnings.
+        private (int Transparency,bool Damage,ulong Highlights) drawnOptions;
+        internal void AcceptFrame(RadarSample? next)
+        {
+            ulong hidden=0;
+            for (int i=0;i<Equipment.Length;i++)
+                if (settings.DisabledHighlights.Contains(Equipment[i])) hidden |= 1UL<<i;
+            var options=(settings.EffectiveTransparency,settings.ShowDamagedBlocks,hidden);
+            bool redraw=options!=drawnOptions || blendFrom!=null || gaitDistance!=0 ||
+                Frame==null || next==null || !SameStationaryFrame(Frame,next);
+            drawnOptions=options;
+            SetFrame(next);
+            if (redraw) RequestFrame();
+        }
+
+        internal static bool SameStationaryFrame(RadarSample a,RadarSample b)
+        {
+            if (a.ProcessId!=b.ProcessId || a.Range!=b.Range || a.Seated!=b.Seated || a.Pose!=b.Pose ||
+                a.Jetpack || b.Jetpack || a.WalkingSpeed!=0 || b.WalkingSpeed!=0 ||
+                a.IncomingFire!=null || b.IncomingFire!=null || a.Players is {Length:>0} || b.Players is {Length:>0} ||
+                a.Blocks.Length!=b.Blocks.Length || !a.AccessPoints.AsSpan().SequenceEqual(b.AccessPoints) ||
+                !a.StoragePoints.AsSpan().SequenceEqual(b.StoragePoints) || !a.Conveyors.AsSpan().SequenceEqual(b.Conveyors)) return false;
+            for (int i=0;i<a.Blocks.Length;i++)
+            {
+                var x=a.Blocks[i]; var y=b.Blocks[i];
+                if (ReferenceEquals(x,y)) continue;
+                if (x.Category!=y.Category || x.Mobile!=y.Mobile || x.Damaged!=y.Damaged ||
+                    !x.Corners.AsSpan().SequenceEqual(y.Corners) || !SameFaces(x.Shape,y.Shape)) return false;
+            }
+            return SameFaces(a.Voxels,b.Voxels) && SameFaces(a.DetailedFaces,b.DetailedFaces) &&
+                SameFaces(a.MobileFaces,b.MobileFaces) && SameFaces(a.DamagedFaces,b.DamagedFaces) &&
+                SameFaces(a.DamagedMobileFaces,b.DamagedMobileFaces);
+
+            static bool SameFaces(RadarPoint[][]? first, RadarPoint[][]? second)
+            {
+                if (ReferenceEquals(first,second)) return true;
+                if (first==null || second==null || first.Length!=second.Length) return false;
+                for (int i=0;i<first.Length;i++)
+                    if (!first[i].AsSpan().SequenceEqual(second[i])) return false;
+                return true;
+            }
+        }
 
         internal void SetFrame(RadarSample? next)
         {
@@ -777,6 +837,8 @@ internal sealed partial class FpsRadarWindow : Window
         {
             // Start at the pose already on screen, even when a new packet arrives
             // halfway through the last interpolation. Never extrapolate lost scans.
+            if(next==null || next.ProcessId!=Frame?.ProcessId || next.Range!=Frame.Range || next.Seated!=Frame.Seated)
+                livePose=null;
             var start = DisplayPose(now);
             blendFrom = null;
             if (next?.Pose is { } target && Frame is { } old && start != null && start != target &&
@@ -787,9 +849,9 @@ internal sealed partial class FpsRadarWindow : Window
                 start.Rotation.LengthSquared() is > .8f and < 1.2f)
             {
                 blendFrom = start;
-                double interval = 1000d / settings.StreamRate;
-                blendMilliseconds = Math.Clamp((next.CapturedUtc - old.CapturedUtc).TotalMilliseconds,
-                    interval * .75, Math.Min(200, interval * 1.5));
+                // Large scans arrive at 10 or 15 Hz even when the requested rate is 60 Hz.
+                // Use capture time so camera motion and gait span the full scan interval.
+                blendMilliseconds = Math.Clamp((next.CapturedUtc - old.CapturedUtc).TotalMilliseconds, 12, 200);
             }
             UpdatePlayers(next, now);
             UpdateGait(next, now);
@@ -852,7 +914,7 @@ internal sealed partial class FpsRadarWindow : Window
         private static System.Numerics.Vector3 Delta(RadarPose a, RadarPose b) =>
             new((float)(a.X - b.X), (float)(a.Y - b.Y), (float)(a.Z - b.Z));
 
-        private RadarPose? DisplayPose(long now)
+        internal RadarPose? DisplayPose(long now)
         {
             if (Frame?.Pose is not { } target || blendFrom is not { } start) return Frame?.Pose;
             double amount = Stopwatch.GetElapsedTime(frameStart, now).TotalMilliseconds / blendMilliseconds;
@@ -866,26 +928,82 @@ internal sealed partial class FpsRadarWindow : Window
                 start.Z + (target.Z - start.Z) * amount, q.X, q.Y, q.Z, q.W);
         }
 
+        private RadarPose? livePose;
+        private static System.IO.MemoryMappedFiles.MemoryMappedViewAccessor? poseView;
+        private static int poseProcess;
+        private static long retryPose;
+        internal static ArrivalMeter MotionArrivals {get;}=new();
+        internal static RadarPose? ReadMotion(RadarSample frame)
+        {
+            if(frame.ProcessId<=0 || frame.Pose is not {} origin ||
+                (DateTimeOffset.UtcNow-frame.CapturedUtc).TotalMilliseconds>350)return null;
+            long now=Environment.TickCount64;
+            if(poseProcess!=frame.ProcessId)
+            {
+                poseProcess=frame.ProcessId;
+                poseView?.Dispose();poseView=null;retryPose=0;
+            }
+            if(now<retryPose)return null;
+            try
+            {
+                if(poseView==null)
+                {
+                    using var file=System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(
+                        "SE2OCS.FpsPose.v1."+poseProcess,System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read);
+                    poseView=file.CreateViewAccessor(0,64,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read);
+                }
+                var v=poseView;
+                long seq=v.ReadInt64(0);
+                if(seq==0 || (seq&1)!=0)return null;
+                Thread.MemoryBarrier();
+                if(now-v.ReadInt64(8) is < -5 or > 150 || v.ReadInt32(56)!=(frame.Seated?-frame.Range:frame.Range))return null;
+                var p=new RadarPose(v.ReadDouble(16),v.ReadDouble(24),v.ReadDouble(32),
+                    v.ReadSingle(40),v.ReadSingle(44),v.ReadSingle(48),v.ReadSingle(52));
+                Thread.MemoryBarrier();
+                if(seq!=v.ReadInt64(0) || !(p.Rotation.LengthSquared() is >.99f and <1.01f) ||
+                    !(Delta(p,origin).LengthSquared()<=frame.Range*frame.Range*.04))return null;
+                MotionArrivals.Record(seq);
+                return p;
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException)
+            {retryPose=now+1500;return null;}
+        }
+
         internal void RefreshAnimation()
         {
             if (Frame is not { } current || IsMouseCaptured) return;
-            bool moving = blendFrom != null || playerMoving;
-            bool settle = gaitDistance != 0 && Stopwatch.GetElapsedTime(frameStart).TotalMilliseconds >= 350;
-            bool markers = (current.StoragePoints?.Length ?? 0) > 0 || (current.AccessPoints?.Length ?? 0) > 0 ||
-                playerMarkersVisible || hasIsolated || current.IncomingFire != null;
-            int interval = moving ? (renderMilliseconds > 11 ? 30 : 14) : 85;
+            var latest=ReadMotion(current);
+            bool changed=latest!=livePose;
+            livePose=latest;
+            if(changed)motionUntil=Stopwatch.GetTimestamp()+Stopwatch.Frequency/4;
+            if(latest!=null)blendFrom=null;
+            bool moving = changed || blendFrom!=null || playerMoving || gaitDistance!=0 ||
+                (motionUntil>Stopwatch.GetTimestamp() && latest!=null);
+            bool settle = reduced && !moving && Stopwatch.GetTimestamp() >= motionUntil ||
+                gaitDistance != 0 && Stopwatch.GetElapsedTime(frameStart).TotalMilliseconds >= 350;
+            bool markers = playerMarkersVisible || current.IncomingFire != null ||
+                lastMarkerPulse!=MarkerPulse && (hasIsolated || current.StoragePoints is { Length:>0 } || current.AccessPoints is { Length:>0 });
+            // Follow fresh motion without dropping to a fixed 30 Hz at 11 ms.
+            // Leave time for input and other instruments on the dispatcher.
+            double interval = moving ? Math.Max(800d/settings.StreamRate,renderMilliseconds*1.22) : 85;
+            if(changed && latest!=null && renderMilliseconds<750d/settings.StreamRate)
+                interval=0;
             bool flying = current.Jetpack && !current.Seated && Stopwatch.GetElapsedTime(frameStart).TotalMilliseconds < 500;
             if (flying) interval = Math.Min(interval, 48);
             if (lastJet > JetMode.Hover && Flight(Stopwatch.GetTimestamp()) != lastJet) settle = true;
             if ((lastPulse!=DamagePhase || moving || markers || settle || flying) && Stopwatch.GetElapsedTime(lastRender).TotalMilliseconds >= interval)
-                InvalidateVisual();
+                RequestFrame();
         }
+
+        private readonly RadarRepaint repaint = new();
+        internal void RequestFrame() => repaint.Request(this);
 
         internal void RefreshColors()
         {
             highlights = Equipment.Append("Disconnected conveyors").ToDictionary(name => name,
                 name => ScanSurface.EquipmentColors(RadarColor(settings,name,255).Color));
-            surface.SetColors(RadarColor(settings, "Voxels", 255).Color, RadarColor(settings, "Grid blocks", 255).Color,
+            foreach (var layer in new[] { stillSurface, motionSurface })
+                layer.SetColors(RadarColor(settings, "Voxels", 255).Color, RadarColor(settings, "Grid blocks", 255).Color,
                 RadarColor(settings, "Mobile grids", 255).Color, RadarColor(settings, "Damaged blocks", 255).Color);
             facingLight = RadarColor(settings, "Facing indicator", 65);
             accessBright = RadarColor(settings, "Cargo access diamonds", 255);
@@ -1019,14 +1137,22 @@ internal sealed partial class FpsRadarWindow : Window
             double sy = Math.Sin(yaw), cy = Math.Cos(yaw), sp = Math.Sin(pitch), cp = Math.Cos(pitch);
             var positionOffset = System.Numerics.Vector3.Zero;
             var poseRotation = System.Numerics.Quaternion.Identity;
-            if (frame.Pose is { } current && DisplayPose(started) is { } displayed && blendFrom != null)
+            if (frame.Pose is { } current && (livePose ?? DisplayPose(started)) is { } displayed &&
+                (livePose!=null || blendFrom!=null))
             {
                 var inverse = System.Numerics.Quaternion.Inverse(displayed.Rotation);
                 positionOffset = System.Numerics.Vector3.Transform(Delta(current, displayed), inverse);
                 poseRotation = System.Numerics.Quaternion.Concatenate(current.Rotation, inverse);
             }
             if (bounds.Width < 1 || bounds.Height < 1) return;
-            surface.Begin(bounds, frame.Range);
+            // Reuse separate buffers so stopping never causes a large resize allocation.
+            // Keep markers and the engineer at full resolution even during expensive pans.
+            double budget=600d/settings.StreamRate;
+            if (renderMilliseconds > budget || reduced && renderMilliseconds > budget*.6)
+                heavyUntil = started + 2 * Stopwatch.Frequency;
+            if (livePose==null && blendFrom != null) motionUntil = started + Stopwatch.Frequency / 4;
+            reduced = started < motionUntil && started < heavyUntil;
+            surface.Begin(bounds, frame.Range, reduced ? (settings.StreamRate>=45 ? 96000 : 160000) : 540000);
             surface.Terrain(frame.Voxels, Scene, new System.Numerics.Vector3(
                 (float)(-sy * cp), (float)(-cy * cp), (float)sp));
             surface.SetGridTransparency(settings.EffectiveTransparency);
@@ -1044,9 +1170,10 @@ internal sealed partial class FpsRadarWindow : Window
                         Difference(face[1], face[0]), Difference(face[2], face[0]), mobile, false, warning);
                 }
             }
-            bool pulse = (clock?.Invoke() ?? Environment.TickCount64) % 800 < 480;
+            bool pulse = lastMarkerPulse = MarkerPulse;
             bool showPipes = !settings.DisabledHighlights.Contains("Conveyors");
             var corners = new (ScreenPoint Screen, double Depth)[8];
+            int faceBudget=reduced ? 6500 : 18000;
             foreach (var block in frame.Blocks)
             {
                 if (block.Corners.Length != 8) continue;
@@ -1056,10 +1183,35 @@ internal sealed partial class FpsRadarWindow : Window
                 int[]? tint = warning || (isolated && !showPipes) || settings.DisabledHighlights.Contains(block.Category)
                     ? null : highlights.GetValueOrDefault(block.Category);
                 byte opacity=(byte)(tint==null ? 0 : isolated ? (pulse ? 222 : 85) : 164);
+                if (block.Shape is { Length:>0 and <=192 } shape && shape.All(f=>f is {Length:3}))
+                {
+                    foreach (var face in shape)
+                        DrawGridFace(Scene(face[0]),Scene(face[1]),Scene(face[2]),Difference(face[1],face[0]),
+                            Difference(face[2],face[0]),block.Mobile,false,warning,tint,opacity);
+                    continue;
+                }
                 for (int i = 0; i < 8; i++) corners[i] = Scene(block.Corners[i]);
+                string shapeKey=block.Category switch {
+                    "Hydrogen tanks" or "Oxygen tanks" or "Water tanks"=>"Tanks",
+                    "Fabricators" or "Gearforges"=>"Assemblers","Smelters"=>"Refineries",
+                    "Fuel thrusters"=>"Thrusters",_=>block.Category
+                };
+                if (faceBudget>0 && EquipmentMesh.Models.TryGetValue(shapeKey,out var model) &&
+                    model.Faces.Length<=faceBudget && DrawMachine(model,block,warning,tint,opacity))
+                {
+                    faceBudget-=model.Faces.Length;
+                    continue;
+                }
                 foreach (var face in Faces)
                 {
                     var first = corners[face[0]];
+                    // A box face is planar. Reject its back side once before shading both triangles.
+                    // Near-plane crossings still need the per-triangle clipper.
+                    double near = -.9 * frame.Range;
+                    if (first.Depth >= near && corners[face[1]].Depth >= near &&
+                        corners[face[2]].Depth >= near && corners[face[3]].Depth >= near &&
+                        Vector.CrossProduct(corners[face[1]].Screen-first.Screen,corners[face[2]].Screen-first.Screen) < 0)
+                        continue;
                     var u = Difference(block.Corners[face[1]], block.Corners[face[0]]);
                     var v = Difference(block.Corners[face[2]], block.Corners[face[0]]);
                     DrawGridFace(first, corners[face[1]], corners[face[2]], u, v, block.Mobile, true, warning, tint, opacity);
@@ -1145,8 +1297,37 @@ internal sealed partial class FpsRadarWindow : Window
                 drawing.DrawGeometry(FireFlash, null, wedge);
             }
 
+            bool DrawMachine(EquipmentMesh model,RadarBlock block,bool warning,int[]? tint,byte opacity)
+            {
+                double left=double.MaxValue,top=double.MaxValue,right=double.MinValue,bottom=double.MinValue;
+                foreach(var corner in corners)
+                {
+                    left=Math.Min(left,corner.Screen.X); top=Math.Min(top,corner.Screen.Y);
+                    right=Math.Max(right,corner.Screen.X); bottom=Math.Max(bottom,corner.Screen.Y);
+                }
+                // Spend detail only on visible, readable machinery. Zooming in
+                // restores detail without asking SE2 for a higher scan rate.
+                if (right<0 || bottom<0 || left>bounds.Width || top>bounds.Height ||
+                    Math.Max(right-left,bottom-top)<13) return false;
+                var p=block.Corners;
+                var x=Difference(p[1],p[0]); var y=Difference(p[2],p[0]); var z=Difference(p[4],p[0]);
+                Span<System.Numerics.Vector3> local=stackalloc System.Numerics.Vector3[model.Vertices.Length];
+                Span<(ScreenPoint,double)> projected=stackalloc (ScreenPoint,double)[model.Vertices.Length];
+                for(int i=0;i<local.Length;i++)
+                {
+                    var point=model.Vertices[i];
+                    var delta=local[i]=x*point.X+y*point.Y+z*point.Z;
+                    projected[i]=SceneAt(p[0].X+delta.X,p[0].Y+delta.Y,p[0].Elevation+delta.Z);
+                }
+                foreach(var (a,b,c,shade) in model.Faces)
+                    DrawGridFace(projected[a],projected[b],projected[c],local[b]-local[a],local[c]-local[a],
+                        block.Mobile,false,warning,tint,opacity,shade);
+                return true;
+            }
+
             void DrawConveyor(RadarConveyor route)
             {
+                if(route.Device!=null && settings.DisabledHighlights.Contains(route.Device)) return;
                 var from=Scene(route.Start);
                 var to=Scene(route.End);
                 if (Math.Max(from.Depth,to.Depth)+route.Radius < -.9*frame.Range) return;
@@ -1154,7 +1335,7 @@ internal sealed partial class FpsRadarWindow : Window
                 // subpixel tubes without changing the position of either port.
                 double metersPerPixel=Math.Max(.1,1+Math.Max(from.Depth,to.Depth)/frame.Range)/scale;
                 double radius=Math.Max(route.Radius,metersPerPixel*1.15);
-                int segments=radius<metersPerPixel*2.5 ? 6 : 12;
+                int segments=reduced && radius<metersPerPixel*4 ? 4 : radius<metersPerPixel*2.5 ? 6 : 12;
                 var origin = ToVector(route.Start);
                 var target = ToVector(route.End);
                 var direction = target - origin;
@@ -1163,18 +1344,19 @@ internal sealed partial class FpsRadarWindow : Window
                 var reference = Math.Abs(direction.Z) < .9 ? System.Numerics.Vector3.UnitZ : System.Numerics.Vector3.UnitX;
                 var crossA = System.Numerics.Vector3.Normalize(System.Numerics.Vector3.Cross(direction, reference)) * (float)radius;
                 var crossB = System.Numerics.Vector3.Cross(direction, crossA);
-                var color=highlights[route.Isolated ? "Disconnected conveyors" : "Conveyors"];
+                var color=route.Device!=null && highlights.TryGetValue(route.Device,out var deviceColor)
+                    ? deviceColor : highlights[route.Isolated ? "Disconnected conveyors" : "Conveyors"];
                 byte opacity=(byte)(route.Isolated ? (pulse ? 222 : 85) : 184);
                 var previousOffset=crossA;
-                var first=Scene(ToPoint(origin+crossA));
-                var last=Scene(ToPoint(target+crossA));
+                var first=ProjectRing(origin+crossA);
+                var last=ProjectRing(target+crossA);
                 // Closed sides and two end caps, shaded and clipped just like machinery.
                 for (int i=1;i<=segments;i++)
                 {
                     double angle=i*Math.Tau/segments;
                     var offset=crossA*(float)Math.Cos(angle)+crossB*(float)Math.Sin(angle);
-                    var next=Scene(ToPoint(origin+offset));
-                    var tail=Scene(ToPoint(target+offset));
+                    var next=ProjectRing(origin+offset);
+                    var tail=ProjectRing(target+offset);
                     var tangent=offset-previousOffset;
                     DrawGridFace(first,next,last,tangent,direction,false,false,false,color,opacity);
                     DrawGridFace(last,next,tail,tangent,direction,false,false,false,color,opacity);
@@ -1187,7 +1369,7 @@ internal sealed partial class FpsRadarWindow : Window
 
                 static System.Numerics.Vector3 ToVector(RadarPoint point) =>
                     new((float)point.X, (float)point.Y, (float)point.Elevation);
-                static RadarPoint ToPoint(System.Numerics.Vector3 point) => new(point.X, point.Y, point.Z);
+                (ScreenPoint Screen, double Depth) ProjectRing(System.Numerics.Vector3 point) => SceneAt(point.X, point.Y, point.Z);
             }
 
             // Long merged decks can extend behind the camera. Clip at the same near plane
@@ -1195,7 +1377,7 @@ internal sealed partial class FpsRadarWindow : Window
             // bends a shared straight edge when two adjoining sections differ in length.
             void DrawGridFace((ScreenPoint Screen, double Depth) a, (ScreenPoint Screen, double Depth) b,
                 (ScreenPoint Screen, double Depth) c, System.Numerics.Vector3 u, System.Numerics.Vector3 v,
-                bool mobile, bool cull, bool warning,int[]? tint=null,byte opacity=0)
+                bool mobile, bool cull, bool warning,int[]? tint=null,byte opacity=0,float shade=1)
             {
                 double near = -.9 * frame.Range;
                 if (a.Depth >= near && b.Depth >= near && c.Depth >= near)
@@ -1228,7 +1410,7 @@ internal sealed partial class FpsRadarWindow : Window
                     (ScreenPoint Screen, double Depth) r)
                 {
                     if (!cull || Vector.CrossProduct(q.Screen-p.Screen,r.Screen-p.Screen)>0)
-                        surface.GridTriangle(p,q,r,u,v,mobile,warning,tint,opacity);
+                        surface.GridTriangle(p,q,r,u,v,mobile,warning,tint,opacity,shade);
                 }
             }
 
@@ -1245,9 +1427,11 @@ internal sealed partial class FpsRadarWindow : Window
                     center.Y - (elevation * cp + forward * sp) * scale * perspective), depth);
             }
 
-            (ScreenPoint Screen, double Depth) Scene(RadarPoint point)
+            (ScreenPoint Screen, double Depth) Scene(RadarPoint point)=>SceneAt(point.X,point.Y,point.Elevation);
+
+            (ScreenPoint Screen, double Depth) SceneAt(double x,double y,double elevation)
             {
-                var local = new System.Numerics.Vector3((float)point.X, (float)point.Elevation, (float)-point.Y);
+                var local = new System.Numerics.Vector3((float)x,(float)elevation,(float)-y);
                 var adjusted = System.Numerics.Vector3.Transform(local, poseRotation) + positionOffset;
                 return ProjectLocal(adjusted.X, -adjusted.Z, adjusted.Y);
             }

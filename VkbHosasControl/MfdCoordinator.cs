@@ -20,7 +20,7 @@ internal sealed partial class MfdCoordinator : IDisposable
     private readonly string telemetryPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "telemetry.json");
     private readonly string landingPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "landing.json");
     private readonly string groundRadarPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "ground-radar.json");
-    private static readonly bool IsSelfCheck = Environment.GetCommandLineArgs().Contains("--check");
+    internal static readonly bool IsSelfCheck = App.DeveloperSession || Environment.GetCommandLineArgs().Contains("--check");
     private readonly string motionOptionsPath = Path.Combine(Path.GetTempPath(), "SE2OperatorControlStation", "motion-options.json");
     internal int RadarDiscoveryRate { get; set; } = MfdStreamRate.DefaultHz;
     internal int RadarTrackingRate { get; set; } = MfdStreamRate.DefaultHz;
@@ -30,7 +30,7 @@ internal sealed partial class MfdCoordinator : IDisposable
     private void SaveTopoView(string grid, TopoOrbit angle, bool makeDefault)
     {
         TopoViews.Save(grid, angle, makeDefault);
-        foreach (var display in windows) display?.SyncTopoOrbit(grid, angle);
+        foreach (var display in Instruments) display?.SyncTopoOrbit(grid, angle);
         Changed?.Invoke();
     }
     internal int DefaultLandingRate { get; set; } = MfdStreamRate.DefaultHz;
@@ -41,7 +41,7 @@ internal sealed partial class MfdCoordinator : IDisposable
     {
         if (DockingViewRange == meters) return;
         DockingViewRange = meters;
-        foreach (var window in windows) window?.SetDockingViewRange(meters);
+        foreach (var window in Instruments) window?.SetDockingViewRange(meters);
         if (save) MotionSettingsChanged();
     }
 
@@ -53,7 +53,7 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     internal void PreviewDockingShipTransparency(int percent)
     {
-        foreach (var window in windows) window?.SetDockingShipTransparency(percent);
+        foreach (var window in Instruments) window?.SetDockingShipTransparency(percent);
     }
     internal int AutopilotSpaceClearance { get; set; } = 500;
     internal double AutopilotPilotDistance { get; set; } = 200;
@@ -68,7 +68,7 @@ internal sealed partial class MfdCoordinator : IDisposable
         {
             if (value is < 5 or > 300 || value == autopilotMaxSpeed) return;
             autopilotMaxSpeed = value;
-            foreach (var window in windows) window?.RefreshFlightSpeed(value);
+            foreach (var window in Instruments) window?.RefreshFlightSpeed(value);
             AutopilotSpeedChanged?.Invoke(value);
         }
     }
@@ -78,6 +78,7 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     internal string InterruptFlight(bool stop)
     {
+        foreach (var display in Instruments) display?.CancelPendingHome();
         // A delayed status packet must not block takeover, including the
         // interval between pressing Start and receiving the first flight report.
         int? process = connectedTelemetryProcess ?? lastLive?.ProcessId;
@@ -112,7 +113,7 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     internal MfdCoordinator()
     {
-        Navigation = new MfdNavigation(telemetryPath);
+        Navigation = new MfdNavigation(telemetryPath) { OwnsLegacyHome = playerHistory.OwnsHome };
         timer.Tick += (_, _) => Refresh();
         timer.Start();
         landingTimer.Tick += (_, _) => RefreshLanding();
@@ -309,42 +310,62 @@ internal sealed partial class MfdCoordinator : IDisposable
             if (!existing.IsVisible) existing.Show();
             return;
         }
-        var window = new MfdDisplayWindow(index + 1, Settings[index], () =>
+        var window = CreateInstrument(Settings[index], index);
+        ConfigureDisplay(index, window);
+    }
+
+    // Follow the first enabled Topo MFD, then its saved page if closed.
+    // Read the current profile on every demand/refresh, never copy it into panel settings.
+    private MfdDisplaySettings PanelTopoSource() =>
+        Settings.FirstOrDefault(s=>s.Enabled && s.Page=="Ground Radar") ??
+        Settings.FirstOrDefault(s=>s.Page=="Ground Radar") ??
+        Settings.FirstOrDefault(s=>s.Enabled) ?? Settings[0];
+
+    internal MfdDisplayWindow CreateInstrument(MfdDisplaySettings settings, int index, FlightPanelWindow? host=null)
+    {
+        var window = new MfdDisplayWindow(index + 1, settings, () =>
         {
-            if (windows[index] != null) MotionSettingsChanged();
-        }, () => Palette, Navigation, BoostPreferences, () => BoostPreferencesChanged?.Invoke(), PageOptions)
+            if (host != null ? host.Live : windows[index] != null) MotionSettingsChanged();
+        }, () => Palette, Navigation, BoostPreferences, () => BoostPreferencesChanged?.Invoke(), PageOptions, host)
         {
             TopoViews = TopoViews,
             SaveTopoView = SaveTopoView,
             InspectorChanged = () => Changed?.Invoke(),
             TopoRangeChanged = () =>
             {
-                foreach (var other in windows) other?.RefreshTopoRange();
+                foreach (var other in Instruments) other?.RefreshTopoRange();
                 MotionSettingsChanged();
             },
             LandingPreferences = LandingForGrid,
             AutopilotSpeedPreference = () => AutopilotMaxSpeed,
             SaveAutopilotSpeed = (sender,value) =>
             {
-                if (windows[index] != sender) return;
+                if (host != null ? !host.Live : windows[index] != sender) return;
                 AutopilotMaxSpeed = value;
                 MotionSettingsChanged();
             },
             FlightProcess = () => connectedTelemetryProcess,
             DockSettings = () => GridView.Docking,
-            ManageDock = () =>
-            {
-                OpenControlPanel(Application.Current.MainWindow);
-                controlPanel?.SelectDockingManager();
-            },
+            ManageDock = OpenDockingManager,
             FlightAlertsFor = grid => AlertsByGrid.GetValueOrDefault(grid) ?? new(),
             SavedCrewConfigs = () => AlertsByGrid,
             SaveFlightAlerts = (grid, alerts) => { AlertsByGrid[grid] = alerts; MotionSettingsChanged(); }
         };
+        // Dedicated Docking and Landing tiles keep their own fixed cameras.
+        if (host!=null && settings.Page=="Ground Radar" && !settings.TopoManualDocking)
+            window.PanelTopoSource=PanelTopoSource;
         // The window builds the initial page before its profile is attached.
         // Apply the profile even when the first report is already in gravity.
         window.RefreshTopoRange();
         window.RefreshFlightSpeed(AutopilotMaxSpeed);
+        window.SetDockingShipTransparency(DockingShipTransparency);
+        window.SetDockingViewRange(DockingViewRange);
+        window.DockingViewRangeChanged = meters => SetDockingViewRange(meters);
+        return window;
+    }
+
+    private void ConfigureDisplay(int index, MfdDisplayWindow window)
+    {
         string widthKey = $"{flightGrid ?? "default"}/{index + 1}";
         window.ConfigureSideWidth(SideTabWidths.GetValueOrDefault(widthKey), width =>
         {
@@ -353,9 +374,6 @@ internal sealed partial class MfdCoordinator : IDisposable
             else SideTabWidths.Remove(widthKey);
             Changed?.Invoke();
         });
-        window.SetDockingShipTransparency(DockingShipTransparency);
-        window.SetDockingViewRange(DockingViewRange);
-        window.DockingViewRangeChanged = meters => SetDockingViewRange(meters);
         windows[index] = window;
         window.MotionDemandChanged += WriteMotionOptions;
         window.Closed += (_, _) =>
@@ -416,7 +434,9 @@ internal sealed partial class MfdCoordinator : IDisposable
             }
         }
         RefreshFpsRadar(frame);
-        foreach (var window in windows)
+        panelConnection=status;
+        flightPanelWindow?.Receive(homeFrame, status);
+        foreach (var window in Instruments)
             if (window?.ActiveTelemetryPage != null) window.Refresh(frame, status);
         WriteMotionOptions();
         controlPanel?.Refresh(frame, status, connectedTelemetryProcess);
@@ -438,6 +458,7 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     private void WriteMotionOptions()
     {
+        SyncFlightRadar();
         // The screenshot runner also creates real coordinator windows. Its sample
         // pages, seat settings and shutdown must never reach a live game.
         if (IsSelfCheck) return;
@@ -462,7 +483,9 @@ internal sealed partial class MfdCoordinator : IDisposable
     // Only renderers request display feeds. Flight scans run on the ship.
     private string MotionOptionsJson(int processId, out bool motion, out bool terrain)
     {
-        var pages = windows.Select(window => window?.ActiveTelemetryPage).OfType<string>()
+        var displays = Instruments.ToArray();
+        var pages = displays.Select(window => window?.ActiveTelemetryPage).OfType<string>()
+            .Concat(flightPanelWindow?.ReadoutDemand ?? [])
             .Concat(controlPanel?.LcdPreviewPages ?? [])
             .Concat(liveStatus?.IsVisible==true && playerWindow is {WindowState:not WindowState.Minimized} ? new[]{"Player vitals"} : Array.Empty<string>())
             .Distinct().ToArray();
@@ -472,18 +495,19 @@ internal sealed partial class MfdCoordinator : IDisposable
         bool cockpitRadar = MfdDisplayWindow.String(streamReport,"RadarProfile") == Navigation.RadarProfile &&
             MfdDisplayWindow.GraphicScreens(streamReport) is { ValueKind: JsonValueKind.Array } lcds &&
             lcds.EnumerateArray().Any(lcd => Ocs.Lcd.LcdRadarView.IsGraphic(MfdDisplayWindow.String(lcd,"Page")));
-        int groundRadarMeters = windows.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
+        int groundRadarMeters = displays.Where(w => w?.ActiveTelemetryPage == "Ground Radar")
             .Select(w => w!.GroundRadarRangeMeters).DefaultIfEmpty(0).Max();
         motion = landing || radar;
         terrain = groundRadarMeters > 0;
-        bool fpsActive = fpsRadar is { Streaming: true } && fpsRadar.TelemetryProcess == processId;
+        bool fpsActive = fpsRadar is { Streaming: true } && fpsRadar.TelemetryProcess == processId ||
+            flightPanelWindow?.WantsFpsRadar==true && (IsSelfCheck || connectedTelemetryProcess==processId);
         var grid = activeLandingGrid;
         // A slow inventory scan can time out while the independent connector
         // feed is current. Keep passive preferences, never authorize thrust from held data.
         string displayGrid = grid ?? MfdDisplayWindow.String(homeFrame,"GridId");
         var settings = string.IsNullOrEmpty(displayGrid) ? null :
             LandingSettingsByGrid.GetValueOrDefault(displayGrid) ?? new LandingSettings { StreamRate = DefaultLandingRate };
-        int dockingRange = windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar" && window.TopoDockingRequested)
+        int dockingRange = displays.Any(window => window?.ActiveTelemetryPage == "Ground Radar" && window.TopoDockingRequested)
             ? DockingViewRange : 0;
         return JsonSerializer.Serialize(new
         {
@@ -516,14 +540,21 @@ internal sealed partial class MfdCoordinator : IDisposable
             GroundRadarKm = Math.Max(1, groundRadarMeters / 1000),
             GroundRadarMeters = groundRadarMeters,
             GroundRadarDockingMeters = dockingRange,
-            GroundRadarManualDocking = windows.Any(window => window?.ActiveTelemetryPage == "Ground Radar" &&
+            GroundRadarManualDocking = displays.Any(window => window?.ActiveTelemetryPage == "Ground Radar" &&
                 window.TopoManualDockingActive),
             AutopilotSpaceClearance,
             AutopilotSurfaceClearance, AutopilotPilotDistance,
             AutopilotEscapeSeconds,
             AutopilotMaxSpeed,
             AutopilotFaceTravel,
-            DockingReceivers = GridView.Docking.Receivers.Keys.ToArray(),
+            DockingReceivers = GridView.Docking.Receivers.Where(p=>!string.IsNullOrWhiteSpace(p.Value))
+                .Select(p=>p.Key).Except(GridView.Docking.Disabled).ToArray(),
+            DisabledPorts = GridView.Docking.Disabled.ToArray(),
+            SavedDockPairs = GridView.Docking.Routes.SelectMany(s=>s.Value.Where(r=>GridView.Docking.Enabled(s.Key,r))
+                .Select(r=>s.Key.Split('/')[0]+"/"+r.Pair.Ship+"→"+r.Pair.Station)).Distinct().ToArray(),
+            DockAngles = GridView.Docking.Routes.SelectMany(s=>s.Value.Where(r=>r.Pair.Twist.HasValue &&
+                GridView.Docking.Enabled(s.Key,r)).Select(r=>(Key:s.Key.Split('/')[0]+"/"+r.Pair.Ship+"→"+r.Pair.Station,
+                Angle:r.Pair.Twist!.Value))).DistinctBy(r=>r.Key).ToDictionary(r=>r.Key,r=>r.Angle),
             Pages = pages,
             RemotePanelVisible = controlPanel?.RemotePanelVisible == true,
             RemoteGridId = controlPanel?.RemoteGridId,
@@ -561,19 +592,23 @@ internal sealed partial class MfdCoordinator : IDisposable
     private FileSystemWatcher? shipWatcher;
     private long nextWatcherAttempt;
     private int shipReadQueued;
-    private bool readMotion, readTerrain, readingShip, readShipAgain;
+    private volatile bool readMotion, readTerrain;
+    private bool readingShip, readShipAgain;
+    private TopoSnapshotCache? topoCache;
 
     private void SetShipReader(bool motion, bool terrain)
     {
         readMotion = motion;
         readTerrain = terrain;
+        if (!motion) lastMotion=null;
+        if (terrain) topoCache ??= new();
+        else { lastTerrain=null; topoCache=null; }
         if (!motion && !terrain)
         {
             landingTimer.Stop();
             shipWatcher?.Dispose();
             shipWatcher = null;
             nextWatcherAttempt = 0;
-            lastMotion = lastTerrain = null;
             return;
         }
         if (landingTimer.IsEnabled && (shipWatcher != null || Environment.TickCount64 < nextWatcherAttempt)) return;
@@ -613,18 +648,43 @@ internal sealed partial class MfdCoordinator : IDisposable
 
     private void ShipFramePublished(object sender, FileSystemEventArgs args)
     {
+        // The same watcher sees both feeds, including landing assist used
+        // only by the flight controller. Ignore notifications we don't need.
+        if (string.Equals(args.FullPath,landingPath,StringComparison.OrdinalIgnoreCase) ? !readMotion : !readTerrain) return;
         if (Interlocked.Exchange(ref shipReadQueued, 1) != 0) return;
         landingTimer.Dispatcher.InvokeAsync(() =>
         {
             Interlocked.Exchange(ref shipReadQueued, 0);
             RefreshLanding();
-        });
+        }, DispatcherPriority.Background);
     }
 
     private sealed record ShipSample(string? Grid, DateTimeOffset Captured, JsonElement? Landing, JsonElement? Radar, DateTime Modified, int Process, long LandingStamp, GroundRadarView.Snapshot? Terrain, string? Seat);
 
-    private static ShipSample? ReadShipSample(string path, int process, bool terrain, ShipSample? prior)
+    // One worker owns this cache for the lifetime of a Topo subscription.
+    // Compare the complete JSON value, excluding the transport timestamp.
+    // Never retain a span into the rented file buffer.
+    private sealed class TopoSnapshotCache
     {
+        private byte[] bytes=[];
+        private int length;
+        private GroundRadarView.Snapshot? model;
+        internal GroundRadarView.Snapshot? Decode(JsonElement scan)
+        {
+            var raw=System.Runtime.InteropServices.JsonMarshal.GetRawUtf8Value(scan);
+            if (length>0 && raw.SequenceEqual(bytes.AsSpan(0,length))) return model;
+            var next=scan.Deserialize<GroundRadarView.Snapshot>();
+            if (raw.Length>8*1024*1024) { length=0; model=null; return next; }
+            if (bytes.Length<raw.Length) bytes=new byte[Math.Max(raw.Length,Math.Min(8*1024*1024,bytes.Length*2))];
+            raw.CopyTo(bytes);
+            length=raw.Length;
+            return model=next;
+        }
+    }
+
+    private static ShipSample? ReadShipSample(string path, int process, ShipSample? prior, TopoSnapshotCache? cache=null)
+    {
+        bool terrain=cache!=null;
         byte[]? buffer = null;
         try
         {
@@ -653,7 +713,7 @@ internal sealed partial class MfdCoordinator : IDisposable
                 terrain ? null : Value("Radar"), modified, process,
                 root.TryGetProperty("LandingMeasuredAt",out var time) && time.TryGetInt64(out long measured) ? measured :
                     Environment.TickCount64 - (long)(DateTimeOffset.UtcNow - captured).TotalMilliseconds,
-                terrain && root.TryGetProperty("GroundRadar",out var scan) ? scan.Deserialize<GroundRadarView.Snapshot>() : null,
+                cache!=null && root.TryGetProperty("GroundRadar",out var scan) ? cache.Decode(scan) : null,
                 root.TryGetProperty("SeatId",out var seat) ? seat.GetString() : null);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
@@ -671,9 +731,9 @@ internal sealed partial class MfdCoordinator : IDisposable
             age < (terrain ? 450 : 350);
     }
 
-    private static ShipSample? ReadTopoSample(string path, int process, ShipSample? prior)
+    private static ShipSample? ReadTopoSample(string path, int process, ShipSample? prior, TopoSnapshotCache cache)
     {
-        var primary = ReadShipSample(path, process, true, prior);
+        var primary = ReadShipSample(path, process, prior, cache);
         string alternate = TopoFrameFiles.Alternate(path);
         try
         {
@@ -681,7 +741,7 @@ internal sealed partial class MfdCoordinator : IDisposable
             // large scan on every frame after the primary becomes available.
             var modified = File.GetLastWriteTimeUtc(alternate);
             if (modified <= (primary?.Modified ?? DateTime.FromFileTimeUtc(0))) return primary;
-            return ReadShipSample(alternate, process, true, primary ?? prior) ?? primary;
+            return ReadShipSample(alternate, process, primary ?? prior, cache) ?? primary;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return primary; }
     }
@@ -699,19 +759,24 @@ internal sealed partial class MfdCoordinator : IDisposable
             var motion = lastMotion?.Process == process ? lastMotion : null;
             var terrain = lastTerrain?.Process == process ? lastTerrain : null;
             bool motionActive = readMotion, terrainActive = readTerrain;
+            var cache=topoCache;
             if (process is int pid)
             {
                 (motion, terrain) = await Task.Run(() => (
-                    motionActive ? ReadShipSample(landingPath, pid, false, motion) : null,
-                    terrainActive ? ReadTopoSample(groundRadarPath, pid, terrain) : null));
+                    motionActive ? ReadShipSample(landingPath, pid, motion) : null,
+                    cache!=null ? ReadTopoSample(groundRadarPath, pid, terrain,cache) : null));
+                // The default await continuation runs above input. Let clicks
+                // through before fanning a large scan out to every visible view.
+                await Dispatcher.Yield(DispatcherPriority.Background);
             }
             if (!landingTimer.IsEnabled || lastLive?.ProcessId != process) return;
             lastMotion = readMotion ? motion : null;
-            lastTerrain = readTerrain ? terrain : null;
+            if (cache!=topoCache) terrainActive=false;
+            lastTerrain = terrainActive ? terrain : null;
             if (lastTerrain?.Terrain != null) terrainArrivals.Record(lastTerrain.Captured.UtcTicks);
             if (lastMotion?.Landing != null) landingArrivals.Record(lastMotion.LandingStamp);
             if (lastMotion?.Radar != null) radarArrivals.Record(lastMotion.Captured.UtcTicks);
-            foreach (var window in windows)
+            foreach (var window in Instruments)
             {
                 switch (window?.ActiveTelemetryPage)
                 {
@@ -733,7 +798,7 @@ internal sealed partial class MfdCoordinator : IDisposable
             if (readShipAgain)
             {
                 readShipAgain = false;
-                if (landingTimer.IsEnabled) _ = landingTimer.Dispatcher.InvokeAsync(RefreshLanding);
+                if (landingTimer.IsEnabled) _ = landingTimer.Dispatcher.InvokeAsync(RefreshLanding,DispatcherPriority.Background);
             }
         }
     }
@@ -884,10 +949,15 @@ internal sealed partial class MfdCoordinator : IDisposable
         reopened.SetBezel(0, true, MfdBezelStyle.RetroTerminal);
         reopened.Show(0, false);
         reopened.Show(0, true);
-        if (reopened.Settings[0].BezelStyle != MfdBezelStyle.RetroTerminal ||
-            reopened.windows[0] is not { MinWidth: 400, MinHeight: 300 } retro)
-            throw new InvalidDataException("The deep Retro Terminal layout did not reopen correctly.");
-        retro.CapturePreview(screenshot + ".bezel-RetroTerminal.png");
+        if (MfdBezel.Resolve(true,reopened.Settings[0].BezelStyle)!=MfdBezelStyle.Vector ||
+            reopened.windows[0] is not { MinWidth: 340, MinHeight: 250 } migrated ||
+            MfdBezel.Resolve(false,MfdBezelStyle.Industrial)!=MfdBezelStyle.Borderless ||
+            MfdBezel.Resolve(true,MfdBezelStyle.FlightDeck)!=MfdBezelStyle.Bridge ||
+            MfdBezel.Resolve(true,MfdBezelStyle.Explorer)!=MfdBezelStyle.Bridge ||
+            MfdBezel.Resolve(true,MfdBezelStyle.Industrial)!=MfdBezelStyle.Vector ||
+            MfdBezel.Resolve(true,MfdBezelStyle.Avionics)!=MfdBezelStyle.Edge)
+            throw new InvalidDataException("Saved bezel styles were not mapped to the new frames.");
+        migrated.CapturePreview(screenshot + ".bezel-Vector.png");
         if (!reopened.Settings.Select(window => window.Page).SequenceEqual(new[] { "Damage", "Cargo", "Systems", "Radar" }) ||
             reopened.windows[1] is not { IsVisible: true, Topmost: true, Opacity: .75 } second ||
             Math.Abs(second.Width - savedWidth) > 1 || Math.Abs(second.Left - savedLeft!.Value) > 1 ||
@@ -981,22 +1051,30 @@ internal sealed partial class MfdCoordinator : IDisposable
         try
         {
             File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(frame));
-            var sample = ReadShipSample(path, pid, false, null);
+            var sample = ReadShipSample(path, pid, null);
             if (sample?.LandingStamp != stamp || sample.Seat != "seat" ||
                 sample.Landing?.GetProperty("Selected").GetProperty("Distance").GetDouble() != 3.78)
                 throw new InvalidDataException("Landing sample failed to round-trip.");
-            if (ReadShipSample(path, pid + 1, false, sample) != null)
+            if (ReadShipSample(path, pid + 1, sample) != null)
                 throw new InvalidDataException("Landing sample carried into a different game.");
             using var busy = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-            if (ReadShipSample(path,pid,false,sample) != sample ||
-                ReadShipSample(path,pid,false,sample with { Captured = frame.CapturedUtc.AddSeconds(-1) }) != null)
+            if (ReadShipSample(path,pid,sample) != sample ||
+                ReadShipSample(path,pid,sample with { Captured = frame.CapturedUtc.AddSeconds(-1) }) != null)
                 throw new InvalidDataException("A file conflict lost a current sample or retained an expired one.");
+            var cache=new TopoSnapshotCache();
+            JsonElement Scan(int x)=>JsonSerializer.SerializeToElement(
+                new GroundRadarView.Snapshot(null,0,100,[],[],x,0));
+            var stationary=cache.Decode(Scan(1));
+            if (stationary==null || !ReferenceEquals(stationary,cache.Decode(Scan(1))) ||
+                cache.Decode(Scan(2))?.ShipX!=2 || stationary.ShipX!=1)
+                throw new InvalidDataException("Topo snapshots must reuse identical data and refresh on movement.");
         }
         finally { File.Delete(path); }
     }
 
     public void Dispose()
     {
+        CloseFlightPanel();
         CloseNoteFeed();
         Navigation.History.Save();
         playerHistory.Save();

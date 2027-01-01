@@ -23,13 +23,13 @@ internal sealed class HardwareFeedbackTest : StackPanel
     [DllImport("xinput1_4.dll", ExactSpelling = true)]
     private static extern uint XInputSetState(uint index, ref Motors motors);
 
-    internal HardwareFeedbackTest(Window owner, Guid instance)
+    internal HardwareFeedbackTest(Window owner, Guid instance,bool directOnly=false)
     {
         Margin = new Thickness(0, 8, 0, 0);
         var row = new WrapPanel();
         var mode = new ComboBox { Width = 185 };
         if (instance != Guid.Empty) mode.Items.Add("DirectInput force feedback");
-        for (int i = 1; i <= 4; i++) mode.Items.Add($"XInput vibration — Slot {i}");
+        if(!directOnly)for (int i = 1; i <= 4; i++) mode.Items.Add($"XInput vibration — Slot {i}");
         mode.SelectedIndex = 0;
         var test = new Button { Content = "Test Feedback", Margin = new Thickness(6, 0, 0, 0) };
         var felt = new Button { Content = "Felt Pulse", IsEnabled = false };
@@ -42,6 +42,27 @@ internal sealed class HardwareFeedbackTest : StackPanel
         row.Children.Add(mode);
         row.Children.Add(test);
         Children.Add(row);
+        var actuators=new ComboBox { Margin=new Thickness(0,5,0,5),DisplayMemberPath="Name",SelectedValuePath="Offset" };
+        if(directOnly)
+        {
+            Children.Add(actuators);
+            test.IsEnabled=false;
+            try
+            {
+                using var di=new DirectInput();
+                using var device=new Joystick(di,instance);
+                var axes=device.GetObjects().Where(o=>o.MaximumForceFeedback>0).ToArray();
+                actuators.ItemsSource=axes;
+                if(axes.Length!=0 && device.GetEffects().Any(effect=>effect.Guid==EffectGuid.Sine))
+                {
+                    actuators.SelectedIndex=0;
+                    test.IsEnabled=true;
+                    status.Text="Choose a force axis. Test Feedback sends one brief pulse. Keep the controls clear. This does not enable in-game forces.";
+                }
+                else status.Text="This Windows device does not expose a force axis with a sine effect. Check the driver and SimAppPro mode.";
+            }
+            catch(SharpDX.SharpDXException ex){status.Text="Feedback unavailable. "+ex.Message;}
+        }
         Children.Add(status);
         var observations = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
         observations.Children.Add(felt);
@@ -107,7 +128,8 @@ internal sealed class HardwareFeedbackTest : StackPanel
                         Log(status.Text);
                         return;
                     }
-                    var axis = joystick.GetObjects().FirstOrDefault(item => item.MaximumForceFeedback > 0);
+                    var axis = joystick.GetObjects().FirstOrDefault(item => item.MaximumForceFeedback > 0 &&
+                        (!directOnly || Equals(actuators.SelectedValue,item.Offset)));
                     if (axis == null)
                     {
                         status.Text = "Windows did not report a force feedback axis for this device.";

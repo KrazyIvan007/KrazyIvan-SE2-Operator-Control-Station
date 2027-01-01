@@ -97,7 +97,7 @@ public partial class MainWindow
         public string Name => $"{Device.Info.ProductName.Trim()} · {Device.Info.InstanceGuid.ToString("N")[..8]}";
     }
 
-    private (Slot Slot, bool SaveProfile)? ShowCustomHardware(Window owner, Profile draft, int initialSlot, bool allowProfileSave)
+    private (Slot Slot, bool SaveProfile)? ShowCustomHardware(Window owner, Profile draft, Slot[] available, int initialSlot, bool allowProfileSave)
     {
         (Slot Slot, bool SaveProfile)? result = null;
         var body = new StackPanel { Margin = new Thickness(22) };
@@ -108,7 +108,7 @@ public partial class MainWindow
         };
         dialog.Content = body;
         body.Children.Add(new TextBlock { Text = "Choose a slot and the connected Windows controller.", TextWrapping = TextWrapping.Wrap });
-        var slots = new ComboBox { ItemsSource = Catalog.Slots, DisplayMemberPath = "Label", SelectedIndex = initialSlot,
+        var slots = new ComboBox { ItemsSource = available, DisplayMemberPath = "Label", SelectedIndex = initialSlot,
             Margin = new Thickness(0, 10, 0, 8) };
         var devices = new ComboBox { DisplayMemberPath = "Name", Margin = new Thickness(0, 0, 0, 8) };
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 5) };
@@ -166,7 +166,7 @@ public partial class MainWindow
         void Accept(Slot slot, CustomDetected device, CustomHardwareDevice layout, bool saveProfile = false)
         {
             if (!CustomHardwareDevice.Valid(layout)) throw new InvalidDataException("The custom device has invalid or duplicate inputs.");
-            if (Catalog.Slots.Any(other => other.Id != slot.Id &&
+            if (available.Any(other => other.Id != slot.Id &&
                 Guid.TryParse(draft.DeviceSelector(other.Id), out var selected) && selected == device.Device.Info.InstanceGuid))
                 throw new InvalidDataException("This Windows device is already paired with another slot. Unpair it there before moving it.");
             layout = layout with { Inputs = layout.Inputs.Select(row => row with { Input = row.Input with { Device = "" } }).ToArray() };

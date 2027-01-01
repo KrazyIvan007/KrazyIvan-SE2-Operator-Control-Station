@@ -7,7 +7,8 @@ namespace VkbHosasControl;
 
 internal sealed partial class GridControlPanelWindow
 {
-    private sealed record MotionReport(string Kind, string? Blocked, string? Token, string? Notice = null);
+    private sealed record MotionReport(string Kind, string? Blocked, string? Token, string? Notice = null,
+        string? SavedKind = null);
     private sealed record MotionChange(string Grid, string Seat, string Token, string From, string To);
 
     private readonly Border motionPanel = new()
@@ -32,6 +33,8 @@ internal sealed partial class GridControlPanelWindow
         Margin = new Thickness(8, 0, 0, 0), Visibility = Visibility.Collapsed
     };
     private readonly Button convertMotion = new();
+    private readonly Button rememberMotion = new() { Content="Remember type", Margin=new Thickness(0,0,6,0),
+        ToolTip="Save this grid’s current type in this world without converting or unlocking it." };
     private readonly Button confirmMotion = new() { Margin = new Thickness(0, 0, 6, 0) };
     private readonly Button cancelMotion = new() { Content = "Cancel" };
     private MotionChange? proposedMotion;
@@ -46,6 +49,7 @@ internal sealed partial class GridControlPanelWindow
             Margin = new Thickness(10, 0, 0, 0)
         };
         DockPanel.SetDock(actions, Dock.Right);
+        actions.Children.Add(rememberMotion);
         actions.Children.Add(convertMotion);
         actions.Children.Add(guestMotionNotice);
         actions.Children.Add(confirmMotion);
@@ -56,6 +60,11 @@ internal sealed partial class GridControlPanelWindow
         info.Children.Add(motionHint);
         row.Children.Add(info);
         motionPanel.Child = row;
+        rememberMotion.Click += (_,_) =>
+        {
+            if (MotionChoice() is { } choice)
+                Send("RememberGridMotion",value:choice.From,expected:choice.From,targetId:choice.Token);
+        };
         convertMotion.Click += (_, _) =>
         {
             proposedMotion = MotionChoice();
@@ -104,6 +113,7 @@ internal sealed partial class GridControlPanelWindow
             frame.TryGetProperty("SeatOccupied", out var occupied) && occupied.ValueKind == JsonValueKind.True &&
             (gridManagementUnavailable != null || report is not { Motion: not null });
         guestMotionNotice.Visibility = guest ? Visibility.Visible : Visibility.Collapsed;
+        rememberMotion.Visibility = Visibility.Collapsed;
         if (guest)
         {
             proposedMotion = null;
@@ -128,12 +138,13 @@ internal sealed partial class GridControlPanelWindow
         var choice = MotionChoice();
         if (proposedMotion != choice) proposedMotion = null;
         bool confirming = proposedMotion != null;
+        rememberMotion.Visibility = !confirming && choice != null && state.SavedKind != state.Kind
+            ? Visibility.Visible : Visibility.Collapsed;
         motionLabel.Text = $"Grid type  ·  {state.Kind}";
         motionHint.Text = state.Blocked ?? (confirming
-            ? state.Kind == "Ship" ? "Remember Station for this grid? OCS can restore it when the grid is stopped and clear."
-                : "Remember Ship and release this station? Check lift first in gravity."
-            : state.Notice ?? (state.Kind == "Ship" ? "OCS remembers this grid’s type in this save. Docked grids keep their own type."
-                : "OCS remembers this grid’s type. Check lift before releasing it in gravity."));
+            ? state.Kind == "Ship" ? "Convert to Station? OCS saves this choice automatically for this world."
+                : "Convert to Ship? Check lift first in gravity. OCS saves this choice automatically for this world."
+            : state.Notice ?? "Conversions apply only to this grid. Docked grids keep their type.");
         if (state.Blocked != null && state.Notice != null) motionHint.Text += " " + state.Notice;
         motionHint.Foreground = confirming ? Text : Muted;
         convertMotion.Content = state.Kind switch
@@ -153,8 +164,10 @@ internal sealed partial class GridControlPanelWindow
     {
         if (sentMotion is not { } sent || sent.Id != id) return "Control Panel updated in SE2.";
         sentMotion = null;
-        return current.Motion?.Kind == sent.To
-            ? $"SE2 confirmed conversion to {sent.To}."
-            : "SE2 did not retain the requested type. Check the grid and its terrain support.";
+        if (current.Motion?.Kind != sent.To)
+            return "SE2 did not retain the requested type. Check the grid and its terrain support.";
+        return current.Motion.SavedKind == sent.To
+            ? $"Converted to {sent.To} and saved for this world."
+            : $"SE2 confirmed conversion to {sent.To}.";
     }
 }

@@ -83,6 +83,33 @@ internal sealed partial class MfdDisplayWindow
         }
 
         var identity = GridIdentity(snapshot);
+        // Inventory quantities use the same units as the container rows, independent of bulk mass.
+        var totals = containers.SelectMany(c=>Items(Member(c,"Items")))
+            .GroupBy(item=>String(item,"Name").Trim(),StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group=>group.Key,StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var summary = new StackPanel { Margin=new Thickness(18,2,4,6) };
+        if (totals.Length==0) Add(summary,"No items reported",Muted,12);
+        foreach (var group in totals)
+        {
+            var line=new DockPanel { Margin=new Thickness(0,1,0,1) };
+            var count=Label($"{group.Sum(item=>Number(item,"Amount")):N2}",Accent,12);
+            count.Margin=new Thickness(10,0,0,0);
+            DockPanel.SetDock(count,Dock.Right);
+            line.Children.Add(count);
+            var itemName=Label(group.Key.Length==0 ? "Unnamed item" : group.Key,Ink,12);
+            itemName.TextWrapping=TextWrapping.Wrap;
+            line.Children.Add(itemName);
+            summary.Children.Add(line);
+        }
+        string scope=Bool(cargo,"Loading")==true ? "Partial totals" :
+            Bool(cargo,"Shared")==true ? "Accessible inventories" : "All inventories";
+        var totalRow=new Expander { Header=Label($"SHIP TOTALS  ·  {scope}",Accent,12),
+            Content=summary,IsExpanded=!settings.CargoTotalsCollapsed,Foreground=Ink,Margin=new Thickness(0,3,0,5) };
+        WindowChrome.SetIsHitTestVisibleInChrome(totalRow,true);
+        totalRow.Expanded+=(_,_)=>{ settings.CargoTotalsCollapsed=false; changed(); };
+        totalRow.Collapsed+=(_,_)=>{ settings.CargoTotalsCollapsed=true; changed(); };
+        body.Children.Add(totalRow);
+        Add(body,"CONTAINERS",Muted,11);
         var shown = 0;
         foreach (var container in containers)
         {
@@ -150,13 +177,27 @@ internal sealed partial class MfdDisplayWindow
             Add(body,"Estimate uses active-grid mass",Muted,11);
 
         var systems = Items(Member(snapshot,"Systems")).ToArray();
+        var levels=new System.Windows.Controls.Primitives.UniformGrid {Columns=2};
+        levels.SizeChanged+=(_,e)=>
+        {
+            if(e.WidthChanged) levels.Columns=e.NewSize.Width<330 ? 1 : 2;
+        };
         foreach (var status in systems)
         {
             var name = String(status,"Name");
-            Add(body,$"{name}  {String(status,"Detail")}",Ink);
-            if (OptionalNumber(status,"Percent") is { } percentage) AddBar(body,percentage);
-            if (name is "Battery" or "Hydrogen") Add(body,TimeToEmpty(Member(details,name)),Muted,12);
+            var detail=String(status,"Detail");
+            var percent=OptionalNumber(status,"Percent");
+            if(percent!=null && detail.IndexOf('%') is int split && split>0 &&
+                double.TryParse(detail[..split],out _)) detail=detail[(split+1)..].Trim(' ','·');
+            ResourceTile(levels,name,detail,percent,
+                name is "Battery" or "Hydrogen" ? TimeToEmpty(Member(details,name)) : null);
         }
+        // Use a cargo total only if supplied. Opening Systems must not start an inventory feed.
+        var cargo=Member(snapshot,"Cargo");
+        if(!systems.Any(x=>String(x,"Name")=="Cargo") && String(cargo,"Status").Length==0 &&
+           OptionalNumber(cargo,"Used") is double used && OptionalNumber(cargo,"Capacity") is double capacity && capacity>0)
+            ResourceTile(levels,"Cargo",units.Mass(used)+" / "+units.Mass(capacity),Percent(used,capacity));
+        if (levels.Children.Count>0) body.Children.Insert(0,levels);
         foreach (var resource in new[] { "Battery", "Hydrogen" })
         {
             if (systems.Any(entry => String(entry,"Name") == resource)) continue;
@@ -410,13 +451,16 @@ internal sealed partial class MfdDisplayWindow
     }
 
     private UIElement StatePanel(string page, string title, StackPanel body) =>
-        StatePanel(page,Label(title,Accent,14),body);
+        StatePanel(page,DisplayHeading(title),body);
 
-    private UIElement StatePanel(string page, UIElement header, StackPanel body)
+    private UIElement StatePanel(string page, UIElement? header, StackPanel body)
     {
         var panel = new DockPanel { LastChildFill=true, Margin=new Thickness(5,0,5,2) };
-        DockPanel.SetDock(header,Dock.Top);
-        panel.Children.Add(header);
+        if (header!=null)
+        {
+            DockPanel.SetDock(header,Dock.Top);
+            panel.Children.Add(header);
+        }
         var scroll = new ScrollViewer { Content=body, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         panel.Children.Add(scroll);
         var offset = settings.PageScrollOffsets.GetValueOrDefault(page);
@@ -446,7 +490,7 @@ internal sealed partial class MfdDisplayWindow
             {
               "GridId":"fixture-grid","Ship":"Fixture tug",
               "Cargo":{"Shared":true,"Used":20,"Capacity":80,"Ore":[{"Name":"Iron","Amount":4}],"Containers":[
-                {"Name":"Seat locker","Location":"2, 2, 3 / 1","Kind":"Personal","InTotals":false,"Used":1,"Capacity":2,"Items":[]},
+                {"Name":"Seat locker","Location":"2, 2, 3 / 1","Kind":"Personal","InTotals":false,"Used":1,"Capacity":2,"Items":[{"Name":"Iron","Amount":1.25},{"Name":"Steel plate","Amount":2}]},
                 {"Name":"Bulk cargo","Location":"1, 2, 3 / 1","Kind":"Cargo","InTotals":true,"Used":20,"Capacity":80,"Items":[{"Name":"Iron","Amount":4}]}
               ]},
               "Systems":[{"Name":"Battery","Detail":"75%","Percent":75},{"Name":"Grid antennas","Detail":"On (2)"},{"Name":"Dampeners","Detail":"Relative"}],
@@ -469,7 +513,19 @@ internal sealed partial class MfdDisplayWindow
         try
         {
             var cargo = (DockPanel)window.Cargo(snapshot);
-            var inventory = CargoRows(cargo);
+            static Expander CheckTotals(DockPanel view)
+            {
+                var totals=CargoRows(view)[0];
+                var lines=((StackPanel)totals.Content).Children.OfType<DockPanel>().ToArray();
+                if (lines.Length!=2 || ((TextBlock)lines[0].Children[0]).Text!=$"{5.25:N2}" ||
+                    ((TextBlock)lines[0].Children[1]).Text!="Iron" || ((TextBlock)lines[1].Children[0]).Text!=$"{2:N2}")
+                    throw new InvalidOperationException("Ship totals must combine all inventories once, independent of filters.");
+                return totals;
+            }
+            var summary=CheckTotals(cargo);
+            if (!summary.IsExpanded) throw new InvalidOperationException("Cargo totals should open by default.");
+            summary.IsExpanded=false;
+            var inventory = CargoRows(cargo)[1..];
             if (inventory.Length != 2 || inventory.Any(row => row.IsExpanded) ||
                 ((TextBlock)((StackPanel)inventory[0].Header).Children[0]).Text != "Bulk cargo")
                 throw new InvalidOperationException("Cargo inventories must be collapsed on first display.");
@@ -481,7 +537,8 @@ internal sealed partial class MfdDisplayWindow
             {
                 var filtered = (DockPanel)reopened.Cargo(snapshot);
                 var header = (StackPanel)filtered.Children[0];
-                var rows = CargoRows(filtered);
+                if (CheckTotals(filtered).IsExpanded) throw new InvalidOperationException("Cargo summary preference was lost.");
+                var rows = CargoRows(filtered)[1..];
                 if (rows.Length != 1 || !rows[0].IsExpanded ||
                     (header.Children[0] as TextBlock)?.Text != "CARGO / 25% FULL")
                     throw new InvalidOperationException("Cargo visibility or expansion was lost, or modified the bulk total.");

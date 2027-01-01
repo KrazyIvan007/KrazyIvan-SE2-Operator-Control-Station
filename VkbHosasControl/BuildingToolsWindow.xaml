@@ -1,0 +1,59 @@
+<Window x:Class="VkbHosasControl.BuildingToolsWindow" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Building Tools &amp; Help" Width="920" Height="700" MinWidth="660" MinHeight="390"
+ WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{StaticResource Shell}" Foreground="{StaticResource Text}"
+ PreviewKeyDown="OnKey" PreviewMouseDown="OnMouse" Deactivated="CancelCapture">
+ <Grid Margin="12">
+  <Grid.Resources><ResourceDictionary><ResourceDictionary.MergedDictionaries>
+   <ResourceDictionary Source="GridManagementTabs.xaml"/>
+  </ResourceDictionary.MergedDictionaries></ResourceDictionary></Grid.Resources>
+  <TabControl x:Name="Tabs" Style="{StaticResource GridManagementTabs}" AutomationProperties.Name="Building tools"
+              Background="{StaticResource Shell}" Foreground="{StaticResource Text}" TabStripPlacement="Left">
+   <TabItem Style="{StaticResource GridManagementTab}" Header="Block Sampler"/>
+   <TabItem Style="{StaticResource GridManagementTab}" Header="Auto-Deposit"/>
+   <TabItem Style="{StaticResource GridManagementTab}" Header="Build Planner"/>
+   <TabItem Style="{StaticResource GridManagementTab}">
+    <TabItem.Header><StackPanel><TextBlock Text="Air Tightness"/><TextBlock Foreground="Yellow" Text="(Coming Soon)"/></StackPanel></TabItem.Header>
+    <StackPanel Margin="22,14"><TextBlock Text="Air Tightness" FontSize="22" FontWeight="SemiBold"/>
+     <TextBlock Margin="0,14" TextWrapping="Wrap" Text="Awaiting air tightness implementation by Keen"/></StackPanel>
+   </TabItem>
+  </TabControl>
+  <ScrollViewer x:Name="Body" Margin="204,0,0,0" VerticalScrollBarVisibility="Auto">
+   <StackPanel Margin="22,14,16,12">
+    <DockPanel><Button x:Name="Review" DockPanel.Dock="Right" Padding="12,5" Content="Review Bindings"/>
+     <TextBlock x:Name="TitleText" FontSize="22" FontWeight="SemiBold"/></DockPanel>
+    <TextBlock x:Name="Instructions" Foreground="#C6DCEC" Margin="0,8,0,14" TextWrapping="Wrap" LineHeight="21"/>
+    <Border Background="#0C1B29" BorderBrush="#25465B" BorderThickness="1" CornerRadius="5" Padding="14,9">
+     <StackPanel>
+      <StackPanel x:Name="Bindings"/>
+      <TextBlock x:Name="Hint" Foreground="#BDD7E9" TextWrapping="Wrap" Margin="0,4,0,3"/>
+     </StackPanel>
+    </Border>
+    <StackPanel x:Name="Permissions">
+     <TextBlock Text="Build permissions" Foreground="#85DBF6" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,5"/>
+     <TextBlock TextWrapping="Wrap" LineHeight="21" Foreground="#C6DCEC" Text="Only blocks available to your character can be selected. Locked blocks and projections leave your selection unchanged. Your toolbar slots stay intact."/>
+    </StackPanel>
+    <StackPanel x:Name="Categories">
+     <TextBlock Text="Items to deposit" Foreground="#85DBF6" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8"/>
+     <UniformGrid x:Name="Filters" Columns="2"/>
+     <TextBlock TextWrapping="Wrap" Foreground="#C6DCEC" Margin="0,8" Text="Unchecked categories stay in your inventory. Transfers stop if you move away from the access point."/>
+    </StackPanel>
+    <StackPanel x:Name="Planner">
+     <DockPanel Margin="0,14,0,8">
+      <Button DockPanel.Dock="Right" Click="Clear" Padding="10,5" Content="Clear Build Planner"/>
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="Blocks per addition" VerticalAlignment="Center" Margin="0,0,10,0"/>
+       <Button Content="−" Click="Minus" Width="32" AutomationProperties.Name="Decrease quantity"/>
+       <TextBlock x:Name="Qty" VerticalAlignment="Center" TextAlignment="Center" Width="40"/>
+       <Button Content="+" Click="Plus" Width="32" AutomationProperties.Name="Increase quantity"/>
+      </StackPanel>
+     </DockPanel>
+     <TextBlock x:Name="Queue" TextWrapping="Wrap" FontSize="15" Foreground="#85DBF6" FontWeight="SemiBold" Margin="0,4,0,6"/>
+     <StackPanel x:Name="Parts"/>
+    </StackPanel>
+    <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="#BDD7E9" Margin="0,8,0,0"/>
+    <TextBlock x:Name="Error" TextWrapping="Wrap" Foreground="Yellow" Margin="0,6,0,0"/>
+   </StackPanel>
+  </ScrollViewer>
+ </Grid>
+</Window>

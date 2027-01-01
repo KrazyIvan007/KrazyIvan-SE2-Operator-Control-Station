@@ -56,7 +56,15 @@ internal sealed class PlayerToolbarStates : StackPanel
     private readonly TextBlock source = Label("", Muted, 13);
     private readonly TextBlock status = Label("", Accent, 13);
     private readonly TextBlock details = Label("", Muted, 13);
-    private readonly Button save, load, remove;
+    private readonly Button save, load, remove, customize;
+    private readonly TextBlock draftStatus = Label("", Muted, 13);
+    private readonly Button viewDraft;
+    private long nextRead;
+    private Task<ToolbarReply>? reading;
+    private (int Pid, Guid Session)? reader;
+    private ToolbarLayout? live;
+    private ToolbarCustomizer? editor;
+    private bool viewingLive;
     private readonly StackPanel preview = new();
     private readonly WrapPanel confirmation = new() { Visibility=Visibility.Collapsed };
     private readonly Button accept;
@@ -70,9 +78,22 @@ internal sealed class PlayerToolbarStates : StackPanel
     {
         library = new(root);
         exchange = exchangeDirectory;
-        Add(this, "Save all personal toolbar pages together and reuse them across saves on this PC.", Ink);
+        Add(this, "Personal toolbar templates are shared by all OCS profiles and saves on this PC.", Ink);
         Children.Add(source);
-        Add(this, "New state name", Accent, 15);
+        var tools = new WrapPanel { Margin = new Thickness(0,4,0,4) };
+        customize = Button("Customizer", "Create a template or edit a copy of the selected toolbar", (_,_) => Customize());
+        customize.Background = ColorBrush("#155775");
+        viewDraft = Button("View SE2 copy", "Preview the latest unsaved toolbar without changing SE2", (_,_) => {
+            Cancel();
+            viewingLive = !viewingLive;
+            ShowState();
+            UpdateButtons();
+        });
+        tools.Children.Add(customize);
+        tools.Children.Add(viewDraft);
+        Children.Add(tools);
+        Children.Add(draftStatus);
+        Add(this, "Save current SE2 toolbars under a new name", Accent, 15);
         System.Windows.Automation.AutomationProperties.SetName(name, "New state name");
         System.Windows.Automation.AutomationProperties.SetName(states, "Saved toolbar state");
         System.Windows.Automation.AutomationProperties.SetName(pages, "Preview toolbar page");
@@ -104,7 +125,7 @@ internal sealed class PlayerToolbarStates : StackPanel
         Children.Add(preview);
         Add(this, "Empty slots clear matching positions. Blueprints, locked blocks and unavailable items are skipped. Cockpit controls stay unchanged.", Muted);
         name.TextChanged += (_,_) => Cancel();
-        states.SelectionChanged += (_,_) => { Cancel(); ShowState(); };
+        states.SelectionChanged += (_,_) => { viewingLive = false; Cancel(); ShowState(); };
         pages.SelectionChanged += (_,_) => ShowPage();
         IsVisibleChanged += (_,_) => { if (!IsVisible) Cancel(); };
         Say("");
@@ -115,10 +136,96 @@ internal sealed class PlayerToolbarStates : StackPanel
     internal void Refresh(int? pid, string? token, bool playtest)
     {
         (int, Guid)? next = pid is > 0 && Guid.TryParse(token, out var session) && session != Guid.Empty ? (pid.Value, session) : null;
-        if (target != next) { target = next; Cancel(); }
+        if (target != next)
+        {
+            // An expired connection must never authorize a write, even if the
+            // same game reconnects. Keep the preview available to copy offline.
+            bool reconnecting = next != null;
+            target = next;
+            nextRead = 0;
+            if (reconnecting)
+            {
+                live = null;
+                if (viewingLive) { viewingLive = false; ShowState(); }
+            }
+            else if (live != null) draftStatus.Text = "Last SE2 copy  ·  Unsaved  ·  Open it in Customizer to save a template.";
+            Cancel();
+            editor?.LiveChanged(null);
+        }
         source.Text = next == null ? "Open a save in SE2 with OCS connected to capture or load a state."
             : playtest ? "Connected  ·  Multiplayer Play Test  ·  Experimental" : "Connected  ·  Single Player";
         UpdateButtons();
+        // Read only while this screen needs it. Never let a passive poll replace
+        // an edit, a saved template or a pending write in the single SE2 inbox.
+        if (!MfdCoordinator.IsSelfCheck && next is { } game && IsVisible && Window.GetWindow(this)?.WindowState != WindowState.Minimized &&
+            !exchanging && reading == null && Environment.TickCount64 >= nextRead)
+            Watch(game);
+    }
+
+    private async void Watch((int Pid, Guid Session) game)
+    {
+        nextRead = Environment.TickCount64 + 1500;
+        try { await ReadCurrent(game); }
+        catch (Exception ex)
+        {
+            if (target != game || busy) return;
+            draftStatus.Text = "Waiting for the SE2 toolbar. " + ex.Message;
+            nextRead = Environment.TickCount64 + 4000;
+        }
+    }
+
+    private async Task<ToolbarLayout> ReadCurrent((int Pid, Guid Session) game)
+    {
+        if (reading != null && reader != game) throw new InvalidOperationException("Waiting for the current save.");
+        reader = game;
+        var pending = reading ??= Send(game,"Read");
+        try
+        {
+            var latest = (await pending).Snapshot!;
+            if (target != game) throw new InvalidOperationException("SE2 changed sessions. Try again.");
+            PreviewCurrent(latest);
+            return latest;
+        }
+        finally { if (reading == pending) reading = null; }
+    }
+
+    internal void PreviewCurrent(ToolbarLayout latest)
+    {
+        if (live != null && live.Matches(latest))
+        {
+            if (draftStatus.Text.StartsWith("Waiting for",StringComparison.Ordinal))
+                draftStatus.Text = "SE2 copy  ·  Unsaved  ·  Your saved templates stay unchanged.";
+            return;
+        }
+        live = latest;
+        draftStatus.Text = $"SE2 copy  ·  Unsaved  ·  Updated {DateTime.Now:T}. Your saved templates stay unchanged.";
+        if (viewingLive) ShowState(pages.SelectedIndex);
+        editor?.LiveChanged(live);
+        UpdateButtons();
+    }
+
+    private void Customize()
+    {
+        Cancel();
+        var saved = viewingLive ? null : states.SelectedItem as SavedToolbar;
+        var dialog = new ToolbarCustomizer(library, saved, live, async (layout, expected, report) =>
+        {
+            if (target is not { } game || !ReferenceEquals(expected, live))
+                throw new InvalidOperationException("SE2 changed. Review the latest SE2 copy before applying.");
+            if (exchanging) throw new InvalidOperationException("A toolbar operation is already running.");
+            busy = exchanging = true;
+            try { await Apply(game, layout, expected, report); }
+            finally { busy = exchanging = false; nextRead = 0; UpdateButtons(); }
+        }) { Owner = Window.GetWindow(this) };
+        if (target == null) dialog.LiveChanged(null);
+        editor = dialog;
+        try { dialog.ShowDialog(); }
+        finally
+        {
+            editor = null;
+            Reload(dialog.SavedName ?? saved?.Name);
+            if (dialog.SavedName != null) Say($"Saved “{dialog.SavedName}” for all profiles.");
+        }
     }
 
     private void Reload(string? select = null)
@@ -134,13 +241,17 @@ internal sealed class PlayerToolbarStates : StackPanel
         UpdateButtons();
     }
 
-    private void ShowState()
+    private ToolbarLayout? Displayed => viewingLive ? live : (states.SelectedItem as SavedToolbar)?.Layout;
+
+    private void ShowState(int page = 0)
     {
         var item = states.SelectedItem as SavedToolbar;
-        pages.ItemsSource = item == null ? null : Enumerable.Range(1, item.Layout.Pages.Length).Select(i => $"Toolbar {i}").ToArray();
-        pages.SelectedIndex = item == null ? -1 : 0;
-        ((WrapPanel)pages.Parent).Visibility = item == null ? Visibility.Collapsed : Visibility.Visible;
-        details.Text = item == null ? "No saved states yet." :
+        var layout = Displayed;
+        viewDraft.Content = viewingLive ? "View saved states" : "View SE2 copy";
+        pages.ItemsSource = layout == null ? null : Enumerable.Range(1, layout.Pages.Length).Select(i => $"Toolbar {i}").ToArray();
+        pages.SelectedIndex = layout == null ? -1 : Math.Clamp(page,0,layout.Pages.Length-1);
+        ((WrapPanel)pages.Parent).Visibility = layout == null ? Visibility.Collapsed : Visibility.Visible;
+        details.Text = viewingLive ? "Previewing the SE2 copy  ·  Unsaved" : item == null ? "No saved states yet." :
             $"{item.Layout.Pages.Length} pages  ·  {item.Layout.Pages.Sum(p => p.Length)} slots  ·  Saved {item.Saved.LocalDateTime:g}";
         ShowPage();
     }
@@ -149,12 +260,13 @@ internal sealed class PlayerToolbarStates : StackPanel
     {
         preview.Children.Clear();
         int page = pages.SelectedIndex;
-        if (states.SelectedItem is not SavedToolbar item || page < 0 || page >= item.Layout.Pages.Length) return;
+        if (Displayed is not { } layout || page < 0 || page >= layout.Pages.Length) return;
         int index = 0;
-        foreach (var slot in item.Layout.Pages[page])
+        foreach (var slot in layout.Pages[page])
         {
             var row = new DockPanel { Background = index % 2 == 0 ? Surface : Brushes.Transparent };
-            row.Children.Add(new TextBlock { Text=(++index).ToString("00"), Width=39, Foreground=Accent, Padding=new Thickness(6,3,4,3) });
+            index++;
+            row.Children.Add(new TextBlock { Text=(index==10 && layout.Pages[page].Length==10 ? 0 : index).ToString(), Width=39, Foreground=Accent, Padding=new Thickness(6,3,4,3) });
             row.Children.Add(new TextBlock { Text=slot.Label, Foreground=slot.Kind is "Empty" or "Keep" ? Muted : Ink,
                 TextWrapping=TextWrapping.Wrap, Padding=new Thickness(2,3,5,3) });
             preview.Children.Add(row);
@@ -164,10 +276,13 @@ internal sealed class PlayerToolbarStates : StackPanel
     private void UpdateButtons()
     {
         bool editable = !busy && !unavailable;
-        states.IsEnabled = name.IsEnabled = editable;
+        customize.IsEnabled = name.IsEnabled = editable;
+        states.IsEnabled = editable && !viewingLive;
+        viewDraft.IsEnabled = editable && live != null;
+        if (live == null) draftStatus.Text = target == null ? "Use Customizer to build or edit a template offline." : "Waiting for the SE2 toolbar…";
         save.IsEnabled = editable && target != null && !string.IsNullOrWhiteSpace(name.Text);
-        remove.IsEnabled = editable && states.SelectedItem != null;
-        load.IsEnabled = remove.IsEnabled && target != null;
+        remove.IsEnabled = editable && !viewingLive && states.SelectedItem != null;
+        load.IsEnabled = remove.IsEnabled && target != null && live != null;
     }
 
     private void Cancel()
@@ -201,8 +316,7 @@ internal sealed class PlayerToolbarStates : StackPanel
         async Task Capture()
         {
             Say("Reading all toolbar pages from SE2…");
-            var response = await Send(game, "Read");
-            library.Store(title, response.Snapshot!);
+            library.Store(title, await ReadCurrent(game));
             Reload(title);
             name.Clear();
             Say($"Saved “{title}” on this PC.");
@@ -227,32 +341,37 @@ internal sealed class PlayerToolbarStates : StackPanel
     private void Load()
     {
         if (target is not { } game || states.SelectedItem is not SavedToolbar item) return;
+        if (live == null) return;
+        var expected = live;
         Confirm($"Replace your current toolbar pages with “{item.Name}”? OCS will save the current set as “Before last load”.",
-            "Back Up and Load", async () =>
-        {
-            Say("Reading your current toolbar for backup…");
-            var original = (await Send(game, "Read")).Snapshot!;
-            if (!original.SameSize(item.Layout)) throw new InvalidDataException("The number of pages or slots differs. Nothing changed.");
-            bool repair = original.Matches(item.Layout);
-            if (repair && !original.Changes(item.Layout).Any()) { Say("This state is already active."); return; }
+            "Back Up and Load", () => Apply(game, item.Layout, expected, Say));
+    }
+
+    private async Task Apply((int Pid, Guid Session) game, ToolbarLayout desired, ToolbarLayout expected, Action<string,bool> report)
+    {
+            report("Reading your current toolbar for backup…",false);
+            var original = await ReadCurrent(game);
+            if (!original.Matches(expected)) throw new InvalidOperationException("Your SE2 toolbar changed. Review the latest copy and try again. Nothing was applied.");
+            if (!original.SameSize(desired)) throw new InvalidDataException("The number of pages or slots differs. Nothing changed.");
+            bool repair = original.Matches(desired);
+            if (repair && !original.Changes(desired).Any()) { report("This state is already active.",false); return; }
             if (!IsLoaded || target != game) throw new InvalidOperationException("Session changed before loading.");
             if (!repair)
             {
                 library.Store(ToolbarLibrary.Previous, original, true);
-                Reload(item.Name);
+                Reload((states.SelectedItem as SavedToolbar)?.Name);
             }
-            Say(repair ? "Restoring missing icons. Leave the toolbar unchanged." :
-                "Backup saved. Waiting for SE2 to verify changes. Leave the toolbar unchanged.");
+            report(repair ? "Restoring missing icons. Leave the toolbar unchanged." :
+                "Backup saved. Waiting for SE2 to verify changes. Leave the toolbar unchanged.",false);
             try
             {
-                var response = await Send(game, "Apply", original, item.Layout);
-                Say($"SE2 confirmed {response.Verified} changed slots. {response.Skipped} skipped.", response.Skipped != 0);
+                var response = await Send(game, "Apply", original, desired);
+                report($"SE2 confirmed {response.Verified} changed slots. {response.Skipped} skipped.", response.Skipped != 0);
             }
             catch (Exception error)
             {
-                Say(repair ? $"{error.Message} Load the same state to retry the icons." : $"{error.Message} The toolbar may be partially updated. Load “Before last load” to recover.", true);
+                report(repair ? $"{error.Message} Load the same state to retry the icons." : $"{error.Message} The toolbar may be partially updated. Load “Before last load” to recover.", true);
             }
-        });
     }
 
     private async Task Execute(Func<Task> run)
@@ -276,6 +395,7 @@ internal sealed class PlayerToolbarStates : StackPanel
         while (Environment.TickCount64 < until)
         {
             await Task.Delay(125);
+            if (target != game) throw new InvalidOperationException("SE2 changed sessions. Check your current toolbar.");
             if (!File.Exists(path)) continue;
             var reply = ToolbarFiles.Read<ToolbarReply>(path);
             File.Delete(path);

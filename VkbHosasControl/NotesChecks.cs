@@ -41,11 +41,13 @@ internal sealed partial class MfdCoordinator
             tabs.Items.OfType<TabItem>().Single(t=>Equals(t.Header,"Toolbar States")).IsSelected=true;
             var page = tool.toolbarStates!;
             page.Refresh(42, Guid.NewGuid().ToString(), false);
+            page.PreviewCurrent(ToolbarDraft.Blank(null));
             var actions = page.Children.OfType<WrapPanel>().SelectMany(p => p.Children.OfType<Button>());
             var apply = actions.Single(b => Equals(b.Content, "Load Toolbar State"));
             if (!apply.IsEnabled) throw new InvalidDataException("The toolbar state was not available.");
             apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Render("toolbar-states");
+            ToolbarCustomizer.Check(root.FullName,screenshot,w);
             page.Refresh(null, null, false);
             if (apply.IsEnabled || actions.Any(b => b.IsVisible && Equals(b.Content, "Back Up and Load")))
                 throw new InvalidDataException("A disconnected session retained toolbar controls.");

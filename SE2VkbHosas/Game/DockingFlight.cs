@@ -21,6 +21,19 @@ internal sealed partial class GpsFlight
 {
     private double? dockGap, dockOffset;
 
+    private string? CheckBerth(DockRun run,CubeBlockComponent seat,Vector3D center)
+    {
+        var reason=CheckDockCorridor(run,default,seat,center,default,0,previewFit:true);
+        // A hangar roof may intersect the normal outdoor starting position.
+        // Try a shorter straight-in run, retaining the full mated hull sweep
+        // and enough room for the independent turn check before closing.
+        if (reason!="Docking berth fit path obstructed") return reason;
+        run.IndoorStandOff=Math.Max(6,run.Hull+2);
+        reason=CheckDockCorridor(run,default,seat,center,default,0,previewFit:true);
+        if (reason==null) Log.Write($"Dock {run.Station.Item.Key} verified short approach {run.IndoorStandOff:F1} m.");
+        return reason;
+    }
+
     private static bool NearDock(DockRun run, double speed)
     {
         if (speed > .3 || !run.Ship.Current) return false;
@@ -44,7 +57,7 @@ internal sealed partial class GpsFlight
         if (legs.Count != 0 || (center-target).Length() > Math.Max(250,4*DockGuidance.StandOff(run.Hull)))
             return null; // Long routes use the normal collision planner until the local approach.
         run.LocalCheck = true;
-        if (!EnemyClear(center,run.Position,4)) return "Enemy near docking corridor";
+        if (!EnemyClear(center,center,4)) return "Enemy near docking corridor";
         if (NearDock(run,speed))
         {
             var pose = run.Ship.Port.WorldSpacePivotTransform;
@@ -58,6 +71,34 @@ internal sealed partial class GpsFlight
             return CheckDockCorridor(run,motion,seat,center,velocity,available);
         }
 
+        // A padded cruise corridor can hit a station even when the ship fits.
+        // Never waive that hit for normal flight. Switch to verified, fixed-
+        // attitude translations, starting from the actual pose before any lift.
+        string? Alternate(string failure)
+        {
+            if (speed>.35 || angular.Length()>.02) return failure;
+            run.Lift = false;
+            run.LiftPoint = null;
+            if (!PlanDockPath(run,seat,center))
+            {
+                run.SearchApproach=true;
+                routeType="Search for docking approach";
+                Log.Write($"Dock {run.Station.Item.Key} needs local search: {failure}");
+                return null;
+            }
+            routeType = "Hull-checked docking approach";
+            plannedMetres = 0;
+            var start = center;
+            foreach (var point in run.ApproachPath!.Append(target))
+            {
+                plannedMetres += (point-start).Length();
+                start = point;
+            }
+            Log.Write($"Dock {run.Station.Item.Key} alternate approach: {run.ApproachPath!.Length} bends, {plannedMetres:F1} m.");
+            return null;
+        }
+        if (run.IndoorStandOff.HasValue && (center-target).Length()>=3)
+            return Alternate("Stop the ship before a confined approach");
         var delta = center-run.Position;
         double height = Vector3D.Dot(delta,run.Normal);
         double across = (delta-run.Normal*height).Length();
@@ -67,7 +108,7 @@ internal sealed partial class GpsFlight
         {
             if (speed > .3 || angular.Length() > .006) return "Stop the ship before clearing the deck";
             var motion = LiftMotion(run,lift,available);
-            if (CheckDockCorridor(run,motion,seat,center,velocity,available) is { } blocked) return blocked;
+            if (CheckDockCorridor(run,motion,seat,center,velocity,available) is { } blocked) return Alternate(blocked);
             origin += run.Normal*lift;
             run.Lift = true;
             run.LiftPoint = origin;
@@ -79,14 +120,15 @@ internal sealed partial class GpsFlight
         if (leg.Length() < 3) return null;
         double radius = DockClearance(run.Hull,leg.Length());
         if (!EnemyClear(origin,target) || transitWells.Any(w=>!FlightPath.WellClear(w,origin,target)))
-            return "Dock approach crosses an exclusion zone";
+            return Alternate("Dock approach crosses an exclusion zone");
         if (traffic.Any(grid=>grid.Crosses(origin,leg,radius,speed,available,cruiseSpeed,false)))
-            return "Moving grid crossing docking approach";
+            return Alternate("Moving grid crossing docking approach");
         var physics = Sessions.Client?.SessionComponents.Components.OfType<IPhysics>().FirstOrDefault();
         if (physics == null) return "Docking physics unavailable";
         corridorReason = null;
-        if (!Scan(physics,seat.Grid,origin,leg,radius,null).Clear)
-            return $"Dock approach blocked · {corridorReason ?? "Clearance unavailable"}";
+        var scan = Scan(physics,seat.Grid,origin,leg,radius,null);
+        if (!scan.Available) return "Docking clearance unavailable";
+        if (!scan.Clear) return Alternate($"Dock approach blocked · {corridorReason ?? "Clearance unavailable"}");
         return null;
     }
 
@@ -235,10 +277,10 @@ internal sealed partial class GpsFlight
             // Use SE2's normal detection and its exact two-port connect check.
             // Never use the global parking toggle, which could lock another port.
             if (!ReadSettings() || !ReceiverEnabled(run.Station.Item.Key)) return Stop("Receiving permission lost");
-#if SE2_PLAYTEST
             // The receiver can be claimed or move between the clearance sweep and lock.
             if (ValidateDock(seat,run,hull) is { } denied) return Stop(denied);
             if (run.Locked) return Docked(run);
+#if SE2_PLAYTEST
             if (ship.Entity.TryGet<MechanicalBlockCounterpartDetectionComponent>()?.TryGetCounterpart()!=station ||
                 !ship.IsAlignedWellEnoughToConnectWith(station)) return Stop("Connector alignment changed");
 #endif
@@ -258,7 +300,7 @@ internal sealed partial class GpsFlight
     // Large turns need the full turning sphere. For a fine correction near
     // the port, sweep padded hull bounds instead of the surrounding void.
     private string? CheckDockCorridor(DockRun run, DockMotion motion, CubeBlockComponent seat, Vector3D center,
-        Vector3D velocity, double available)
+        Vector3D velocity, double available, bool previewFit=false, Vector3D? translation=null)
     {
         string? Fail(string reason)
         {
@@ -283,6 +325,20 @@ internal sealed partial class GpsFlight
         if (!((serverCenter-center).Length() <= .8)) return Fail("Ship position out of sync");
         var local = run.Ship.Port.WorldSpacePivotTransform.Position;
         var delta = run.Position-local;
+        string? detail = null;
+        if (previewFit)
+        {
+            // Place the actual hull at the outer end of the final approach in
+            // the intended locked orientation, without moving anything in SE2.
+            var port=run.Ship.Port.WorldSpacePivotTransform;
+            if (!DockGuidance.FitRotation(port.Orientation,run.Normal,run.DesiredUp,out var rotation))
+                return Fail("Cannot verify docking orientation");
+            var start=run.Approach;
+            pose=new WorldTransform(start+Vector3D.Transform(pose.Position-local,rotation),rotation*pose.Orientation);
+            delta=run.Position-start;
+            if (!double.IsFinite(pose.Position.LengthSquared()) || !(delta.Length()>0)) return Fail("Invalid berth geometry");
+            return CheckTranslation(delta,true,"berth fit");
+        }
         var sideways = delta + run.Normal*motion.Gap;
         var speed = velocity.Length();
         var braking = velocity * (.3 + speed/available);
@@ -291,7 +347,12 @@ internal sealed partial class GpsFlight
                              t.CrossesDock(center,motion.Velocity,run.Hull)))
             return Fail("Moving grid crossing docking corridor");
 
-        string? detail = null;
+        if (translation is { } leg)
+        {
+            // No connector contact allowance along a route or during braking.
+            if (braking.Length()>.01 && CheckTranslation(braking,false,"route braking",.20) is { } risk) return risk;
+            return leg.Length()<.01 ? null : CheckTranslation(leg,false,"route",.20);
+        }
         if (motion.Phase == DockMotion.Rise)
         {
             var movement = run.Normal*Math.Max(0,motion.Gap);

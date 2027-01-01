@@ -42,7 +42,7 @@ internal sealed class MfdDisplayRadar : DockPanel
     private bool showGps;
 
     public MfdDisplayRadar(Action<int> zoom,int initialRange, RadarContactKinds visible = RadarContactKinds.All, Action<RadarContactKinds>? saveFilters = null, RadarContactKinds details = 0, Action<RadarContactKinds>? saveDetails = null, Func<IReadOnlyDictionary<string,string>?>? readPalette = null,
-        bool showRadio = true, bool showGps = true, Action<bool, bool>? saveNavigationFilters = null)
+        bool showRadio = true, bool showGps = true, Action<bool, bool>? saveNavigationFilters = null, bool compact = false)
     {
         visibleKinds = visible | RadarContactKinds.Hostile;
         this.showRadio = showRadio;
@@ -52,6 +52,15 @@ internal sealed class MfdDisplayRadar : DockPanel
         Background=Surface;
         var rail=new DockPanel { LastChildFill=true,Margin=new Thickness(7,3,7,3) };
         var controls=new StackPanel { Orientation=Orientation.Horizontal };
+        if (!compact)
+        {
+            var heading=Label("RADAR",Ink,14);
+            heading.FontWeight=FontWeights.SemiBold;
+            heading.VerticalAlignment=VerticalAlignment.Center;
+            heading.Margin=new Thickness(1,0,16,0);
+            controls.Children.Add(heading);
+            rail.SizeChanged+=(_,e)=>heading.Visibility=e.NewSize.Width<410 ? Visibility.Collapsed : Visibility.Visible;
+        }
         zoomOut=Button("−","Zoom out to a longer radar range",(_,_)=>zoom(1));
         zoomIn=Button("+","Zoom in to a shorter radar range",(_,_)=>zoom(-1));
         range.Margin=new Thickness(5,0,5,0);
@@ -132,10 +141,18 @@ internal sealed class MfdDisplayRadar : DockPanel
             filters.Children.Add(layer);
         }
         DockPanel.SetDock(filters, Dock.Top);
+        {
+            filters.Visibility=Visibility.Collapsed;
+            var toggle=Button("Filters","Show or hide radar filters",(_,_) =>
+                filters.Visibility=filters.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible);
+            toggle.MinHeight=zoomIn.MinHeight=zoomOut.MinHeight=compact ? 36 : 31;
+            zoomIn.MinWidth=zoomOut.MinWidth=compact ? 40 : 32;
+            controls.Children.Add(toggle);
+        }
         Children.Add(filters);
 
         coordinates.Margin = new Thickness(8,4,4,5);
-        var footer = new Grid();
+        var footer = new Grid { Background=ColorBrush("#0E1C29") };
         footer.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         footer.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(3,GridUnitType.Star) });
@@ -143,6 +160,7 @@ internal sealed class MfdDisplayRadar : DockPanel
         footer.Children.Add(coordinates);
         var speedLine=new WrapPanel { Margin=new Thickness(8,0,4,2) };
         shipSpeed.Margin=new Thickness(0,0,16,4);
+        shipSpeed.FontWeight=speedLimiter.FontWeight=FontWeights.SemiBold;
         speedLine.Children.Add(shipSpeed);
         speedLine.Children.Add(speedLimiter);
         Grid.SetRow(speedLine,1);
@@ -157,7 +175,7 @@ internal sealed class MfdDisplayRadar : DockPanel
         System.Windows.Controls.Grid.SetColumn(right,1);
         footer.Children.Add(right);
         DockPanel.SetDock(footer, Dock.Bottom);
-        Children.Add(footer);
+        if (!compact) Children.Add(footer);
         Children.Add(surface);
         sweepTimer.Tick+=(_,_)=>surface.InvalidateVisual();
         SetRange(initialRange);

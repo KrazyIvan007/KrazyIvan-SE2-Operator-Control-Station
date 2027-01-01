@@ -39,7 +39,7 @@ internal sealed partial class GpsFlight
     private static readonly FieldInfo? ResourceNodes = typeof(ResourceDistributorComponent)
         .GetField("_parentToResourceNode", BindingFlags.NonPublic | BindingFlags.Instance);
 
-    private static CubeGridComponent? FindSimulationGrid(CubeGridComponent own)
+    internal static CubeGridComponent? FindSimulationGrid(CubeGridComponent own)
     {
         if (Sessions.Server is not { } server) return null;
         int id = GridHelper.GetGridId(own.Data);

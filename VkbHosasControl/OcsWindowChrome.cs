@@ -38,6 +38,12 @@ internal static class OcsWindowChrome
         window.CommandBindings.Add(new CommandBinding(SystemCommands.MinimizeWindowCommand, (_, _) => SystemCommands.MinimizeWindow(window)));
         window.CommandBindings.Add(new CommandBinding(SystemCommands.MaximizeWindowCommand, (_, _) => SystemCommands.MaximizeWindow(window)));
         window.CommandBindings.Add(new CommandBinding(SystemCommands.RestoreWindowCommand, (_, _) => SystemCommands.RestoreWindow(window)));
+        if (ScreenHelp.Include(window))
+            window.CommandBindings.Add(new CommandBinding(ApplicationCommands.Help, (_, e) =>
+            {
+                e.Handled = true;
+                ScreenHelp.Create(window).ShowDialog();
+            }));
         window.Template = template;
         // ShowDialog disables the owner HWND before entering the nested message loop.
         // Inspect it once, so opening a child never lights up the parent window.

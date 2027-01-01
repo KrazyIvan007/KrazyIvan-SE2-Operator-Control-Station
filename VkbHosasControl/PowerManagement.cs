@@ -13,13 +13,15 @@ internal sealed partial class GridControlPanelWindow
 
 internal sealed class PowerManagementPane : ScrollViewer
 {
-    private sealed record Reading(double Stored, double Capacity, double Inflow, double Outflow,
+    internal sealed record Reading(double Stored, double Capacity, double Inflow, double Outflow,
         string? StorageUnit, string? FlowUnit);
-    private sealed record ElectricalReading(double Generation, double BatteryDischarge, double Demand, double Served,
+    internal sealed record ElectricalReading(double Generation, double BatteryDischarge, double Demand, double Served,
         double Available, double Spare, string? Unit);
-    private sealed record ManagedGrid(int Id, string Name, string[] Blocks);
-    private sealed record Snapshot(long Sample, Reading Battery, Reading Hydrogen, Reading Oxygen,
-        ElectricalReading? Electricity, ManagedGrid[]? Grids);
+    internal sealed record ManagedGrid(int Id, string Name, string[] Blocks);
+    internal sealed record Snapshot(long Sample, Reading Battery, Reading Hydrogen, Reading Oxygen,
+        ElectricalReading? Electricity, ManagedGrid[]? Grids, Ocs.Production.PowerSource[]? Sources = null);
+    internal Snapshot? Latest { get; private set; }
+    internal string? GridKey { get; private set; }
 
     private readonly TextBlock output = new()
     {
@@ -40,6 +42,8 @@ internal sealed class PowerManagementPane : ScrollViewer
         var id = String(frame, "GridId");
         var current = Member(frame, "Power") is { ValueKind: JsonValueKind.Object } element
             ? element.Deserialize<Snapshot>() : null;
+        Latest=current;
+        GridKey=id;
         string? key = current != null && id.Length > 0
             ? $"{String(frame, "WorldId")}/{id}/{string.Join(",", (current.Grids ?? []).Select(grid => grid.Id).Order())}"
             : null;

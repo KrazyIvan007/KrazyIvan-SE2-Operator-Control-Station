@@ -139,7 +139,7 @@ internal sealed partial class GpsFlight
         if(run.Requested==0)
         {
             if(!run.Locked || !SingleAttachment(seat,run) || !MayDock(run.Ship.Block) ||
-                !MayDock(run.Station.Block) || !Stationary(run.Ship.Grid) ||
+                !MayReceive(run.Station.Block) || !Stationary(run.Ship.Grid) ||
                 flight==null || DateTimeOffset.UtcNow-flight.IssuedUtc>TimeSpan.FromSeconds(3))
                 return Stop("Cannot verify departure lock");
             if(!OwnEngines(run.Ship.Grid,out var cold,out var reason) || cold.Count!=0) return Stop(reason);
@@ -166,7 +166,7 @@ internal sealed partial class GpsFlight
                     return default;
             }
             // Recheck the new pose with a full hull sweep before powered lift.
-            if (!MayDock(run.Ship.Block) || !MayDock(run.Station.Block) ||
+            if (!MayDock(run.Ship.Block) || !MayReceive(run.Station.Block) ||
                 !OwnEngines(run.Ship.Grid,out var disabled,out _) || disabled.Count!=0)
                 return Stop("Departure permission or thrusters changed");
             var distance=SetLiftPoint(run,center);
@@ -188,25 +188,42 @@ internal sealed partial class GpsFlight
     // margin, translate without rotating. Cast the oriented ship, including
     // its corners, and require the full flight envelope at the far end.
     private static bool FreeTranslation(IPhysics physics,CubeBlockComponent seat,Entity? pilot,
-        Vector3D center,Vector3D travel)
+        Vector3D center,Vector3D travel,float padding=.15f,Action<DEntity>? blocked=null)
+        => SweepHull(physics,seat.Grid,pilot,center,travel,padding,blocked);
+
+    private static bool SweepHull(IPhysics physics,CubeGridComponent grid,Entity? passenger,
+        Vector3D center,Vector3D travel,float padding,Action<DEntity>? blocked=null, bool turning=false)
     {
-        if(!seat.Grid.Data.TryGet<BoundingBoxData>(out var data) || travel.LengthSquared()<.01) return false;
+        if(!grid.Data.TryGet<BoundingBoxData>(out var data) || travel.LengthSquared()<.01 ||
+            !double.IsFinite(center.LengthSquared()+travel.LengthSquared())) return false;
         var shape=new DockPart(data.BoundingBox.Min,data.BoundingBox.Max);
         if (!shape.Valid) return false;
-        using var box=physics.Colliders.AllocateBox(new BoxColliderArgs(shape.Half+new Vector3(.15f)));
-        var query=new ColliderCastArgs(new WorldTransform(center,seat.Grid.Data.GetWorldTransform().Orientation),(Vector3)travel,box);
+        using IPhysicsCollider collider=turning
+            ? physics.Colliders.AllocateSphere(new SphereColliderArgs(shape.Half.Length()+padding))
+            : physics.Colliders.AllocateBox(new BoxColliderArgs(shape.Half+new Vector3(padding)));
+        var query=new ColliderCastArgs(new WorldTransform(center,grid.Data.GetWorldTransform().Orientation),(Vector3)travel,collider);
         try
         {
             query.IgnoredEntities=new Keen.VRage.Library.Memory.Buffer<DEntity>(2,
                 Keen.VRage.Library.Memory.Allocator.Pool,"OCS departure hull");
-            query.IgnoredEntities.Add(seat.Grid.Entity.DEntity);
-            if (pilot!=null && Live(pilot) && pilot.Scene==seat.Entity.Scene)
-                query.IgnoredEntities.Add(pilot.DEntity);
+            query.IgnoredEntities.Add(grid.Entity.DEntity);
+            bool seated=passenger!=null && Live(passenger) && passenger.Scene==grid.Entity.Scene;
+            if (seated) query.IgnoredEntities.Add(passenger!.DEntity);
             using var hits=Keen.VRage.Library.Memory.Buffer.Inline4<SweepQueryHit>("OCS deck clearance");
             physics.CastCollider(hits,in query,CollisionPreset.Bodies);
+            bool free=true;
             foreach(var hit in hits)
-                if(hit.Body!=seat.Grid.Entity.DEntity) return false;
-            return true;
+            {
+                if (hit.Body==grid.Entity.DEntity || seated && hit.Body==passenger!.DEntity) continue;
+                var entity=Entity.TryGetFromDataEntity((Scene:grid.Entity.Scene,Entity:hit.Body));
+                if (entity?.TryGet<CubeBlockComponent>()?.Grid==grid) continue;
+                if (blocked==null) return false;
+                // The results aren't sorted. A station hit must not hide an
+                // unrelated ship that is also crossing the active leg.
+                blocked(hit.Body);
+                free=false;
+            }
+            return free;
         }
         finally { query.Dispose(); }
     }
