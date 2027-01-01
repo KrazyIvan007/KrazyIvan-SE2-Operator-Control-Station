@@ -1,18 +1,26 @@
-<Project>
+<Project TreatAsLocalProperty="Game2Dir">
   <PropertyGroup>
     <Se2Playtest>true</Se2Playtest>
     <AssemblyName>SE2OCS</AssemblyName>
   </PropertyGroup>
   <Import Project="../SE2OCS/SE2OCS.csproj" />
+  <PropertyGroup>
+    <HasPlaytestJsonStack Condition="Exists('$(Game2Dir)/System.Text.Json.dll')
+        and Exists('$(Game2Dir)/System.Text.Encodings.Web.dll')
+        and Exists('$(Game2Dir)/System.IO.Pipelines.dll')">true</HasPlaytestJsonStack>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Include="../SE2OCS/*.cs" />
-    <!-- Play Test runs on .NET 9 but supplies the 10.0.8 JSON stack.
-         Full paths keep Harmony's transitive NuGet dependency from overriding the game DLLs. -->
+  </ItemGroup>
+  <ItemGroup Condition="'$(HasPlaytestJsonStack)' == 'true'">
+    <!-- The complete Play Test install supplies the JSON stack. Prefer those assemblies. -->
     <PlaytestJsonAssembly Include="System.Text.Json;System.Text.Encodings.Web;System.IO.Pipelines" />
     <Reference Include="@(PlaytestJsonAssembly->'$(Game2Dir)/%(Identity).dll')" Private="false" />
   </ItemGroup>
-  <Target Name="VerifyPlaytestJsonReferences" AfterTargets="VerifyGameReferences">
-    <Error Condition="!Exists('$(Game2Dir)/%(PlaytestJsonAssembly.Identity).dll')"
-           Text="Missing %(PlaytestJsonAssembly.Identity).dll in $(Game2Dir). Set Game2Dir or SE2Bin to the Multiplayer Play Test Game2 directory." />
-  </Target>
+  <ItemGroup Condition="'$(HasPlaytestJsonStack)' != 'true'">
+    <!-- SE2PL's reference directory may omit the JSON stack. The NuGet packages
+         provide compatible 10.0 assembly references; the Play Test host owns runtime loading. -->
+    <PackageReference Include="System.Text.Json;System.Text.Encodings.Web;System.IO.Pipelines"
+                      Version="[10.0.16]" IncludeAssets="compile" PrivateAssets="all" />
+  </ItemGroup>
 </Project>
